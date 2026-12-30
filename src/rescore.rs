@@ -23,6 +23,8 @@ const READING: char = '\u{EE00}';
 const SURFACE: char = '\u{EE01}';
 const END: &[u8] = b"</s>";
 const END_ID: u32 = 3;
+/// `[UNK]`。語彙には、制御文字などのバイトがない。
+const UNKNOWN_ID: u32 = 0;
 
 pub struct Rescorer {
     model: Gpt2,
@@ -152,9 +154,8 @@ impl Tokenizer {
         let mut bytes = [0; 256];
         for (byte, id) in (0..=u8::MAX).zip(&mut bytes) {
             let mut utf8 = [0; 4];
-            *id = *ids
-                .get(byte_symbol(byte).encode_utf8(&mut utf8).as_bytes())
-                .ok_or_else(|| format!("語彙にバイト{byte}がない"))?;
+            let symbol = byte_symbol(byte).encode_utf8(&mut utf8).as_bytes();
+            *id = ids.get(symbol).copied().unwrap_or(UNKNOWN_ID);
         }
         Ok(Self { ids, bytes })
     }
@@ -319,14 +320,22 @@ mod tests {
     }
 
     #[test]
-    fn rejects_a_vocabulary_without_what_it_needs() {
+    fn rejects_a_vocabulary_without_the_end_token() {
         let tokens = vocabulary(&[]);
-        for missing in [3, 4, 200] {
-            let mut tokens: Vec<&[u8]> = tokens.iter().map(String::as_bytes).collect();
-            tokens[missing] = b"";
-            assert!(Tokenizer::new(&tokens).is_err(), "{missing}");
-        }
+        let mut tokens: Vec<&[u8]> = tokens.iter().map(String::as_bytes).collect();
+        tokens[3] = b"";
+        assert!(Tokenizer::new(&tokens).is_err());
+        assert!(Tokenizer::new(&[]).is_err());
         assert!(Rescorer::parse(b"GGUF").is_err());
+    }
+
+    #[test]
+    fn a_byte_outside_the_vocabulary_is_unknown() {
+        let tokens = vocabulary(&[]);
+        let mut tokens: Vec<&[u8]> = tokens.iter().map(String::as_bytes).collect();
+        tokens[SPECIALS.len() + usize::from(b'a')] = b"";
+        let tokenizer = Tokenizer::new(&tokens).unwrap();
+        assert_eq!(tokenizer.tokens("a"), [UNKNOWN_ID]);
     }
 
     #[test]
