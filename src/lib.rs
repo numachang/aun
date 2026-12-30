@@ -1,5 +1,6 @@
 mod convert;
 mod dictionary;
+mod format;
 mod gguf;
 mod gpt2;
 mod kernel;
@@ -10,7 +11,5 @@ mod topic;
 mod vectors;
 
 pub use convert::{Conversion, Converter, Kind, Segment, UnsupportedKey};
-pub use dictionary::{Connections, English, Japanese};
+pub use dictionary::{Dictionary, Sources};
 pub use rescore::Rescorer;
-pub use sequences::WordSequences;
-pub use vectors::WordVectors;

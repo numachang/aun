@@ -20,7 +20,7 @@ struct Clue<'a> {
 }
 
 pub(crate) struct Topic<'a> {
-    vectors: &'a WordVectors,
+    vectors: WordVectors<'a>,
     keys: &'a str,
     clues: Vec<Clue<'a>>,
     starts: BTreeSet<usize>,
@@ -30,7 +30,7 @@ pub(crate) struct Topic<'a> {
 
 impl<'a> Topic<'a> {
     pub(crate) fn new(
-        vectors: &'a WordVectors,
+        vectors: WordVectors<'a>,
         context: &'a str,
         keys: &'a str,
         chosen: &[FirstPassWord<'a>],
@@ -93,12 +93,12 @@ fn is_hiragana(c: char) -> bool {
     matches!(c, 'ぁ'..='ゖ' | 'ー')
 }
 
-fn clue_vector<'a>(vectors: &'a WordVectors, word: &str) -> Option<Vector<'a>> {
+fn clue_vector<'a>(vectors: WordVectors<'a>, word: &str) -> Option<Vector<'a>> {
     let meaningful = word.chars().any(|c| c.is_alphabetic() && !is_hiragana(c));
     vectors.get(word).filter(|_| meaningful)
 }
 
-fn context_clues<'a>(vectors: &'a WordVectors, context: &'a str) -> Vec<Clue<'a>> {
+fn context_clues<'a>(vectors: WordVectors<'a>, context: &'a str) -> Vec<Clue<'a>> {
     let recent = context
         .char_indices()
         .rev()
