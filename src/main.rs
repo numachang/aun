@@ -4,7 +4,7 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 use std::{env, fs, thread};
 
-use aun::{Connections, Converter, English, Japanese};
+use aun::{Connections, Converter, English, Japanese, WordSequences};
 use serde::Deserialize;
 
 const USAGE: &str = "使い方:
@@ -87,7 +87,7 @@ fn eval(file: &Path, mistakes: Mistakes) -> Result<(), Error> {
 
     let started = Instant::now();
     let converter = load(Path::new("data"))?;
-    println!("辞書の読み込み: {:.0?}", started.elapsed());
+    println!("辞書の読み込み: {}", millis(&started.elapsed()));
 
     let mut scores: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
     let mut times = Vec::new();
@@ -146,12 +146,18 @@ fn load(data: &Path) -> Result<Converter, Error> {
             let text = read(&data.join("mozc/connection_single_column.txt"))?;
             Ok(Connections::parse(&text)?)
         });
+        let sequences = scope.spawn(|| -> Result<_, Error> {
+            let pairs = read(&data.join("nwc/2gm-0000"))?;
+            let triples = read(&data.join("nwc/3gm-0000"))?;
+            Ok(WordSequences::parse(&pairs, &triples)?)
+        });
         let english = load_english(&data.join("scowl/final"));
         let join = "辞書を読むスレッドが異常終了した";
         Ok(Converter::new(
             japanese.join().expect(join)?,
             connections.join().expect(join)?,
             english?,
+            sequences.join().expect(join)?,
         ))
     })
 }
