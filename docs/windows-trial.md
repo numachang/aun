@@ -18,6 +18,12 @@ Windowsサンドボックスは、閉じると中身がすべて消える、使�
 2. 「Windowsサンドボックス」にチェックを入れて、「OK」を押す。
 3. 求められたら、PCを再起動する。
 
+管理者として開いたPowerShellで、次のコマンドを実行しても同じです。再起動するかを聞かれます。
+
+```powershell
+Enable-WindowsOptionalFeature -FeatureName "Containers-DisposableClientVM" -All -Online
+```
+
 使い終わって元に戻すときは、同じ画面でチェックを外します。
 
 ### 開く
@@ -49,11 +55,23 @@ Windows 11 24H2以降のサンドボックスには、[メモ帳とターミナ�
 
 まとめたフォルダー（`aun.wsb`の隣の`package`）で、管理者として開いたPowerShellから実行します。登録と解除の前には、確認が出ます。
 
-| すること | コマンド |
-| --- | --- |
-| 登録する | `.\setup.ps1 register` |
-| 解除する | `.\setup.ps1 unregister` |
-| 残りがないか調べる（何も変えない） | `.\setup.ps1 check` |
+登録する:
+
+```powershell
+.\setup.ps1 register
+```
+
+解除する:
+
+```powershell
+.\setup.ps1 unregister
+```
+
+残りがないか調べる（何も変えない）:
+
+```powershell
+.\setup.ps1 check
+```
 
 登録すると、次のものが加わります。
 
