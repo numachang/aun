@@ -77,3 +77,5 @@
 {"keys":"aunhahenkangahayai.","context":"","expected":"aunは変換が速い。","tags":["mixed"]}
 {"keys":"sudo apt update","context":"","expected":"sudo apt update","tags":["mixed"]}
 {"keys":"ssh nas","context":"","expected":"ssh nas","tags":["mixed"]}
+{"keys":"mottokakkoyokunaranai?","context":"","expected":"もっとかっこよくならない？","tags":["mixed"]}
+{"keys":"really?","context":"","expected":"really?","tags":["mixed"]}

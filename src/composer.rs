@@ -71,6 +71,8 @@ pub struct PhraseView<'a> {
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct CandidatesView<'a> {
+    /// 選んでいる文節の打鍵。
+    pub keys: &'a str,
     pub texts: Vec<&'a str>,
     pub selected: usize,
 }
@@ -178,8 +180,9 @@ impl Composer {
                 })
                 .collect(),
             candidates: choice
-                .and_then(|choice| choice.list.as_ref())
-                .map(|list| CandidatesView {
+                .and_then(|choice| Some((choice, choice.list.as_ref()?)))
+                .map(|(choice, list)| CandidatesView {
+                    keys: &input.keys[input.phrases[choice.focus].keys.clone()],
                     texts: list.candidates.iter().map(|c| c.text.as_str()).collect(),
                     selected: list.selected,
                 }),
@@ -973,6 +976,10 @@ mod tests {
         assert_eq!(session.composer.view().keys, "kouendeha");
         let session = session.then(&[Key::Backspace, Key::Backspace, Key::Space]);
         assert_eq!(session.composer.view().keys, "kouende");
+        let session = session.then(&[Key::Escape]).enter("hanasu");
+        let session = session.then(&[Key::Space, Key::Right, Key::Space]);
+        let view = session.composer.view();
+        assert_eq!(view.candidates.unwrap().keys, "hanasu");
     }
 
     #[test]

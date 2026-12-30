@@ -574,14 +574,17 @@ fn trace(keys: &str, nodes: &[Node<'_>], steps: &[Step], end: Arrival) -> Conver
 
 fn keep_ascii_punctuation(segments: &mut [Segment]) {
     let has = |kind| segments.iter().any(|segment| segment.kind == kind);
-    if has(Kind::Japanese) || !has(Kind::English) {
+    if has(Kind::Japanese) {
         return;
     }
+    let has_english = has(Kind::English);
     for segment in segments {
-        if matches!(
-            (segment.keys.as_str(), segment.surface.as_str()),
-            (".", "。") | (",", "、")
-        ) {
+        let is_kept = match (segment.keys.as_str(), segment.surface.as_str()) {
+            (".", "。") | (",", "、") => has_english,
+            ("?", "？") | ("!", "！") => true,
+            _ => false,
+        };
+        if is_kept {
             segment.surface.clone_from(&segment.keys);
             segment.reading.clone_from(&segment.keys);
         }
@@ -640,6 +643,8 @@ fn non_letter(keys: &str, start: usize) -> Option<Node<'_>> {
         ' ' => (" ", SYMBOL, Kind::Space),
         ',' => ("、", COMMA, Kind::Symbol),
         '.' => ("。", PERIOD, Kind::Symbol),
+        '?' => ("？", SYMBOL, Kind::Symbol),
+        '!' => ("！", SYMBOL, Kind::Symbol),
         '0'..='9' => (leading_number(rest), NUMBER, Kind::Symbol),
         key if key.is_ascii_alphabetic() => return None,
         _ => (&rest[..1], SYMBOL, Kind::Symbol),
@@ -853,6 +858,21 @@ mod tests {
     #[test]
     fn keeps_decimal_points() {
         assert_eq!(convert("", "1.5."), "1.5。");
+    }
+
+    #[test]
+    fn question_and_exclamation_marks_are_wide_only_with_japanese() {
+        let words = "あさ 1 1 3000 朝";
+        for (keys, expected) in [
+            ("asa?", "朝？"),
+            ("asa!?", "朝！？"),
+            ("made?asa", "made？朝"),
+            ("made?", "made?"),
+            ("go made!", "go made!"),
+            ("10?", "10?"),
+        ] {
+            assert_eq!(convert(words, keys), expected);
+        }
     }
 
     #[test]
