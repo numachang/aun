@@ -1,0 +1,421 @@
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::TextServices::*;
+use windows_core::{GUID, Interface};
+
+use crate::app::{run, run_without_dictionary};
+
+#[test]
+fn typing_shows_underlined_text_with_the_caret_after_it() {
+    run(|app| {
+        app.field.write("前");
+        app.enter("kouende");
+        assert_eq!(app.shown(), "前<公園で>");
+        assert_eq!(app.field.composing().as_deref(), Some("公園で"));
+        assert_eq!(app.field.around_caret(), ("前公園で".into(), "".into()));
+    });
+}
+
+#[test]
+fn enter_commits_japanese_and_the_app_does_not_get_it() {
+    run(|app| {
+        app.enter("kouen");
+        assert!(app.press(VK_RETURN));
+        assert_eq!(app.shown(), "公園");
+        assert_eq!(app.field.composing(), None);
+        assert_eq!(app.field.around_caret(), ("公園".into(), "".into()));
+        assert!(!app.press(VK_RETURN));
+    });
+}
+
+#[test]
+fn enter_goes_on_to_the_app_after_committing_english() {
+    run(|app| {
+        app.enter("git status");
+        assert_eq!(app.shown(), "<git status>");
+        assert!(app.test_key(VK_RETURN));
+        assert!(!app.press(VK_RETURN));
+        assert_eq!(app.shown(), "git status");
+        assert_eq!(app.field.composing(), None);
+    });
+}
+
+#[test]
+fn the_text_before_the_caret_changes_the_homophone() {
+    run(|app| {
+        app.enter("kouen");
+        assert_eq!(app.shown(), "<公園>");
+    });
+    run(|app| {
+        app.field.write("教授の");
+        app.enter("kouen");
+        assert_eq!(app.shown(), "教授の<講演>");
+    });
+}
+
+#[test]
+fn the_last_commit_stands_in_for_text_the_app_does_not_show() {
+    for (is_transitory, expected) in [(true, "<講演>"), (false, "<公園>")] {
+        run(move |app| {
+            app.field.owner.is_transitory.set(is_transitory);
+            app.enter("kyouju");
+            app.press(VK_RETURN);
+            app.field.clear();
+            app.enter("kouen");
+            assert_eq!(app.shown(), expected);
+        });
+    }
+}
+
+#[test]
+fn typing_replaces_the_selection() {
+    run(|app| {
+        app.field.write("教授の猫");
+        app.field.select_back(1);
+        app.enter("kouen");
+        assert_eq!(app.shown(), "教授の<講演>");
+        app.press(VK_RETURN);
+        assert_eq!(app.shown(), "教授の講演");
+    });
+}
+
+#[test]
+fn the_selection_being_replaced_is_not_context() {
+    run(|app| {
+        app.field.write("教授");
+        app.field.select_back(2);
+        app.enter("kouen");
+        assert_eq!(app.shown(), "<公園>");
+    });
+}
+
+#[test]
+fn the_chosen_phrase_is_marked_and_its_candidate_is_committed() {
+    run(|app| {
+        app.enter("watashinokouen");
+        assert_eq!(app.shown(), "<私の公園>");
+        app.press(VK_LEFT);
+        assert_eq!(app.shown(), "<私の>[公園]");
+        app.press(VK_SPACE);
+        app.press(VK_SPACE);
+        assert_eq!(app.shown(), "<私の>[講演]");
+        assert!(app.press(VK_RETURN));
+        assert_eq!(app.shown(), "私の講演");
+    });
+}
+
+#[test]
+fn a_letter_after_choosing_commits_and_starts_the_next_input() {
+    run(|app| {
+        app.enter("kouen");
+        app.press(VK_SPACE);
+        app.press(VK_SPACE);
+        app.enter("m");
+        assert_eq!(app.shown(), "講演<m>");
+        assert_eq!(app.field.composing().as_deref(), Some("m"));
+        app.enter("ake");
+        assert_eq!(app.shown(), "講演<負け>");
+        app.press(VK_RETURN);
+        assert_eq!(app.shown(), "講演負け");
+    });
+}
+
+#[test]
+fn erasing_every_key_leaves_the_text_as_it_was() {
+    run(|app| {
+        app.field.write("前");
+        app.enter("ko");
+        assert!(app.press(VK_BACK));
+        assert_eq!(app.shown(), "前<k>");
+        assert!(app.press(VK_BACK));
+        assert_eq!(app.shown(), "前");
+        assert_eq!(app.field.composing(), None);
+        assert!(!app.press(VK_BACK));
+
+        app.enter("kouen");
+        assert!(app.press(VK_ESCAPE));
+        assert_eq!(app.shown(), "前");
+        assert_eq!(app.field.composing(), None);
+    });
+}
+
+#[test]
+fn a_shortcut_commits_the_input_and_goes_to_the_app() {
+    run(|app| {
+        app.enter("kouen");
+        assert!(!app.press_with(VK_S, &[VK_CONTROL]));
+        assert_eq!(app.shown(), "公園");
+        assert!(!app.press_with(VK_S, &[VK_CONTROL]));
+        assert_eq!(app.shown(), "公園");
+    });
+}
+
+#[test]
+fn a_modifier_key_alone_neither_reaches_the_input_nor_ends_it() {
+    run(|app| {
+        app.enter("kou");
+        assert!(!app.press_with(VK_SHIFT, &[VK_SHIFT]));
+        assert!(!app.press_with(VK_CONTROL, &[VK_CONTROL]));
+        app.enter("en");
+        assert_eq!(app.shown(), "<公園>");
+    });
+}
+
+#[test]
+fn asking_about_a_key_changes_nothing() {
+    run(|app| {
+        for keys in ["", "kouen"] {
+            app.enter(keys);
+            let before = (app.shown(), app.field.composing(), app.is_open());
+            for key in [
+                VK_A, VK_SPACE, VK_RETURN, VK_ESCAPE, VK_BACK, VK_LEFT, VK_F5, VK_SHIFT, VK_KANJI,
+            ] {
+                app.test_key(key);
+                let after = (app.shown(), app.field.composing(), app.is_open());
+                assert_eq!(after, before, "{key:?}");
+            }
+        }
+    });
+}
+
+#[test]
+fn the_app_can_end_the_input_at_any_time() {
+    run(|app| {
+        app.field.owner.is_transitory.set(true);
+        app.enter("kyouju");
+        app.field.terminate_composition();
+        assert_eq!(app.shown(), "教授");
+        assert_eq!(app.field.composing(), None);
+        assert!(!app.press(VK_RETURN));
+        // 打ち切られた文字も、直前の確定文になる。
+        app.field.clear();
+        app.enter("kouen");
+        assert_eq!(app.shown(), "<講演>");
+    });
+}
+
+#[test]
+fn the_app_can_end_the_input_while_aun_is_writing_it() {
+    run(|app| {
+        app.enter("koue");
+        let field = app.field.clone();
+        let on_update = Box::new(move || field.terminate_composition());
+        app.field.owner.on_update.replace(Some(on_update));
+        app.press(VK_N);
+        assert!(app.field.owner.on_update.borrow().is_none());
+        assert_eq!(app.field.composing(), None);
+        let ended = app.shown();
+        assert!(!ended.contains('<'), "{ended}");
+        app.enter("make");
+        assert_eq!(app.shown(), format!("{ended}<負け>"));
+    });
+}
+
+#[test]
+fn moving_to_another_field_keeps_the_text_and_forgets_it() {
+    run(|app| {
+        let first = app.field.clone();
+        app.enter("kyouju");
+        let second = app.new_field();
+        second.owner.is_transitory.set(true);
+        app.focus(&second);
+        app.settle();
+        assert_eq!(app.shown_in(&first), "教授");
+        assert_eq!(first.composing(), None);
+        assert!(!app.press(VK_RETURN));
+        app.enter("kouen");
+        assert_eq!(app.shown(), "<公園>");
+    });
+}
+
+#[test]
+fn a_key_for_another_field_ends_the_input_even_without_a_focus_change() {
+    run(|app| {
+        let first = app.field.clone();
+        app.enter("kyouju");
+        app.field = app.new_field();
+        app.enter("kouen");
+        assert_eq!(app.shown_in(&first), "教授");
+        assert_eq!(app.shown(), "<公園>");
+    });
+}
+
+#[test]
+fn deactivating_keeps_the_text_and_activating_again_works() {
+    run(|app| {
+        app.enter("kouen");
+        app.deactivate();
+        assert_eq!(app.shown(), "公園");
+        assert_eq!(app.field.composing(), None);
+        assert!(!app.press(VK_A));
+        app.deactivate();
+
+        app.activate();
+        app.enter("make");
+        assert_eq!(app.shown(), "公園<負け>");
+    });
+}
+
+#[test]
+fn the_hankaku_key_turns_aun_off_and_on() {
+    run(|app| {
+        assert!(app.is_open());
+        app.enter("kouen");
+        assert!(app.press(VK_DBE_SBCSCHAR));
+        assert!(!app.is_open());
+        assert_eq!(app.shown(), "公園");
+        assert_eq!(app.field.composing(), None);
+        assert!(!app.press(VK_A));
+        assert!(!app.press(VK_RETURN));
+
+        assert!(app.press(VK_DBE_DBCSCHAR));
+        assert!(app.is_open());
+        app.enter("make");
+        assert_eq!(app.shown(), "公園<負け>");
+    });
+}
+
+#[test]
+fn aun_follows_when_the_app_turns_it_off_and_on() {
+    run(|app| {
+        app.enter("kouen");
+        app.set_open(false);
+        assert_eq!(app.shown(), "公園");
+        assert_eq!(app.field.composing(), None);
+        assert!(!app.press(VK_A));
+        app.set_open(true);
+        app.enter("make");
+        assert_eq!(app.shown(), "公園<負け>");
+    });
+}
+
+#[test]
+fn a_field_that_refuses_input_gets_every_key() {
+    for id in [
+        GUID_COMPARTMENT_KEYBOARD_DISABLED,
+        GUID_COMPARTMENT_EMPTYCONTEXT,
+    ] {
+        run(move |app| {
+            app.enter("kouen");
+            app.field.set_compartment(&id, 1);
+            for key in [VK_A, VK_RETURN, VK_KANJI] {
+                assert!(!app.press(key), "{key:?}");
+                assert_eq!(app.shown(), "公園");
+                assert_eq!(app.field.composing(), None);
+            }
+            assert!(app.is_open());
+            app.field.set_compartment(&id, 0);
+            app.enter("make");
+            assert_eq!(app.shown(), "公園<負け>");
+        });
+    }
+}
+
+#[test]
+fn a_password_field_gets_every_key() {
+    run(|app| {
+        for scope in [
+            IS_PASSWORD,
+            IS_NUMERIC_PASSWORD,
+            IS_NUMERIC_PIN,
+            IS_ALPHANUMERIC_PIN,
+            IS_ALPHANUMERIC_PIN_SET,
+        ] {
+            app.field.owner.scope.set(Some(scope));
+            for key in [VK_A, VK_1, VK_KANJI] {
+                assert!(!app.press(key), "{scope:?} {key:?}");
+            }
+            assert_eq!(app.shown(), "");
+            assert!(app.is_open());
+        }
+        app.field.owner.scope.set(Some(IS_URL));
+        app.enter("kouen");
+        assert_eq!(app.shown(), "<公園>");
+    });
+}
+
+#[test]
+fn a_key_passes_without_a_trace_when_the_app_refuses_the_edit() {
+    run(|app| {
+        app.field.owner.is_read_only.set(true);
+        assert!(!app.press(VK_K));
+        app.field.owner.is_read_only.set(false);
+        app.enter("kou");
+        app.field.owner.is_read_only.set(true);
+        assert!(!app.press(VK_A));
+        assert!(!app.press(VK_RETURN));
+        app.field.owner.is_read_only.set(false);
+        app.enter("en");
+        assert_eq!(app.shown(), "<公園>");
+    });
+}
+
+#[test]
+fn a_key_goes_to_the_app_when_the_app_refuses_to_show_the_input() {
+    run(|app| {
+        app.field.owner.refuses_composition.set(true);
+        assert!(!app.press(VK_A));
+        assert_eq!(app.shown(), "");
+        app.field.owner.refuses_composition.set(false);
+        app.enter("kouen");
+        assert_eq!(app.shown(), "<公園>");
+    });
+}
+
+#[test]
+fn after_a_panic_the_text_stays_and_every_key_goes_to_the_app() {
+    run(|app| {
+        app.enter("kouen");
+        app.break_converter();
+        assert!(!app.press(VK_D));
+        app.settle();
+        assert_eq!(app.shown(), "公園");
+        assert_eq!(app.field.composing(), None);
+        app.repair_converter();
+        for key in [VK_A, VK_RETURN, VK_KANJI] {
+            assert!(!app.press(key), "{key:?}");
+        }
+        assert_eq!(app.shown(), "公園");
+        app.deactivate();
+    });
+}
+
+#[test]
+fn a_call_from_another_thread_fails_without_ending_the_app() {
+    run(|app| {
+        app.enter("kou");
+        assert!(!app.press_from_another_thread(VK_E));
+        app.enter("en");
+        assert_eq!(app.shown(), "<公園>");
+    });
+}
+
+#[test]
+fn without_a_dictionary_every_key_goes_to_the_app() {
+    run_without_dictionary(|app| {
+        for key in [VK_A, VK_RETURN, VK_KANJI] {
+            assert!(!app.press(key), "{key:?}");
+        }
+        assert_eq!(app.shown(), "");
+    });
+}
+
+#[test]
+fn the_app_can_list_both_underlines() {
+    run(|app| unsafe {
+        let provider: ITfDisplayAttributeProvider = app.service.cast().unwrap();
+        let infos = provider.EnumDisplayAttributeInfo().unwrap();
+        let mut found = [const { None }; 3];
+        let mut count = 0;
+        infos.Next(&mut found, &mut count).unwrap();
+        assert_eq!(count, 2);
+        let mut bold = Vec::new();
+        for info in found.iter().flatten() {
+            let mut attribute = TF_DISPLAYATTRIBUTE::default();
+            info.GetAttributeInfo(&mut attribute).unwrap();
+            assert_eq!(attribute.lsStyle, TF_LS_SOLID);
+            bold.push(attribute.fBoldLine.as_bool());
+        }
+        assert_eq!(bold, [false, true]);
+        assert!(provider.GetDisplayAttributeInfo(&GUID::zeroed()).is_err());
+    });
+}

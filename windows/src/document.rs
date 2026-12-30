@@ -1,0 +1,311 @@
+//! 文書の読み書き。TSFの編集の許可（エディットセッション）の中で行う。
+
+use std::cell::Cell;
+use std::mem::ManuallyDrop;
+use std::ptr;
+use std::rc::Rc;
+
+use windows::Win32::Foundation::{E_FAIL, HWND, RECT};
+use windows::Win32::System::Com::CoTaskMemFree;
+use windows::Win32::System::Variant::VARIANT;
+use windows::Win32::UI::TextServices::*;
+use windows_core::{BOOL, GUID, IUnknown, Interface, Result, implement};
+
+use crate::attributes::Attributes;
+use crate::guard::{Bound, Guard, catch};
+
+const PRECEDING_UNITS: usize = 200;
+
+/// 編集の許可を求め、もらえたら`action`を実行する。`flags`に`TF_ES_SYNC`がなければ、後で実行されることもある。
+pub fn edit(
+    guard: &Rc<Guard>,
+    client: u32,
+    context: &ITfContext,
+    flags: TF_CONTEXT_EDIT_CONTEXT_FLAGS,
+    action: impl FnOnce(Document) + 'static,
+) -> Result<()> {
+    let run = {
+        let context = context.clone();
+        Box::new(move |cookie| action(Document { context, cookie }))
+    };
+    let session: ITfEditSession = EditSession(Bound::new(Edit {
+        guard: guard.clone(),
+        run: Cell::new(Some(run)),
+    }))
+    .into();
+    unsafe { context.RequestEditSession(client, &session, flags)?.ok() }
+}
+
+/// 編集の許可をその場でもらい、`action`の結果を返す。断られたら`None`。
+pub fn edit_now<R: 'static>(
+    guard: &Rc<Guard>,
+    client: u32,
+    context: &ITfContext,
+    flags: TF_CONTEXT_EDIT_CONTEXT_FLAGS,
+    action: impl FnOnce(Document) -> R + 'static,
+) -> Option<R> {
+    let result = Rc::new(Cell::new(None));
+    let slot = result.clone();
+    edit(
+        guard,
+        client,
+        context,
+        TF_ES_SYNC | flags,
+        move |document| {
+            slot.set(Some(action(document)));
+        },
+    )
+    .ok()?;
+    result.take()
+}
+
+type Run = Box<dyn FnOnce(u32)>;
+
+struct Edit {
+    guard: Rc<Guard>,
+    run: Cell<Option<Run>>,
+}
+
+#[implement(ITfEditSession, Agile = false)]
+struct EditSession(Bound<Edit>);
+
+impl ITfEditSession_Impl for EditSession_Impl {
+    fn DoEditSession(&self, cookie: u32) -> Result<()> {
+        let failed = || Err(E_FAIL.into());
+        catch(failed(), || {
+            let edit = &*self.0;
+            edit.guard.enter(failed(), || {
+                if let Some(run) = edit.run.take() {
+                    run(cookie);
+                }
+                Ok(())
+            })
+        })
+    }
+}
+
+/// 編集の許可をもらった文書。
+pub struct Document {
+    context: ITfContext,
+    cookie: u32,
+}
+
+impl Document {
+    /// TSFが許可をくれた呼び出しの中で使う。
+    pub fn with_cookie(context: ITfContext, cookie: u32) -> Self {
+        Self { context, cookie }
+    }
+
+    pub fn context(&self) -> &ITfContext {
+        &self.context
+    }
+
+    /// 選択範囲の前にある文章。読めなければ`None`。
+    pub fn preceding_text(&self) -> Option<String> {
+        let text = self.read_before_selection().ok()?;
+        let is_transitory = || {
+            unsafe { self.context.GetStatus() }
+                .is_ok_and(|status| status.dwStaticFlags & TS_SS_TRANSITORY != 0)
+        };
+        // TSFに対応していないアプリでは、文章があっても、空に見える。
+        (!text.is_empty() || !is_transitory()).then_some(text)
+    }
+
+    fn read_before_selection(&self) -> Result<String> {
+        let range = self.selection()?;
+        let mut units = [0; PRECEDING_UNITS];
+        let mut length = 0;
+        let mut moved = 0;
+        unsafe {
+            range.Collapse(self.cookie, TF_ANCHOR_START)?;
+            range.ShiftStart(
+                self.cookie,
+                -(PRECEDING_UNITS as i32),
+                &mut moved,
+                ptr::null(),
+            )?;
+            range.GetText(self.cookie, 0, &mut units, &mut length)?;
+        }
+        // サロゲートペアの途中から始まることがある。
+        Ok(char::decode_utf16(units[..length as usize].iter().copied())
+            .filter_map(|unit| unit.ok())
+            .collect())
+    }
+
+    fn selection(&self) -> Result<ITfRange> {
+        let mut selections = [TF_SELECTION::default()];
+        let mut count = 0;
+        unsafe {
+            self.context.GetSelection(
+                self.cookie,
+                TF_DEFAULT_SELECTION,
+                &mut selections,
+                &mut count,
+            )?;
+        }
+        let [selection] = selections;
+        ManuallyDrop::into_inner(selection.range).ok_or_else(|| TF_E_NOSELECTION.into())
+    }
+
+    /// パスワードかPINの入力欄か。
+    pub fn is_secret(&self) -> bool {
+        self.input_scopes().is_ok_and(|scopes| {
+            scopes.iter().any(|&scope| {
+                matches!(
+                    scope,
+                    IS_PASSWORD
+                        | IS_NUMERIC_PASSWORD
+                        | IS_NUMERIC_PIN
+                        | IS_ALPHANUMERIC_PIN
+                        | IS_ALPHANUMERIC_PIN_SET
+                )
+            })
+        })
+    }
+
+    fn input_scopes(&self) -> Result<Vec<InputScope>> {
+        let value = unsafe {
+            self.context
+                .GetAppProperty(&GUID_PROP_INPUTSCOPE)?
+                .GetValue(self.cookie, &self.selection()?)?
+        };
+        let scope: ITfInputScope = IUnknown::try_from(&value)?.cast()?;
+        let mut scopes = ptr::null_mut();
+        let mut count = 0;
+        // SAFETY: 成功すれば、`scopes`は`count`個の配列で、受け取った側が解放する。
+        unsafe {
+            scope.GetInputScopes(&mut scopes, &mut count)?;
+            if scopes.is_null() {
+                return Ok(Vec::new());
+            }
+            let list = std::slice::from_raw_parts(scopes, count as usize).to_vec();
+            CoTaskMemFree(Some(scopes.cast()));
+            Ok(list)
+        }
+    }
+
+    /// 選択範囲を置き換える入力を始める。
+    pub fn start(&self, sink: &ITfCompositionSink) -> Result<ITfComposition> {
+        let insert: ITfInsertAtSelection = self.context.cast()?;
+        let compositions: ITfContextComposition = self.context.cast()?;
+        unsafe {
+            let range = insert.InsertTextAtSelection(self.cookie, TF_IAS_QUERYONLY, &[])?;
+            compositions.StartComposition(self.cookie, &range, sink)
+        }
+    }
+
+    /// 入力中の範囲に、文節ごとの下線を付けて表示する。選んでいる文節の範囲を返す。
+    pub fn show(
+        &self,
+        whole: &ITfRange,
+        phrases: &[(String, bool)],
+        attributes: Attributes,
+    ) -> Result<Option<ITfRange>> {
+        let mut focused = None;
+        unsafe {
+            let text: String = phrases.iter().map(|(text, _)| text.as_str()).collect();
+            whole.SetText(self.cookie, 0, &to_units(&text))?;
+            let property = self.context.GetProperty(&GUID_PROP_ATTRIBUTE)?;
+            let rest = whole.Clone()?;
+            rest.Collapse(self.cookie, TF_ANCHOR_START)?;
+            for (text, is_focused) in phrases {
+                let mut moved = 0;
+                let length = to_units(text).len() as i32;
+                rest.ShiftEnd(self.cookie, length, &mut moved, ptr::null())?;
+                let attribute = VARIANT::from(attributes.of(*is_focused));
+                property.SetValue(self.cookie, &rest, &attribute)?;
+                if *is_focused {
+                    focused = Some(rest.Clone()?);
+                }
+                rest.Collapse(self.cookie, TF_ANCHOR_END)?;
+            }
+            self.put_caret_after(whole)?;
+        }
+        Ok(focused)
+    }
+
+    /// 入力中の文字を`text`にして、入力を終える。
+    pub fn commit(&self, composition: &ITfComposition, text: &str) -> Result<()> {
+        unsafe {
+            let range = composition.GetRange()?;
+            range.SetText(self.cookie, 0, &to_units(text))?;
+            self.put_caret_after(&range)?;
+        }
+        self.end(composition)
+    }
+
+    /// 表示中の文字を残して、入力を終える。
+    pub fn end(&self, composition: &ITfComposition) -> Result<()> {
+        if let Ok(range) = unsafe { composition.GetRange() } {
+            self.clear_attributes(&range);
+        }
+        unsafe { composition.EndComposition(self.cookie) }
+    }
+
+    /// 下線を消す。表示だけのことなので、失敗しても続ける。
+    pub fn clear_attributes(&self, range: &ITfRange) {
+        let _ = unsafe {
+            (self.context.GetProperty(&GUID_PROP_ATTRIBUTE))
+                .and_then(|property| property.Clear(self.cookie, range))
+        };
+    }
+
+    fn put_caret_after(&self, range: &ITfRange) -> Result<()> {
+        unsafe {
+            let caret = range.Clone()?;
+            caret.Collapse(self.cookie, TF_ANCHOR_END)?;
+            let mut selections = [TF_SELECTION {
+                range: ManuallyDrop::new(Some(caret)),
+                style: TF_SELECTIONSTYLE {
+                    ase: TF_AE_NONE,
+                    fInterimChar: false.into(),
+                },
+            }];
+            let result = self.context.SetSelection(self.cookie, &selections);
+            ManuallyDrop::drop(&mut selections[0].range);
+            result
+        }
+    }
+
+    /// 画面での範囲の位置。アプリがまだ決めていなければ`None`。
+    pub fn position(&self, range: &ITfRange) -> Option<RECT> {
+        let mut rect = RECT::default();
+        let mut clipped = BOOL::default();
+        unsafe {
+            let view = self.context.GetActiveView().ok()?;
+            view.GetTextExt(self.cookie, range, &mut rect, &mut clipped)
+                .ok()?;
+        }
+        Some(rect)
+    }
+
+    /// 文書を表示している窓。
+    pub fn window(&self) -> Option<HWND> {
+        let window = unsafe { self.context.GetActiveView().ok()?.GetWnd() };
+        window.ok().filter(|window| !window.is_invalid())
+    }
+}
+
+/// パスワード欄のように、アプリが入力を断っているか。
+pub fn is_disabled(context: &ITfContext) -> bool {
+    [
+        GUID_COMPARTMENT_KEYBOARD_DISABLED,
+        GUID_COMPARTMENT_EMPTYCONTEXT,
+    ]
+    .iter()
+    .any(|id| compartment(context, id).is_ok_and(|value| is_set(&value)))
+}
+
+pub fn compartment(owner: &impl Interface, id: &GUID) -> Result<ITfCompartment> {
+    unsafe { owner.cast::<ITfCompartmentMgr>()?.GetCompartment(id) }
+}
+
+pub fn is_set(compartment: &ITfCompartment) -> bool {
+    unsafe { compartment.GetValue() }
+        .and_then(|value| i32::try_from(&value))
+        .is_ok_and(|value| value != 0)
+}
+
+fn to_units(text: &str) -> Vec<u16> {
+    text.encode_utf16().collect()
+}

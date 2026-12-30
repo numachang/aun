@@ -6,8 +6,12 @@
 //! [`guard::Bound`]と`windows`クレートの参照カウントが守る。この前提だけで足りる`unsafe`には、
 //! 理由を書かない。ほかの前提が要るところには、`SAFETY`を書く。
 
+mod attributes;
 pub mod candidates;
+mod document;
 pub mod guard;
+mod keys;
+pub mod service;
 
 use windows::Win32::Foundation::HMODULE;
 use windows::Win32::System::LibraryLoader::{
