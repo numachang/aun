@@ -1,3 +1,8 @@
+[workspace]
+members = ["windows"]
+# WindowsのDLLは、Macではビルドできない。
+default-members = ["."]
+
 [package]
 name = "aun"
 version = "0.1.0"
