@@ -3,11 +3,9 @@ use std::io::{self, BufRead, Write};
 
 const MAGIC: &[u8] = b"aunvec1\n";
 const HEADER_LEN: usize = MAGIC.len() + 3 * 4;
-/// 長さ1のベクトルの成分に掛けて、i8にする値。
-const UNIT: f32 = 127.0;
+const I8_SCALE: f32 = 127.0;
 const MAX_DIMENSION: usize = 4096;
 
-/// 語の意味を表すベクトル。長さを1に揃えた値を、i8で持つ。
 #[derive(Default)]
 pub struct WordVectors {
     rows: HashMap<Box<str>, u32>,
@@ -20,15 +18,14 @@ pub struct WordVectors {
 pub(crate) struct Vector<'a>(&'a [u8]);
 
 impl Vector<'_> {
-    /// コサインの1000倍。
-    pub(crate) fn closeness(self, other: Self) -> i32 {
+    pub(crate) fn cosine_permille(self, other: Self) -> i32 {
         let dot: i32 = self
             .0
             .iter()
             .zip(other.0)
             .map(|(&a, &b)| i32::from(a as i8) * i32::from(b as i8))
             .sum();
-        dot * 1000 / (UNIT as i32 * UNIT as i32)
+        dot * 1000 / (I8_SCALE as i32 * I8_SCALE as i32)
     }
 }
 
@@ -82,7 +79,7 @@ impl WordVectors {
             values.extend(
                 row.iter()
                     .rev()
-                    .map(|value| (value / length * UNIT).round() as i8 as u8),
+                    .map(|value| (value / length * I8_SCALE).round() as i8 as u8),
             );
         }
         if read != count {
@@ -160,7 +157,7 @@ mod tests {
     fn keeps_the_direction_of_the_chosen_words() {
         let bytes = compact("3 2\n東 3 0\n捨 1 1\n北 0 0.5 \n").unwrap();
         let vectors = WordVectors::parse(bytes).unwrap();
-        let closeness = |a, b| Some(vectors.get(a)?.closeness(vectors.get(b)?));
+        let closeness = |a, b| Some(vectors.get(a)?.cosine_permille(vectors.get(b)?));
         assert_eq!(closeness("東", "東"), Some(1000));
         assert_eq!(closeness("東", "北"), Some(0));
         assert!(vectors.get("捨").is_none());

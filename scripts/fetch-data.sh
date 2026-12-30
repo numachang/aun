@@ -47,7 +47,6 @@ for name in 2gm-0000 3gm-0000; do
   xz -dc "data/nwc/$name.xz" >"data/nwc/$name.tmp"
   mv "data/nwc/$name.tmp" "data/nwc/$name"
 done
-# 展開すると1.4GBになるので、展開済みなら何もしない。途中で止まった展開は使わないよう、別の場所で展開してから移す。
 if [ ! -f "data/chive/$chive.txt" ]; then
   rm -rf data/chive/unpacking
   mkdir data/chive/unpacking

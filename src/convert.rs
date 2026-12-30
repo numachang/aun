@@ -4,7 +4,7 @@ use std::fmt;
 use crate::dictionary::{Connections, English, Japanese, PosId, Prefix};
 use crate::romaji::{Kana, kana_at};
 use crate::sequences::{History, WordSequences};
-use crate::topic::{Chosen, Topic};
+use crate::topic::{FirstPassWord, Topic};
 use crate::vectors::WordVectors;
 
 // Mozcの`id.def`の番号。
@@ -138,7 +138,6 @@ impl Converter {
         }
     }
 
-    /// 話題に近い候補のコストを下げる。下げた候補があれば`true`を返す。
     fn discount_by_topic(
         &self,
         context: &str,
@@ -153,7 +152,7 @@ impl Converter {
             .map(|segment| {
                 let start = end;
                 end += segment.keys.len();
-                Chosen {
+                FirstPassWord {
                     keys: start..end,
                     surface: &segment.surface,
                 }
@@ -622,6 +621,21 @@ mod tests {
             }
         }
         assert_eq!(text(&lecture(), "", "amenokouen"), "雨の公園");
+    }
+
+    #[test]
+    fn one_close_clue_beats_many_loose_ones() {
+        let converter = with_vectors(
+            KOUEN,
+            &[
+                ("公園", [0.0, 1.0, 0.0]),
+                ("講演", [1.0, 0.0, 0.0]),
+                ("庭", [0.0, 1.0, 0.0]),
+                ("駅", [0.6, 0.0, 0.8]),
+            ],
+        );
+        assert_eq!(text(&converter, "駅", "kouen"), "講演");
+        assert_eq!(text(&converter, "庭。駅。駅。駅。", "kouen"), "公園");
     }
 
     #[test]
