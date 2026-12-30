@@ -161,6 +161,23 @@ fn a_modifier_key_alone_neither_reaches_the_input_nor_ends_it() {
 }
 
 #[test]
+fn shift_makes_capitals_and_moves_the_end_of_a_phrase() {
+    run(|app| {
+        app.enter("PR");
+        assert_eq!(app.shown(), "<PR>");
+        app.enter("wo");
+        assert_eq!(app.shown(), "<PRを>");
+        app.press(VK_ESCAPE);
+
+        app.enter("kouende");
+        assert!(app.press_with(VK_SPACE, &[VK_SHIFT]));
+        assert_eq!(app.shown(), "[公園で]");
+        assert!(app.press_with(VK_LEFT, &[VK_SHIFT]));
+        assert_eq!(app.shown(), "[公園]<で>");
+    });
+}
+
+#[test]
 fn asking_about_a_key_changes_nothing() {
     run(|app| {
         for keys in ["", "kouen"] {
