@@ -18,6 +18,8 @@ const ENGLISH_COST_PER_LEVEL: i32 = 50;
 const UNKNOWN_ENGLISH_BASE_COST: i32 = 5000;
 const UNKNOWN_ENGLISH_COST_PER_KEY: i32 = 1400;
 const UNKNOWN_ENGLISH_COST_PER_CASE_CHANGE: i32 = 3000;
+/// これより長い英単語は、英字の並びの終わりまで続くものだけを候補にする。
+const MAX_ENGLISH_LEN: usize = 40;
 const UNKNOWN_KANA_COST: i32 = 12000;
 const STRAY_SPACE_COST: i32 = 30000;
 
@@ -66,13 +68,13 @@ pub struct Converter {
     english: English,
 }
 
-struct Node {
+struct Node<'a> {
     start: usize,
     end: usize,
     left: PosId,
     right: PosId,
     cost: i32,
-    surface: String,
+    surface: &'a str,
     kind: Kind,
 }
 
@@ -100,7 +102,7 @@ impl Converter {
         Ok(self.shortest_path(keys, &self.nodes(keys)))
     }
 
-    fn nodes(&self, keys: &str) -> Vec<Node> {
+    fn nodes<'a>(&'a self, keys: &'a str) -> Vec<Node<'a>> {
         let kana: Vec<_> = (0..keys.len()).map(|at| kana_at(keys, at)).collect();
         let mut nodes = Vec::new();
         for start in 0..keys.len() {
@@ -120,13 +122,13 @@ impl Converter {
         nodes
     }
 
-    fn push_japanese(
-        &self,
+    fn push_japanese<'a>(
+        &'a self,
         kana: &[Vec<Kana>],
         start: usize,
         at: usize,
         prefix: &Prefix,
-        nodes: &mut Vec<Node>,
+        nodes: &mut Vec<Node<'a>>,
     ) {
         for &Kana { text, key_count } in kana.get(at).into_iter().flatten() {
             let Some(prefix) = self.japanese.extend(prefix, text) else {
@@ -139,19 +141,20 @@ impl Converter {
                 left: word.left,
                 right: word.right,
                 cost: word.cost,
-                surface: word.surface.to_owned(),
+                surface: word.surface,
                 kind: Kind::Japanese,
             }));
             self.push_japanese(kana, start, end, &prefix, nodes);
         }
     }
 
-    fn push_english(&self, keys: &str, start: usize, nodes: &mut Vec<Node>) {
+    fn push_english<'a>(&self, keys: &'a str, start: usize, nodes: &mut Vec<Node<'a>>) {
         let letters = keys[start..]
             .bytes()
             .take_while(u8::is_ascii_alphabetic)
             .count();
-        for len in 1..=letters {
+        let whole_run = (letters > MAX_ENGLISH_LEN).then_some(letters);
+        for len in (1..=letters.min(MAX_ENGLISH_LEN)).chain(whole_run) {
             let word = &keys[start..start + len];
             let cost = match self.english.level(word) {
                 Some(level) => ENGLISH_BASE_COST + ENGLISH_COST_PER_LEVEL * i32::from(level),
@@ -161,14 +164,13 @@ impl Converter {
             nodes.push(Node {
                 left: NOUN_VERBAL,
                 right: NOUN_VERBAL,
-                surface: noun.surface.clone(),
                 ..noun
             });
             nodes.push(noun);
         }
     }
 
-    fn shortest_path(&self, keys: &str, nodes: &[Node]) -> Conversion {
+    fn shortest_path(&self, keys: &str, nodes: &[Node<'_>]) -> Conversion {
         debug_assert!(nodes.is_sorted_by_key(|node| node.start));
         let mut arrivals: Vec<BTreeMap<State, Arrival>> = vec![BTreeMap::new(); keys.len() + 1];
         let origin = Arrival {
@@ -213,7 +215,7 @@ impl Converter {
             let node = &nodes[index];
             segments.push(Segment {
                 keys: keys[node.start..node.end].to_owned(),
-                surface: node.surface.clone(),
+                surface: node.surface.to_owned(),
                 kind: node.kind,
             });
             next = previous[index];
@@ -264,7 +266,7 @@ fn unknown_english_cost(word: &str) -> i32 {
         + UNKNOWN_ENGLISH_COST_PER_CASE_CHANGE * case_changes as i32
 }
 
-fn non_letter(keys: &str, start: usize) -> Option<Node> {
+fn non_letter(keys: &str, start: usize) -> Option<Node<'_>> {
     let rest = &keys[start..];
     let (surface, pos, kind) = match rest.chars().next()? {
         ' ' => (" ", SYMBOL, Kind::Space),
@@ -281,7 +283,7 @@ fn non_letter(keys: &str, start: usize) -> Option<Node> {
         left: pos,
         right: pos,
         cost: 0,
-        surface: surface.to_owned(),
+        surface,
         kind,
     })
 }
@@ -295,15 +297,15 @@ fn leading_number(rest: &str) -> &str {
     &rest[..len]
 }
 
-impl Node {
-    fn noun(start: usize, len: usize, surface: &str, kind: Kind, cost: i32) -> Self {
+impl<'a> Node<'a> {
+    fn noun(start: usize, len: usize, surface: &'a str, kind: Kind, cost: i32) -> Self {
         Self {
             start,
             end: start + len,
             left: NOUN,
             right: NOUN,
             cost,
-            surface: surface.to_owned(),
+            surface,
             kind,
         }
     }
@@ -370,6 +372,14 @@ mod tests {
     #[test]
     fn keeps_decimal_points() {
         assert_eq!(convert("", "1.5."), "1.5。");
+    }
+
+    #[test]
+    fn candidates_grow_in_proportion_to_the_input() {
+        let count = |keys: usize| converter("").nodes(&"q".repeat(keys)).len();
+        assert!(count(2000) < count(1000) * 3);
+        let keys = "q".repeat(2000);
+        assert_eq!(convert("", &keys), keys);
     }
 
     #[test]
