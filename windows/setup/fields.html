@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="ja">
+<meta charset="utf-8">
+<title>aunを試す入力欄</title>
+<style>
+  body { font: 16px "Yu Gothic UI", sans-serif; max-width: 44rem; margin: 1.5rem auto; }
+  label { display: block; margin: 0.8rem 0; }
+  input, textarea, [contenteditable] { font: inherit; box-sizing: border-box; width: 100%; padding: 0.4rem; border: 1px solid #888; }
+  #log { height: 14rem; overflow: auto; background: #f4f4f4; padding: 0.5rem; white-space: pre-wrap; }
+</style>
+<h1>aunを試す入力欄</h1>
+<label>1行 <input></label>
+<label>パスワード <input type="password" id="secret"></label>
+<label><input type="checkbox" id="reveal" style="width:auto"> パスワードを表示する</label>
+<label>複数行 <textarea rows="3"></textarea></label>
+<div>書式付き <div contenteditable></div></div>
+<h2>届いた順</h2>
+<div id="log"></div>
+<script>
+  const log = document.getElementById("log");
+  const secret = document.getElementById("secret");
+  document.getElementById("reveal").onchange = (event) => {
+    secret.type = event.target.checked ? "text" : "password";
+  };
+  for (const type of ["keydown", "compositionstart", "compositionend", "beforeinput", "input"]) {
+    document.addEventListener(type, (event) => {
+      if (event.target === secret) return;
+      const detail = event.key ?? event.data ?? event.inputType ?? "";
+      log.append(`${type}: ${detail}${event.isComposing ? "（入力中）" : ""}\n`);
+      log.scrollTop = log.scrollHeight;
+    });
+  }
+</script>
+</html>

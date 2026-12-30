@@ -1,0 +1,85 @@
+﻿<#
+.SYNOPSIS
+Windowsサンドボックスの中で、aunの登録と解除を確かめ、もう一度登録して、打てる状態にする。
+#>
+$ErrorActionPreference = 'Stop'
+
+# サンドボックスのほかでは、PCの設定を変えてしまうので動かさない。
+if ($env:USERNAME -ne 'WDAGUtilityAccount') {
+    throw 'Windowsサンドボックスの中だけで動かします。'
+}
+
+$setup = Join-Path $PSScriptRoot 'setup.ps1'
+$service = '3E3C8AE6-DD5D-4203-8D95-453A4C290EA2'
+
+function Write-Step([string]$Title) {
+    ''
+    "== $Title"
+}
+
+function Invoke-Step([string]$Title, [scriptblock]$Run) {
+    Write-Step $Title
+    try {
+        & $Run
+    } catch {
+        "失敗: $_"
+    }
+}
+
+# 決めた場所だけでなく、レジストリの全体を探す。時間がかかるので、同時に走らせる。
+function Find-Everywhere {
+    $searches = foreach ($word in $service, 'aun_windows') {
+        foreach ($hive in 'HKLM\SOFTWARE', 'HKCU', 'HKU\.DEFAULT') {
+            Start-Job -ArgumentList $hive, $word {
+                param($hive, $word)
+                $found = & reg.exe query $hive /s /f $word 2>$null
+                if ($LASTEXITCODE -eq 0) {
+                    $found | Where-Object { $_ }
+                } else {
+                    "${hive}: $word はありません。"
+                }
+            }
+        }
+    }
+    $searches | Receive-Job -Wait -AutoRemoveJob
+}
+
+function Show-Languages {
+    $languages = Get-WinUserLanguageList
+    foreach ($language in $languages) {
+        "$($language.LanguageTag): $($language.InputMethodTips -join ', ')"
+    }
+}
+
+# DLLを読み込んだプロセスが残ると、ファイルを消せない。別のプロセスで作る。
+function Test-Load {
+    & powershell.exe -NoProfile -Command @"
+`$type = [Type]::GetTypeFromCLSID('$service')
+`$object = [Activator]::CreateInstance(`$type)
+'作れました: ' + `$object.GetType().FullName
+(Get-Process -Id `$PID).Modules | Where-Object ModuleName -eq 'aun_windows.dll' | ForEach-Object FileName
+"@ 2>&1 | ForEach-Object { "$_" }
+}
+
+Start-Transcript -Path (Join-Path 'C:\aun-trial\log' "trial-$(Get-Date -Format yyyyMMdd-HHmmss).txt") | Out-Null
+Invoke-Step 'Windowsの版と、入力方式' {
+    (Get-CimInstance Win32_OperatingSystem | ForEach-Object { "$($_.Caption) $($_.Version)" })
+    Show-Languages
+}
+Invoke-Step '登録する前' { & $setup check }
+Invoke-Step '登録' { & $setup register -Confirm:$false; Show-Languages }
+Invoke-Step 'DLLの読み込み' { Test-Load }
+Invoke-Step '解除' { & $setup unregister -Confirm:$false; Show-Languages }
+Invoke-Step '解除した後に残っているもの' { Find-Everywhere }
+Invoke-Step 'もう一度登録' { & $setup register -Confirm:$false; Show-Languages }
+Invoke-Step '最初の入力方式をaunにする' {
+    Set-WinDefaultInputMethodOverride -InputTip "0411:{$service}{0820F844-5803-4C97-B824-DDB49D7F77C4}"
+    (Get-WinDefaultInputMethodOverride).InputMethodTip
+}
+Stop-Transcript | Out-Null
+
+Start-Process powershell.exe -WindowStyle Hidden -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $PSScriptRoot 'fields.ps1')
+Start-Process msedge.exe -ArgumentList '--no-first-run', "file:///$((Join-Path $PSScriptRoot 'fields.html') -replace '\\', '/')"
+''
+'準備ができました。開いた窓とEdgeで打ってください。'
+'aunに切り替わっていなければ、画面右下の入力方式の表示から選びます。'

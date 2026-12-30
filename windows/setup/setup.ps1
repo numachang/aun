@@ -1,0 +1,168 @@
+﻿<#
+.SYNOPSIS
+aunをWindowsのIMEとして登録する、解除する、残りがないか確かめる。
+
+.DESCRIPTION
+register   DLLと辞書をC:\Program Files\aunに置き、IMEとして登録する。PCの設定を変える。
+unregister 登録を解除し、置いたファイルを消す。PCの設定を変える。
+check      登録とファイルが残っていないか調べる。何も変えない。
+
+registerとunregisterには、管理者の権限が要る。
+#>
+[CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'High')]
+param(
+    [Parameter(Mandatory)]
+    [ValidateSet('register', 'unregister', 'check')]
+    [string]$Action
+)
+
+$ErrorActionPreference = 'Stop'
+
+$Service = '{3E3C8AE6-DD5D-4203-8D95-453A4C290EA2}'
+$InputTip = "0x0411:$Service{0820F844-5803-4C97-B824-DDB49D7F77C4}"
+$ClassKey = "HKLM:\SOFTWARE\Classes\CLSID\$Service\InprocServer32"
+$Installed = Join-Path $env:ProgramFiles 'aun'
+$Source = Join-Path $PSScriptRoot 'aun'
+
+function Assert-Administrator {
+    $user = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
+    if (-not $user.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+        throw '管理者として開いたPowerShellで実行してください。'
+    }
+}
+
+function Invoke-Regsvr32([string[]]$Arguments) {
+    $process = Start-Process regsvr32.exe -ArgumentList $Arguments -Wait -PassThru
+    $process.ExitCode
+}
+
+# サインインしている人の入力方式の一覧に、aunを加える、または一覧から外す。
+function Set-InputTip([switch]$Remove) {
+    if (-not ('Aun.InputDll' -as [type])) {
+        Add-Type -Namespace Aun -Name InputDll -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("input.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+[System.Runtime.InteropServices.DefaultDllImportSearchPaths(System.Runtime.InteropServices.DllImportSearchPath.System32)]
+public static extern bool InstallLayoutOrTip(string list, uint flags);
+'@
+    }
+    $flags = if ($Remove) { 1 } else { 0 }
+    [Aun.InputDll]::InstallLayoutOrTip($InputTip, $flags)
+}
+
+# 見つからないときもキーがないときも、何も返さない。
+function Search-Registry([string]$Key, [string]$Word) {
+    # Stopのままだと、reg.exeのエラー出力が例外になる。
+    $ErrorActionPreference = 'Continue'
+    $found = & reg.exe query $Key /s /f $Word 2>$null
+    if ($LASTEXITCODE -eq 0) {
+        $found | Where-Object { $_ -match '^HKEY_' }
+    }
+}
+
+function Get-RegisteredKeys {
+    $keys = @(
+        'HKLM\SOFTWARE\Classes\CLSID'
+        'HKLM\SOFTWARE\Microsoft\CTF'
+        'HKLM\SOFTWARE\WOW6432Node\Microsoft\CTF'
+        'HKCU\Software\Microsoft\CTF'
+        'HKCU\Control Panel\International'
+        'HKCU\Keyboard Layout'
+    )
+    foreach ($key in $keys) {
+        Search-Registry $key $Service.Trim('{}')
+    }
+}
+
+function Get-InstalledFiles {
+    if (Test-Path -LiteralPath $Installed) {
+        Get-ChildItem -LiteralPath $Installed -Recurse -File | ForEach-Object FullName
+    }
+}
+
+function Register-Aun {
+    $versions = @(Get-ChildItem -LiteralPath $Source -Directory)
+    if ($versions.Count -ne 1) {
+        throw "$Source に、版のフォルダーが1つだけ要ります。"
+    }
+    if (Test-Path -LiteralPath $ClassKey) {
+        throw '前の登録が残っています。先にunregisterを実行してください。'
+    }
+    $target = Join-Path $Installed $versions[0].Name
+    $dll = Join-Path $target 'aun_windows.dll'
+    New-Item -ItemType Directory -Force -Path $target | Out-Null
+    foreach ($file in Get-ChildItem -LiteralPath $versions[0].FullName -File) {
+        $copy = Join-Path $target $file.Name
+        $isSame = (Test-Path -LiteralPath $copy) -and
+            (Get-FileHash -LiteralPath $copy).Hash -eq (Get-FileHash -LiteralPath $file.FullName).Hash
+        if (-not $isSame) {
+            Copy-Item -LiteralPath $file.FullName -Destination $copy
+        }
+    }
+    $code = Invoke-Regsvr32 '/s', "`"$dll`""
+    if ($code -ne 0) {
+        try { Unregister-Aun } catch { Write-Warning $_ }
+        throw "登録に失敗しました（regsvr32の終了コード: $code）。checkで、残りがないか確かめてください。"
+    }
+    if (-not (Set-InputTip)) {
+        Write-Warning '入力方式の一覧に加えられませんでした。設定の「時刻と言語」の「言語と地域」で、日本語にaunを加えてください。'
+    }
+    "登録しました: $dll"
+}
+
+function Unregister-Aun {
+    if (-not (Set-InputTip -Remove)) {
+        Write-Warning '入力方式の一覧から外せませんでした。'
+    }
+    $dlls = @()
+    if (Test-Path -LiteralPath $ClassKey) {
+        $dlls += (Get-Item -LiteralPath $ClassKey).GetValue('')
+    }
+    if (Test-Path -LiteralPath $Installed) {
+        $dlls += Get-ChildItem -LiteralPath $Installed -Recurse -Filter aun_windows.dll | ForEach-Object FullName
+    }
+    $dll = $dlls | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
+    if ($dll) {
+        $code = Invoke-Regsvr32 '/u', '/s', "`"$dll`""
+        # DLLを読み込めなければ、登録もできていない。登録がなければ、ファイルを消してよい。
+        if ($code -ne 0 -and (Get-RegisteredKeys)) {
+            throw "解除に失敗しました（regsvr32の終了コード: $code）。ファイルは残してあります。"
+        }
+    }
+    foreach ($name in 'aun_windows.dll', 'aun.dict') {
+        if (Test-Path -LiteralPath $Installed) {
+            Get-ChildItem -LiteralPath $Installed -Recurse -File -Filter $name |
+                Remove-Item -Force -ErrorAction SilentlyContinue
+        }
+    }
+    if (Test-Path -LiteralPath $Installed) {
+        $folders = @(Get-ChildItem -LiteralPath $Installed -Directory | ForEach-Object FullName) + $Installed
+        foreach ($folder in $folders) {
+            if (-not (Get-ChildItem -LiteralPath $folder -Force)) {
+                Remove-Item -LiteralPath $folder
+            }
+        }
+    }
+    '解除しました。'
+}
+
+switch ($Action) {
+    'check' { }
+    default {
+        Assert-Administrator
+        if (-not $PSCmdlet.ShouldProcess($env:COMPUTERNAME, "aunの$Action")) {
+            return
+        }
+        if ($Action -eq 'register') { Register-Aun } else { Unregister-Aun }
+    }
+}
+
+$remains = @(Get-RegisteredKeys) + @(Get-InstalledFiles)
+if ($remains) {
+    '見つかったもの:'
+    $remains
+    if ($Action -eq 'unregister') {
+        Write-Warning '使用中のファイルは消せません。サインアウトしてから、もう一度unregisterを実行してください。'
+    }
+} else {
+    'aunの登録もファイルもありません。'
+}

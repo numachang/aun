@@ -138,5 +138,7 @@ cargo test
 
 DLLは、同じフォルダーの`aun.dict`を読みます。なければ、すべてのキーをアプリに渡します。
 
+Visual C++のランタイムが入っていないPCでも読み込めるように、ランタイムをDLLに含めます（[.cargo/config.toml](../.cargo/config.toml)の`crt-static`）。環境変数`RUSTFLAGS`を使うとこの設定が無視され、DLLのビルドが止まります。
+
 > [!WARNING]
-> `regsvr32`でDLLを登録しないでください。PCの設定が変わります。登録は[段階3](windows.md#進め方)で、試すPCと元に戻す手順を決めてから行います。
+> `regsvr32`でDLLを直接登録しないでください。PCの設定が変わります。実際のアプリで試すときは、[使い捨てのサンドボックスから始める手順](windows-trial.md)に従います。

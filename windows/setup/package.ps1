@@ -1,0 +1,70 @@
+﻿<#
+.SYNOPSIS
+DLLを作り、Windowsサンドボックスで試すためのフォルダーにまとめる。PCの設定は変えない。
+#>
+$ErrorActionPreference = 'Stop'
+
+$root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
+$dictionary = Join-Path $root 'data\aun.dict'
+if (-not (Test-Path -LiteralPath $dictionary)) {
+    throw "$dictionary がありません。docs/development.mdの手順で作ってください。"
+}
+
+function Invoke-Checked([string]$Program, [string[]]$Arguments) {
+    & $Program @Arguments
+    if ($LASTEXITCODE -ne 0) {
+        throw "$Program $Arguments が失敗しました。"
+    }
+}
+
+Push-Location $root
+try {
+    $metadata = Invoke-Checked cargo 'metadata', '--no-deps', '--format-version', '1' | ConvertFrom-Json
+    Invoke-Checked cargo 'build', '--release', '-p', 'aun-windows'
+    $commit = Invoke-Checked git 'rev-parse', '--short', 'HEAD'
+} finally {
+    Pop-Location
+}
+$version = ($metadata.packages | Where-Object name -eq 'aun-windows').version
+
+$trial = Join-Path $metadata.target_directory 'aun-trial'
+$package = Join-Path $trial 'package'
+$files = Join-Path $package "aun\$version-$commit"
+$log = Join-Path $trial 'log'
+if (Test-Path -LiteralPath $package) {
+    Remove-Item -LiteralPath $package -Recurse
+}
+New-Item -ItemType Directory -Force -Path $files, $log | Out-Null
+Copy-Item -LiteralPath (Join-Path $metadata.target_directory 'release\aun_windows.dll'), $dictionary -Destination $files
+foreach ($name in 'setup.ps1', 'trial.ps1', 'fields.ps1', 'fields.html') {
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination $package
+}
+
+$escape = [Security.SecurityElement]
+$sandbox = Join-Path $trial 'aun.wsb'
+$configuration = @"
+<Configuration>
+  <Networking>Disable</Networking>
+  <AudioInput>Disable</AudioInput>
+  <ClipboardRedirection>Disable</ClipboardRedirection>
+  <MappedFolders>
+    <MappedFolder>
+      <HostFolder>$($escape::Escape($package))</HostFolder>
+      <SandboxFolder>C:\aun-trial\package</SandboxFolder>
+      <ReadOnly>true</ReadOnly>
+    </MappedFolder>
+    <MappedFolder>
+      <HostFolder>$($escape::Escape($log))</HostFolder>
+      <SandboxFolder>C:\aun-trial\log</SandboxFolder>
+      <ReadOnly>false</ReadOnly>
+    </MappedFolder>
+  </MappedFolders>
+  <LogonCommand>
+    <Command>cmd.exe /c start powershell.exe -NoExit -ExecutionPolicy Bypass -File C:\aun-trial\package\trial.ps1</Command>
+  </LogonCommand>
+</Configuration>
+"@
+[IO.File]::WriteAllText($sandbox, $configuration)
+
+"できました。これを開くと、サンドボックスで試せます: $sandbox"
+"記録は、ここに書き出されます: $log"

@@ -40,6 +40,9 @@ pub use register::TEXT_SERVICE;
 use guard::catch;
 use service::TextService;
 
+#[cfg(not(target_feature = "crt-static"))]
+compile_error!("Visual C++のランタイムがないPCでも読み込めるように、crt-staticを付けてビルドする");
+
 const DICTIONARY_FILE: &str = "aun.dict";
 const MAX_PATH_UNITS: usize = 32_768;
 
