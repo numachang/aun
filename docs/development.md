@@ -53,6 +53,7 @@ Codex 0.180.0では、`/plugins`を開くと「This conversation is unavailable�
 ### 必要なツール
 
 - [GitHub CLI](https://cli.github.com/)（`gh`）: PRやCIの確認に使う
+- [rustup](https://rustup.rs/): [rust-toolchain.toml](../rust-toolchain.toml)で指定した版のRustを、このリポジトリだけで有効にする。Windowsでは、Visual StudioのC++ビルドツールも要る
 - [mise](https://mise.jdx.dev/): [mise.toml](../mise.toml)で指定した版のツールを、このリポジトリだけで有効にする
 
 `mise.toml`のツールは、リポジトリのルートで入れます。今あるのは、pstackのPR監視に使うBunだけです。
@@ -61,3 +62,35 @@ Codex 0.180.0では、`/plugins`を開くと「This conversation is unavailable�
 mise trust
 mise install
 ```
+
+## 変換コアの試作
+
+打鍵列を渡すと変換結果を表示するコマンドです。[仕様](spec.md)のうち、日英の区切りとかな漢字変換をまとめて解く部分だけが動きます。直前の文脈、学習、小型AIモデルはまだ使いません。
+
+1. 辞書を取得する。`data/`に約100MBを置く。WindowsではGit Bashで実行する
+
+   ```sh
+   sh scripts/fetch-data.sh
+   ```
+
+2. 変換する
+
+   ```sh
+   cargo run --release -- convert kesaPRwomergeshita.
+   ```
+
+3. [評価用の文例](../eval/README.md)で、正解率と時間を測る
+
+   ```sh
+   cargo run --release -- eval eval/public.jsonl
+   ```
+
+変更したら、次の3つを通します。辞書がなくても実行できます。
+
+```sh
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+```
+
+辞書は配布元から取得し、リポジトリには入れません。日本語は[Mozc](https://github.com/google/mozc/tree/master/src/data/dictionary_oss)、英語は[SCOWL](https://github.com/en-wl/wordlist)のデータです。
