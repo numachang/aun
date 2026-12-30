@@ -14,7 +14,7 @@ const MAX_SCORED: usize = 5;
 const COST_PER_LOG_LIKELIHOOD: f64 = 1000.0;
 /// モデルに渡す直前の文章の長さ。
 const CONTEXT_CHARS: usize = 40;
-/// これより多くしても速くならない。
+/// 入力中にCPUを使い切らないように抑える。
 const MAX_THREADS: usize = 4;
 
 // zenzのプロンプトの区切り。
