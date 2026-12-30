@@ -131,20 +131,21 @@ impl Converter {
         }
         let mut nodes = self.nodes(keys);
         let first = self.shortest_path(keys, &nodes);
-        if self.discount_by_topic(context, keys, &first, &mut nodes) {
+        self.narrow_to_topic(context, keys, &first, &mut nodes);
+        if nodes.iter().any(|node| node.topic_discount > 0) {
             Ok(self.shortest_path(keys, &nodes))
         } else {
             Ok(first)
         }
     }
 
-    fn discount_by_topic(
+    fn narrow_to_topic(
         &self,
         context: &str,
         keys: &str,
         first: &Conversion,
-        nodes: &mut [Node<'_>],
-    ) -> bool {
+        nodes: &mut Vec<Node<'_>>,
+    ) {
         let mut end = 0;
         let chosen: Vec<_> = first
             .segments
@@ -159,14 +160,12 @@ impl Converter {
             })
             .collect();
         let topic = Topic::new(&self.vectors, context, keys, &chosen);
-        let mut discounted = false;
+        nodes.retain(|node| topic.keeps_first_pass(node.start..node.end, node.surface));
         for node in nodes {
             if node.from_dictionary || node.kind == Kind::English {
                 node.topic_discount = topic.discount(node.start..node.end, node.surface);
-                discounted |= node.topic_discount > 0;
             }
         }
-        discounted
     }
 
     fn nodes<'a>(&'a self, keys: &'a str) -> Vec<Node<'a>> {
@@ -654,6 +653,16 @@ mod tests {
             ],
         );
         assert_eq!(text(&converter, "教授", "kouen"), "公園");
+    }
+
+    #[test]
+    fn the_topic_does_not_merge_words() {
+        let converter = with_vectors(
+            "あさ 1 1 1000 朝\nひ 1 1 1000 日\nあさひ 1 1 3000 旭",
+            &[("光", [1.0, 0.0, 0.0]), ("旭", [1.0, 0.0, 0.0])],
+        );
+        assert_eq!(text(&converter, "", "asahi"), "朝日");
+        assert_eq!(text(&converter, "光", "asahi"), "朝日");
     }
 
     #[test]

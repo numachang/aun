@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::ops::Range;
 
 use crate::vectors::{Vector, WordVectors};
@@ -23,9 +23,7 @@ pub(crate) struct Topic<'a> {
     vectors: &'a WordVectors,
     keys: &'a str,
     clues: Vec<Clue<'a>>,
-    starts: BTreeSet<usize>,
-    ends: BTreeSet<usize>,
-    hiragana_spans: BTreeSet<(usize, usize)>,
+    first_pass: BTreeMap<(usize, usize), &'a str>,
 }
 
 impl<'a> Topic<'a> {
@@ -46,24 +44,20 @@ impl<'a> Topic<'a> {
             vectors,
             keys,
             clues,
-            starts: chosen.iter().map(|word| word.keys.start).collect(),
-            ends: chosen.iter().map(|word| word.keys.end).collect(),
-            hiragana_spans: chosen
+            first_pass: chosen
                 .iter()
-                .filter(|word| word.surface.chars().all(is_hiragana))
-                .map(|word| (word.keys.start, word.keys.end))
+                .map(|word| ((word.keys.start, word.keys.end), word.surface))
                 .collect(),
         }
     }
 
+    pub(crate) fn keeps_first_pass(&self, span: Range<usize>, surface: &str) -> bool {
+        self.first_pass
+            .get(&(span.start, span.end))
+            .is_some_and(|first| surface == *first || !first.chars().all(is_hiragana))
+    }
+
     pub(crate) fn discount(&self, span: Range<usize>, surface: &str) -> i32 {
-        if self.clues.is_empty()
-            || !self.starts.contains(&span.start)
-            || !self.ends.contains(&span.end)
-            || self.hiragana_spans.contains(&(span.start, span.end))
-        {
-            return 0;
-        }
         let Some(vector) = clue_vector(self.vectors, surface) else {
             return 0;
         };
