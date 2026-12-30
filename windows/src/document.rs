@@ -82,6 +82,15 @@ impl ITfEditSession_Impl for EditSession_Impl {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum FieldKind {
+    Ordinary,
+    /// 変換はするが、打ったものを覚えない。種類が分からない欄も、これにする。
+    Private,
+    /// キーをそのままアプリに渡す。
+    Secret,
+}
+
 pub struct Document {
     context: ITfContext,
     cookie: u32,
@@ -154,35 +163,44 @@ impl Document {
         }
     }
 
-    pub fn is_secret(&self) -> bool {
+    pub fn field_kind(&self) -> FieldKind {
         let scopes = self.input_scopes();
         trace(|| {
             let scopes = scopes.as_ref().map_err(|error| error.code());
             format!("input scopes {scopes:?}")
         });
-        scopes.map_or(true, |scopes| {
-            scopes.iter().any(|&scope| {
-                matches!(
-                    scope,
-                    IS_PASSWORD
-                        | IS_NUMERIC_PASSWORD
-                        | IS_NUMERIC_PIN
-                        | IS_ALPHANUMERIC_PIN
-                        | IS_ALPHANUMERIC_PIN_SET
-                )
-            })
-        })
+        let is_secret = |scope: &InputScope| {
+            matches!(
+                *scope,
+                IS_PASSWORD
+                    | IS_NUMERIC_PASSWORD
+                    | IS_NUMERIC_PIN
+                    | IS_ALPHANUMERIC_PIN
+                    | IS_ALPHANUMERIC_PIN_SET
+            )
+        };
+        match scopes {
+            Err(_) => FieldKind::Secret,
+            Ok(Some(scopes)) if scopes.iter().any(is_secret) => FieldKind::Secret,
+            Ok(Some(scopes)) if !scopes.contains(&IS_PRIVATE) => FieldKind::Ordinary,
+            Ok(_) => FieldKind::Private,
+        }
     }
 
-    fn input_scopes(&self) -> Result<Vec<InputScope>> {
+    /// アプリが答えなければ`None`。エクスプローラーのアドレスバーなどで起きる。
+    fn input_scopes(&self) -> Result<Option<Vec<InputScope>>> {
+        let selection = self.selection()?;
         let value = unsafe {
             self.context
                 .GetAppProperty(&GUID_PROP_INPUTSCOPE)?
-                .GetValue(self.cookie, &self.selection()?)?
+                .GetValue(self.cookie, &selection)
+        };
+        let Ok(value) = value else {
+            return Ok(None);
         };
         // 入力欄の種類を伝えないアプリでは、値が空になる。
         if value.is_empty() {
-            return Ok(Vec::new());
+            return Ok(Some(Vec::new()));
         }
         let scope: ITfInputScope = IUnknown::try_from(&value)?.cast()?;
         let mut scopes = ptr::null_mut();
@@ -192,14 +210,14 @@ impl Document {
             scope.GetInputScopes(&mut scopes, &mut count)?;
             if scopes.is_null() {
                 return if count == 0 {
-                    Ok(Vec::new())
+                    Ok(Some(Vec::new()))
                 } else {
                     Err(E_FAIL.into())
                 };
             }
             let list = std::slice::from_raw_parts(scopes, count as usize).to_vec();
             CoTaskMemFree(Some(scopes.cast()));
-            Ok(list)
+            Ok(Some(list))
         }
     }
 

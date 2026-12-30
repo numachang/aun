@@ -37,10 +37,10 @@ $trial = Join-Path $metadata.target_directory 'aun-trial'
 $package = Join-Path $trial 'package'
 $files = Join-Path $package "aun\$version-$commit$(if ($Trace) { '-trace' })"
 $log = Join-Path $trial 'log'
-if (Test-Path -LiteralPath $package) {
-    Remove-Item -LiteralPath $package -Recurse
-}
-New-Item -ItemType Directory -Force -Path $files, $log | Out-Null
+New-Item -ItemType Directory -Force -Path $package, $log | Out-Null
+# このフォルダーを開いているPowerShellがあると、フォルダー自体は消せない。
+Get-ChildItem -LiteralPath $package | Remove-Item -Recurse
+New-Item -ItemType Directory -Path $files | Out-Null
 Copy-Item -LiteralPath (Join-Path $metadata.target_directory 'release\aun_windows.dll'), $dictionary -Destination $files
 foreach ($name in 'setup.ps1', 'trial.ps1', 'trace.ps1', 'fields.ps1', 'fields.html') {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination $package

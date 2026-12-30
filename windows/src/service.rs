@@ -12,7 +12,7 @@ use windows_core::{BOOL, GUID, IUnknown, Interface, Ref, Result, implement};
 
 use crate::attributes::{self, Attributes};
 use crate::candidates::{Anchor, Candidates, List};
-use crate::document::{Document, compartment, edit, edit_now, is_disabled, is_set};
+use crate::document::{Document, FieldKind, compartment, edit, edit_now, is_disabled, is_set};
 use crate::guard::{Bound, Guard, catch};
 use crate::keys::{is_toggle, pressed};
 use crate::trace::trace;
@@ -30,7 +30,7 @@ struct Service {
 }
 
 enum Action {
-    Press(Key),
+    Press(Key, FieldKind),
     Toggle,
     /// 入力の途中で、入力を受けない欄に変わった。確定してから、キーを渡す。
     Leave,
@@ -139,34 +139,31 @@ impl Service {
             trace(|| "the app disabled the keyboard".into());
             return is_composing.then_some(Action::Leave);
         }
-        let action = if is_toggle(VIRTUAL_KEY(wparam.0 as u16)) {
-            Action::Toggle
+        let key = if is_toggle(VIRTUAL_KEY(wparam.0 as u16)) {
+            None
         } else if is_set(&activation.open_close) {
             let key = pressed(wparam, lparam)?;
-            self.composer
-                .borrow()
-                .accepts(key)
-                .then_some(Action::Press(key))?
+            Some(self.composer.borrow().accepts(key).then_some(key)?)
         } else {
             trace(|| "turned off".into());
             return None;
         };
         // 許可をもらえなければ、キーを渡し、入力はそのまま残す。
-        let is_secret = edit_now(
+        let kind = edit_now(
             &self.guard,
             activation.client,
             context,
             TF_ES_READ,
-            |document| document.is_secret(),
+            |document| document.field_kind(),
         );
-        if is_secret.is_none() {
+        if kind.is_none() {
             trace(|| "the app refused the edit".into());
         }
-        let is_secret = is_secret?;
-        if is_secret {
-            return is_composing.then_some(Action::Leave);
+        match (kind?, key) {
+            (FieldKind::Secret, _) => is_composing.then_some(Action::Leave),
+            (_, None) => Some(Action::Toggle),
+            (kind, Some(key)) => Some(Action::Press(key, kind)),
         }
-        Some(action)
     }
 
     /// キーを使ったら`true`。
@@ -179,14 +176,14 @@ impl Service {
         let Some((activation, converter)) = self.active() else {
             return false;
         };
-        let key = match self.action(context, wparam, lparam) {
+        let (key, kind) = match self.action(context, wparam, lparam) {
             None => return false,
             Some(Action::Leave) => {
                 self.leave_document();
                 return false;
             }
             Some(Action::Toggle) => return self.toggle(&activation).is_ok(),
-            Some(Action::Press(key)) => key,
+            Some(Action::Press(key, kind)) => (key, kind),
         };
         let service = self.clone();
         let attributes = activation.attributes;
@@ -197,6 +194,9 @@ impl Service {
             TF_ES_READWRITE,
             move |document| service.press(&document, converter, attributes, key),
         );
+        if kind == FieldKind::Private {
+            self.composer.borrow_mut().forget();
+        }
         self.show_list(&activation, context);
         is_used.unwrap_or(false)
     }

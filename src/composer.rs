@@ -190,6 +190,11 @@ impl Composer {
         }
     }
 
+    /// 確定した文を忘れる。入力の途中のものは残す。
+    pub fn forget(&mut self) {
+        self.committed.clear();
+    }
+
     fn remember(&mut self, text: &str) {
         self.committed.push_str(text);
         self.committed = recent(mem::take(&mut self.committed));

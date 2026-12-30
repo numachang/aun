@@ -377,6 +377,25 @@ fn a_password_field_gets_every_key() {
 }
 
 #[test]
+fn a_private_or_unknown_field_converts_but_nothing_is_remembered() {
+    for (answer, second) in [
+        (ScopeAnswer::Nothing, "<講演>"),
+        (ScopeAnswer::Refused, "<公園>"),
+        (ScopeAnswer::Scope(IS_PRIVATE), "<公園>"),
+    ] {
+        run(move |app| {
+            app.field.owner.is_transitory.set(true);
+            app.field.owner.scope.set(answer);
+            app.enter("kyouju");
+            app.press(VK_RETURN);
+            app.field.clear();
+            app.enter("kouen");
+            assert_eq!(app.shown(), second, "{answer:?}");
+        });
+    }
+}
+
+#[test]
 fn the_input_ends_when_the_field_becomes_a_password_field() {
     run(|app| {
         app.enter("kyouju");
@@ -392,7 +411,6 @@ fn the_input_ends_when_the_field_becomes_a_password_field() {
 fn a_field_of_an_unreadable_kind_gets_every_key() {
     run(|app| {
         for answer in [
-            ScopeAnswer::Refused,
             ScopeAnswer::WrongType,
             ScopeAnswer::NotAScope,
             ScopeAnswer::Unreadable,
