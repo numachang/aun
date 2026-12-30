@@ -427,6 +427,12 @@ impl Field {
         })
     }
 
+    pub fn caret_to_start(&self) {
+        self.edit(|context, cookie| unsafe {
+            select(context, cookie, context.GetStart(cookie).unwrap());
+        });
+    }
+
     pub fn close(&self) {
         unsafe { self.document.Pop(TF_POPF_ALL) }.unwrap();
     }

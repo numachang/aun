@@ -142,6 +142,17 @@ impl Document {
         ManuallyDrop::into_inner(selection.range).ok_or_else(|| TF_E_NOSELECTION.into())
     }
 
+    pub fn is_selection_within(&self, composition: &ITfComposition) -> Result<bool> {
+        let selection = self.selection()?;
+        unsafe {
+            let range = composition.GetRange()?;
+            Ok(
+                selection.CompareStart(self.cookie, &range, TF_ANCHOR_START)? >= 0
+                    && selection.CompareEnd(self.cookie, &range, TF_ANCHOR_END)? <= 0,
+            )
+        }
+    }
+
     pub fn is_secret(&self) -> bool {
         self.input_scopes().map_or(true, |scopes| {
             scopes.iter().any(|&scope| {

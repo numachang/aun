@@ -227,6 +227,33 @@ fn the_app_can_end_the_input_while_aun_is_writing_it() {
 }
 
 #[test]
+fn moving_the_caret_away_ends_the_input_and_the_next_one_starts_there() {
+    run(|app| {
+        app.field.write("ABC");
+        app.enter("kouen");
+        app.press(VK_SPACE);
+        app.field.caret_to_start();
+        app.settle();
+        assert_eq!(app.shown(), "ABC公園");
+        assert_eq!(app.field.composing(), None);
+        assert_eq!(app.field.around_caret().0, "");
+        app.enter("make");
+        assert_eq!(app.shown(), "<負け>ABC公園");
+    });
+}
+
+#[test]
+fn moving_the_caret_within_the_input_keeps_it() {
+    run(|app| {
+        app.enter("koue");
+        app.field.select_back(1);
+        app.settle();
+        app.enter("n");
+        assert_eq!(app.shown(), "<公園>");
+    });
+}
+
+#[test]
 fn moving_to_another_field_keeps_the_text_and_forgets_it() {
     run(|app| {
         let first = app.field.clone();

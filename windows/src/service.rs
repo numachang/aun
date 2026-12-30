@@ -47,6 +47,7 @@ struct Activation {
 struct Shown {
     context: ITfContext,
     composition: ITfComposition,
+    _edits: Option<Rc<Sink>>,
 }
 
 struct OpenList {
@@ -257,9 +258,13 @@ impl Service {
         }
         let sink: ITfCompositionSink = TextService(Bound::new(self.clone())).into();
         let composition = document.start(&sink)?;
+        let edits = (sink.cast::<ITfTextEditSink>())
+            .and_then(|sink| Sink::new(document.context(), &sink))
+            .ok();
         self.shown.replace(Some(Shown {
             context: document.context().clone(),
             composition: composition.clone(),
+            _edits: edits.map(Rc::new),
         }));
         Ok(composition)
     }
@@ -386,6 +391,7 @@ impl Service {
     ITfThreadFocusSink,
     ITfCompartmentEventSink,
     ITfCompositionSink,
+    ITfTextEditSink,
     ITfTextLayoutSink,
     ITfDisplayAttributeProvider,
     Agile = false
@@ -559,6 +565,30 @@ impl ITfCompositionSink_Impl for TextService_Impl {
                 Document::with_cookie(shown.context, cookie).clear_attributes(&range);
             }
             service.list.take();
+        })
+    }
+}
+
+impl ITfTextEditSink_Impl for TextService_Impl {
+    fn OnEndEdit(
+        &self,
+        context: Ref<ITfContext>,
+        cookie: u32,
+        _: Ref<ITfEditRecord>,
+    ) -> Result<()> {
+        self.notified(|service| {
+            let shown = service.shown.borrow().clone();
+            let (Some(shown), Some(context)) = (shown, context.as_ref()) else {
+                return;
+            };
+            let document = Document::with_cookie(context.clone(), cookie);
+            if shown.context == *context
+                && document
+                    .is_selection_within(&shown.composition)
+                    .is_ok_and(|is_within| !is_within)
+            {
+                service.leave_document();
+            }
         })
     }
 }
