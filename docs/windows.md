@@ -58,7 +58,7 @@ impl Composer {
     pub fn accepts(&self, key: Key) -> bool;
     /// `context`は入力の始まりにだけ呼ぶ。`None`なら直近の確定文を使う。
     pub fn press(&mut self, converter: &Converter, context: impl FnOnce() -> Option<String>, key: Key) -> Response;
-    pub fn view(&self) -> View<'_>; // 文節ごとの表記、選択中の文節、候補の一覧
+    pub fn view(&self) -> View<'_>; // 打鍵、文節ごとの表記、選択中の文節、候補の一覧
     pub fn is_empty(&self) -> bool;
     /// アプリが入力を打ち切ったとき。表示中の文字を確定したことにする。
     pub fn terminated(&mut self);
@@ -84,7 +84,7 @@ DLLは`press`の後に、`commit`があれば書き込み、`view`を表示し�
 | `windows/src/keys.rs` | WindowsのキーをComposerのキーに直す |
 | `windows/src/document.rs` | 文書の読み書き。直前の文章、変換中の表示、確定 |
 | `windows/src/attributes.rs` | 下線の見た目 |
-| `windows/src/candidates.rs` | 候補の窓。自分で描くアプリには、中身だけを渡す |
+| `windows/src/popup.rs` | 入力の下に出す窓（打鍵の表示と候補の一覧）。自分で描くアプリには、中身だけを渡す |
 | `windows/src/guard.rs` | パニックと、別のスレッドからの呼び出しを止める |
 | `windows/src/register.rs` | WindowsへのIMEの登録と解除 |
 

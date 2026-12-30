@@ -11,10 +11,10 @@ use windows::Win32::UI::TextServices::*;
 use windows_core::{BOOL, GUID, IUnknown, Interface, Ref, Result, implement};
 
 use crate::attributes::{self, Attributes};
-use crate::candidates::{Anchor, Candidates, List};
 use crate::document::{Document, FieldKind, compartment, edit, edit_now, is_disabled, is_set};
 use crate::guard::{Bound, Guard, catch};
 use crate::keys::{is_toggle, pressed};
+use crate::popup::{Anchor, Content, List, Popup};
 use crate::trace::trace;
 
 struct Service {
@@ -25,7 +25,7 @@ struct Service {
     /// 文書に出ている入力。`composer`が空でない間だけある。
     shown: RefCell<Option<Shown>>,
     focus: RefCell<Option<ITfRange>>,
-    list: RefCell<Option<Rc<OpenList>>>,
+    popup: RefCell<Option<Rc<OpenPopup>>>,
     is_in_front: Cell<bool>,
 }
 
@@ -51,8 +51,8 @@ struct Shown {
     _edits: Option<Rc<Sink>>,
 }
 
-struct OpenList {
-    candidates: Candidates,
+struct OpenPopup {
+    popup: Popup,
     context: ITfContext,
     _layout: Option<Sink>,
 }
@@ -197,7 +197,7 @@ impl Service {
         if kind == FieldKind::Private {
             self.composer.borrow_mut().forget();
         }
-        self.show_list(&activation, context);
+        self.show_popup(&activation, context);
         is_used.unwrap_or(false)
     }
 
@@ -283,7 +283,7 @@ impl Service {
     fn end_input(&self) {
         self.composer.borrow_mut().terminated();
         self.focus.take();
-        self.list.take();
+        self.popup.take();
         let shown = self.shown.take();
         let activation = self.activation.borrow().clone();
         if let (Some(shown), Some(activation)) = (shown, activation) {
@@ -304,49 +304,56 @@ impl Service {
         self.composer.take();
     }
 
-    fn show_list(self: &Rc<Self>, activation: &Activation, context: &ITfContext) {
+    fn show_popup(self: &Rc<Self>, activation: &Activation, context: &ITfContext) {
         let current = |service: &Self| {
             let composer = service.composer.borrow();
-            composer.view().candidates.map(|candidates| List {
-                texts: candidates.texts.into_iter().map(str::to_owned).collect(),
-                selected: candidates.selected,
-            })
+            let view = composer.view();
+            match view.candidates {
+                Some(candidates) => Some(Content::List(List {
+                    texts: candidates.texts.into_iter().map(str::to_owned).collect(),
+                    selected: candidates.selected,
+                })),
+                None => (!view.keys.is_empty()).then(|| Content::keys(view.keys)),
+            }
         };
-        let Some(list) = current(self) else {
-            self.list.take();
+        let Some(content) = current(self) else {
+            self.popup.take();
             return;
         };
-        let open = self.list.borrow().clone();
-        match open {
-            Some(open) => open.candidates.update(list),
-            None => match self.open_list(activation, context, list) {
-                Ok(open) => drop(self.list.replace(Some(Rc::new(open)))),
-                Err(_) => return,
-            },
+        let open = self.popup.borrow().clone();
+        match open.filter(|open| open.popup.is_list() == content.is_list()) {
+            Some(open) => open.popup.update(content),
+            None => {
+                self.popup.take();
+                match self.open_popup(activation, context, content) {
+                    Ok(open) => drop(self.popup.replace(Some(Rc::new(open)))),
+                    Err(_) => return,
+                }
+            }
         }
         if current(self).is_none() {
             // 開いている途中で、アプリが入力を打ち切った。
-            self.list.take();
+            self.popup.take();
             return;
         }
-        self.place_list(activation.client);
+        self.place_popup(activation.client);
     }
 
-    fn open_list(
+    fn open_popup(
         self: &Rc<Self>,
         activation: &Activation,
         context: &ITfContext,
-        list: List,
-    ) -> Result<OpenList> {
-        let candidates = Candidates::open(
+        content: Content,
+    ) -> Result<OpenPopup> {
+        let popup = Popup::open(
             self.guard.clone(),
             activation.manager.cast()?,
-            unsafe { context.GetDocumentMgr()? },
-            list,
+            context.clone(),
+            content,
         )?;
         let sink: ITfTextLayoutSink = TextService(Bound::new(self.clone())).into();
-        Ok(OpenList {
-            candidates,
+        Ok(OpenPopup {
+            popup,
             context: context.clone(),
             _layout: Sink::new(context, &sink).ok(),
         })
@@ -356,16 +363,16 @@ impl Service {
         self.is_in_front.set(is_in_front);
         let activation = self.activation.borrow().clone();
         if let Some(activation) = activation {
-            self.place_list(activation.client);
+            self.place_popup(activation.client);
         }
     }
 
-    fn place_list(self: &Rc<Self>, client: u32) {
-        let Some(open) = self.list.borrow().clone() else {
+    fn place_popup(self: &Rc<Self>, client: u32) {
+        let Some(open) = self.popup.borrow().clone() else {
             return;
         };
         if !self.is_in_front.get() {
-            open.candidates.place(None);
+            open.popup.place(None);
             return;
         }
         let service = Rc::downgrade(self);
@@ -378,19 +385,24 @@ impl Service {
                 let Some(service) = Weak::upgrade(&service) else {
                     return;
                 };
-                let focus = service.focus.borrow().clone();
-                let Some(open) = service.list.borrow().clone() else {
+                let Some(open) = service.popup.borrow().clone() else {
                     return;
                 };
-                let phrase = focus.and_then(|focus| document.position(&focus));
+                let range = if open.popup.is_list() {
+                    service.focus.borrow().clone()
+                } else {
+                    let shown = service.shown.borrow().clone();
+                    shown.and_then(|shown| unsafe { shown.composition.GetRange() }.ok())
+                };
+                let phrase = range.and_then(|range| document.position(&range));
                 let owner = document.window();
                 let phrase = phrase.filter(|_| service.is_in_front.get());
-                open.candidates
+                open.popup
                     .place(phrase.map(|phrase| Anchor { phrase, owner }));
             },
         );
         if asked.is_err() {
-            open.candidates.place(None);
+            open.popup.place(None);
         }
     }
 }
@@ -424,7 +436,7 @@ impl TextService {
                 composer: RefCell::default(),
                 shown: RefCell::default(),
                 focus: RefCell::default(),
-                list: RefCell::default(),
+                popup: RefCell::default(),
                 is_in_front: Cell::new(true),
             }
         })))
@@ -575,7 +587,7 @@ impl ITfCompositionSink_Impl for TextService_Impl {
             {
                 Document::with_cookie(shown.context, cookie).clear_attributes(&range);
             }
-            service.list.take();
+            service.popup.take();
         })
     }
 }
@@ -613,14 +625,14 @@ impl ITfTextLayoutSink_Impl for TextService_Impl {
     ) -> Result<()> {
         self.notified(|service| {
             if change == TF_LC_DESTROY {
-                if let Some(open) = service.list.borrow().clone() {
-                    open.candidates.place(None);
+                if let Some(open) = service.popup.borrow().clone() {
+                    open.popup.place(None);
                 }
                 return;
             }
             let activation = service.activation.borrow().clone();
             if let Some(activation) = activation {
-                service.place_list(activation.client);
+                service.place_popup(activation.client);
             }
         })
     }

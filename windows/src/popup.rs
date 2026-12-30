@@ -15,7 +15,39 @@ use windows_core::{BOOL, BSTR, Error, GUID, Result, implement, w};
 
 use crate::guard::{Bound, Guard, catch};
 
-const ELEMENT: GUID = GUID::from_u128(0x5956a107_aa7a_4a53_b0ad_c6f6d80dfd84);
+const LIST_ELEMENT: GUID = GUID::from_u128(0x5956a107_aa7a_4a53_b0ad_c6f6d80dfd84);
+const KEYS_ELEMENT: GUID = GUID::from_u128(0x1c0f8a52_6b7e_4d39_9e14_7ad25b3c60f1);
+/// 打鍵の表示に出す最後の文字数。窓が画面の幅を超えないようにする。
+const SHOWN_KEYS: usize = 60;
+
+/// 入力の下に出す小さな窓の中身。
+#[derive(Clone, PartialEq)]
+pub enum Content {
+    /// 確定していない打鍵。
+    Keys(String),
+    List(List),
+}
+
+impl Content {
+    pub fn keys(keys: &str) -> Self {
+        // 打鍵はASCIIだけ。
+        match keys.len().checked_sub(SHOWN_KEYS) {
+            Some(hidden @ 1..) => Self::Keys(format!("…{}", &keys[hidden..])),
+            _ => Self::Keys(keys.to_owned()),
+        }
+    }
+
+    pub fn is_list(&self) -> bool {
+        matches!(self, Self::List(_))
+    }
+
+    fn list(&self) -> Result<&List> {
+        match self {
+            Self::List(list) => Ok(list),
+            Self::Keys(_) => Err(E_UNEXPECTED.into()),
+        }
+    }
+}
 
 #[derive(Clone, Default, PartialEq)]
 pub struct List {
@@ -38,30 +70,38 @@ impl List {
     }
 }
 
-pub struct Candidates {
+pub struct Popup {
     contents: Rc<Contents>,
     manager: ITfUIElementMgr,
     id: u32,
 }
 
-impl Candidates {
+impl Popup {
     pub fn open(
         guard: Rc<Guard>,
         manager: ITfUIElementMgr,
-        document: ITfDocumentMgr,
-        list: List,
+        context: ITfContext,
+        content: Content,
     ) -> Result<Self> {
+        let is_list = content.is_list();
         let contents = Rc::new(Contents {
             guard,
-            document,
-            list: RefCell::new(list),
+            context,
+            content: RefCell::new(content),
             anchor: Cell::new(None),
             is_drawn_by_us: Cell::new(true),
             window: Cell::new(None),
             dpi: Cell::new(USER_DEFAULT_SCREEN_DPI),
         });
-        let element: ITfCandidateListUIElement =
-            CandidateElement(Bound::new(contents.clone())).into();
+        let element: ITfUIElement = if is_list {
+            let element: ITfCandidateListUIElement =
+                CandidateElement(Bound::new(contents.clone())).into();
+            element.into()
+        } else {
+            let element: ITfReadingInformationUIElement =
+                KeysElement(Bound::new(contents.clone())).into();
+            element.into()
+        };
         let mut is_drawn_by_us = BOOL::from(true);
         let mut id = 0;
         unsafe { manager.BeginUIElement(&element, &mut is_drawn_by_us, &mut id)? };
@@ -73,8 +113,14 @@ impl Candidates {
         })
     }
 
-    pub fn update(&self, list: List) {
-        self.contents.list.replace(list);
+    pub fn is_list(&self) -> bool {
+        self.contents.content.borrow().is_list()
+    }
+
+    /// 打鍵と候補の一覧は、入れ替えない。TSFに渡す型が違うため。
+    pub fn update(&self, content: Content) {
+        debug_assert_eq!(self.is_list(), content.is_list());
+        self.contents.content.replace(content);
         // 描かないアプリは、更新を受け取らないだけ。
         let _ = unsafe { self.manager.UpdateUIElement(self.id) };
     }
@@ -85,7 +131,7 @@ impl Candidates {
     }
 }
 
-impl Drop for Candidates {
+impl Drop for Popup {
     fn drop(&mut self) {
         self.contents.hide();
         if let Some(window) = self.contents.window.take() {
@@ -103,8 +149,8 @@ pub struct Anchor {
 
 struct Contents {
     guard: Rc<Guard>,
-    document: ITfDocumentMgr,
-    list: RefCell<List>,
+    context: ITfContext,
+    content: RefCell<Content>,
     anchor: Cell<Option<Anchor>>,
     is_drawn_by_us: Cell<bool>,
     window: Cell<Option<HWND>>,
@@ -130,9 +176,9 @@ impl Contents {
         };
         self.dpi.set(dpi);
         let work = work_area(anchor.phrase)?;
-        let list = self.list.borrow().clone();
+        let content = self.content.borrow().clone();
         let screen = unsafe { GetDC(None) };
-        let size = Painter::new(screen, dpi).map(|painter| painter.measure(&list));
+        let size = Painter::new(screen, dpi).map(|painter| painter.measure(&content));
         unsafe { ReleaseDC(None, screen) };
         let mut size = size?;
         size.cx = size.cx.min(work.right - work.left);
@@ -200,7 +246,7 @@ impl Contents {
             let dc = BeginPaint(window, &mut info);
             let _ = GetClientRect(window, &mut area);
             if let Ok(painter) = Painter::new(dc, self.dpi.get()) {
-                painter.paint(&self.list.borrow(), area);
+                painter.paint(&self.content.borrow(), area);
             }
             let _ = EndPaint(window, &info);
         }
@@ -212,7 +258,7 @@ fn notify(window: HWND, event: u32) {
 }
 
 fn window_class() -> Result<windows_core::PCWSTR> {
-    const NAME: windows_core::PCWSTR = w!("aun.candidates");
+    const NAME: windows_core::PCWSTR = w!("aun.popup");
     static REGISTERED: OnceLock<bool> = OnceLock::new();
     let module = crate::module()?;
     let is_registered = *REGISTERED.get_or_init(|| {
@@ -350,7 +396,16 @@ impl Painter {
         size
     }
 
-    pub fn measure(&self, list: &List) -> SIZE {
+    pub fn measure(&self, content: &Content) -> SIZE {
+        let list = match content {
+            Content::List(list) => list,
+            Content::Keys(keys) => {
+                return SIZE {
+                    cx: self.text_size(keys).cx + 2 * self.padding(),
+                    cy: self.line_height + 2,
+                };
+            }
+        };
         let rows = list.rows();
         let widest = list.texts[rows.clone()]
             .iter()
@@ -363,8 +418,22 @@ impl Painter {
         }
     }
 
-    pub fn paint(&self, list: &List, area: RECT) {
+    pub fn paint(&self, content: &Content, area: RECT) {
         self.fill(area, COLOR_WINDOW);
+        match content {
+            Content::List(list) => self.paint_list(list, area),
+            Content::Keys(keys) => {
+                let text_area = RECT {
+                    left: area.left + self.padding(),
+                    ..area
+                };
+                self.write(keys, text_area, DT_LEFT, COLOR_GRAYTEXT);
+            }
+        }
+        unsafe { FrameRect(self.dc, &area, GetSysColorBrush(COLOR_GRAYTEXT)) };
+    }
+
+    fn paint_list(&self, list: &List, area: RECT) {
         let mut row = RECT {
             left: area.left + 1,
             top: area.top + 1,
@@ -405,7 +474,6 @@ impl Painter {
         let page = format!("{}/{}", list.page() + 1, list.page_count());
         row.right -= self.padding();
         self.write(&page, row, DT_RIGHT, COLOR_GRAYTEXT);
-        unsafe { FrameRect(self.dc, &area, GetSysColorBrush(COLOR_GRAYTEXT)) };
     }
 
     fn fill(&self, area: RECT, color: SYS_COLOR_INDEX) {
@@ -434,38 +502,94 @@ impl Drop for Painter {
 #[implement(ITfCandidateListUIElement, Agile = false)]
 struct CandidateElement(Bound<Rc<Contents>>);
 
-impl CandidateElement_Impl {
-    fn enter<R>(&self, run: impl FnOnce(&Rc<Contents>) -> Result<R>) -> Result<R> {
-        let failed = || Err(E_FAIL.into());
-        catch(failed(), || {
-            let contents = &*self.0;
-            contents.guard.enter(failed(), || run(contents))
-        })
-    }
+/// 自分で描くアプリに、打鍵を渡す。
+#[implement(ITfReadingInformationUIElement, Agile = false)]
+struct KeysElement(Bound<Rc<Contents>>);
+
+fn enter<R>(
+    contents: &Bound<Rc<Contents>>,
+    run: impl FnOnce(&Rc<Contents>) -> Result<R>,
+) -> Result<R> {
+    let failed = || Err(E_FAIL.into());
+    catch(failed(), || {
+        let contents = &**contents;
+        contents.guard.enter(failed(), || run(contents))
+    })
+}
+
+fn set_shown(contents: &Rc<Contents>, show: BOOL) -> Result<()> {
+    contents.is_drawn_by_us.set(show.as_bool());
+    contents.refresh();
+    Ok(())
+}
+
+fn is_shown(contents: &Rc<Contents>) -> Result<BOOL> {
+    let window = contents.window.get();
+    Ok(window.map_or(false.into(), |window| unsafe { IsWindowVisible(window) }))
 }
 
 impl ITfUIElement_Impl for CandidateElement_Impl {
     fn GetDescription(&self) -> Result<BSTR> {
-        self.enter(|_| Ok("aun 候補".into()))
+        Ok("aun 候補".into())
     }
 
     fn GetGUID(&self) -> Result<GUID> {
-        Ok(ELEMENT)
+        Ok(LIST_ELEMENT)
     }
 
     fn Show(&self, show: BOOL) -> Result<()> {
-        self.enter(|contents| {
-            contents.is_drawn_by_us.set(show.as_bool());
-            contents.refresh();
-            Ok(())
-        })
+        enter(&self.0, |contents| set_shown(contents, show))
     }
 
     fn IsShown(&self) -> Result<BOOL> {
-        self.enter(|contents| {
-            let window = contents.window.get();
-            Ok(window.map_or(false.into(), |window| unsafe { IsWindowVisible(window) }))
+        enter(&self.0, is_shown)
+    }
+}
+
+impl ITfUIElement_Impl for KeysElement_Impl {
+    fn GetDescription(&self) -> Result<BSTR> {
+        Ok("aun 打鍵".into())
+    }
+
+    fn GetGUID(&self) -> Result<GUID> {
+        Ok(KEYS_ELEMENT)
+    }
+
+    fn Show(&self, show: BOOL) -> Result<()> {
+        enter(&self.0, |contents| set_shown(contents, show))
+    }
+
+    fn IsShown(&self) -> Result<BOOL> {
+        enter(&self.0, is_shown)
+    }
+}
+
+impl ITfReadingInformationUIElement_Impl for KeysElement_Impl {
+    fn GetUpdatedFlags(&self) -> Result<u32> {
+        Ok(TF_RIUIE_CONTEXT | TF_RIUIE_STRING | TF_RIUIE_MAXREADINGSTRINGLENGTH)
+    }
+
+    fn GetContext(&self) -> Result<ITfContext> {
+        enter(&self.0, |contents| Ok(contents.context.clone()))
+    }
+
+    fn GetString(&self) -> Result<BSTR> {
+        enter(&self.0, |contents| match &*contents.content.borrow() {
+            Content::Keys(keys) => Ok(BSTR::from(keys.as_str())),
+            Content::List(_) => Err(E_UNEXPECTED.into()),
         })
+    }
+
+    fn GetMaxReadingStringLength(&self) -> Result<u32> {
+        Ok(SHOWN_KEYS as u32 + 1)
+    }
+
+    fn GetErrorIndex(&self) -> Result<u32> {
+        Err(E_NOTIMPL.into())
+    }
+
+    fn IsVerticalOrderPreferred(&self) -> Result<BOOL> {
+        Ok(false.into())
     }
 }
 
@@ -480,29 +604,35 @@ impl ITfCandidateListUIElement_Impl for CandidateElement_Impl {
     }
 
     fn GetDocumentMgr(&self) -> Result<ITfDocumentMgr> {
-        self.enter(|contents| Ok(contents.document.clone()))
+        enter(&self.0, |contents| unsafe {
+            contents.context.GetDocumentMgr()
+        })
     }
 
     fn GetCount(&self) -> Result<u32> {
-        self.enter(|contents| Ok(contents.list.borrow().texts.len() as u32))
+        enter(&self.0, |contents| {
+            Ok(contents.content.borrow().list()?.texts.len() as u32)
+        })
     }
 
     fn GetSelection(&self) -> Result<u32> {
-        self.enter(|contents| Ok(contents.list.borrow().selected as u32))
+        enter(&self.0, |contents| {
+            Ok(contents.content.borrow().list()?.selected as u32)
+        })
     }
 
     fn GetString(&self, index: u32) -> Result<BSTR> {
-        self.enter(|contents| {
-            let list = contents.list.borrow();
-            let text = list.texts.get(index as usize);
+        enter(&self.0, |contents| {
+            let content = contents.content.borrow();
+            let text = content.list()?.texts.get(index as usize);
             text.map(|text| BSTR::from(text.as_str()))
                 .ok_or_else(|| E_INVALIDARG.into())
         })
     }
 
     fn GetPageIndex(&self, starts: *mut u32, size: u32, count: *mut u32) -> Result<()> {
-        self.enter(|contents| {
-            let pages = contents.list.borrow().page_count();
+        enter(&self.0, |contents| {
+            let pages = contents.content.borrow().list()?.page_count();
             if !starts.is_null() {
                 for page in 0..pages.min(size as usize) {
                     // SAFETY: nullでなければ、`size`個分の書き込める場所。
@@ -522,7 +652,9 @@ impl ITfCandidateListUIElement_Impl for CandidateElement_Impl {
     }
 
     fn GetCurrentPage(&self) -> Result<u32> {
-        self.enter(|contents| Ok(contents.list.borrow().page() as u32))
+        enter(&self.0, |contents| {
+            Ok(contents.content.borrow().list()?.page() as u32)
+        })
     }
 }
 
@@ -566,6 +698,19 @@ mod tests {
         assert_eq!(placed(-50, 100), (100, 120));
         assert_eq!(placed(400, -500), (400, 0));
         assert_eq!(placed(400, 2000), (400, 400));
+    }
+
+    #[test]
+    fn long_keys_keep_their_end() {
+        let shown = |count| match Content::keys(&"a".repeat(count)) {
+            Content::Keys(keys) => keys.chars().count(),
+            Content::List(_) => unreachable!(),
+        };
+        assert_eq!([1, 60, 61, 300].map(shown), [1, 60, 61, 61]);
+        assert!(
+            Content::keys(&format!("{}kyou", "a".repeat(99)))
+                == Content::Keys(format!("…{}kyou", "a".repeat(56)))
+        );
     }
 
     fn list(count: usize, selected: usize) -> List {

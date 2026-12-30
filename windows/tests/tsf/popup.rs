@@ -51,12 +51,19 @@ fn screen(app: &App, draws: bool) -> Rc<Screen> {
     screen
 }
 
-fn element(app: &App, screen: &Screen) -> ITfCandidateListUIElement {
+fn element<I: Interface>(app: &App, screen: &Screen) -> I {
     let elements: ITfUIElementMgr = app.manager.cast().unwrap();
     unsafe { elements.GetUIElement(screen.element.get().unwrap()) }
         .unwrap()
         .cast()
         .unwrap()
+}
+
+fn shown_keys(app: &App, screen: &Screen) -> Option<String> {
+    let elements: ITfUIElementMgr = app.manager.cast().unwrap();
+    let element = unsafe { elements.GetUIElement(screen.element.get()?) }.unwrap();
+    let keys: ITfReadingInformationUIElement = element.cast().ok()?;
+    Some(unsafe { keys.GetString() }.unwrap().try_into().unwrap())
 }
 
 fn texts(element: &ITfCandidateListUIElement) -> Vec<String> {
@@ -71,7 +78,7 @@ fn window() -> Option<HWND> {
     unsafe extern "system" fn find(window: HWND, found: LPARAM) -> BOOL {
         let mut name = [0; 32];
         let length = unsafe { GetClassNameW(window, &mut name) } as usize;
-        if String::from_utf16_lossy(&name[..length]) == "aun.candidates" {
+        if String::from_utf16_lossy(&name[..length]) == "aun.popup" {
             unsafe { *(found.0 as *mut Option<HWND>) = Some(window) };
         }
         true.into()
@@ -106,14 +113,14 @@ fn an_app_that_draws_the_list_itself_gets_its_contents_and_no_window() {
         let screen = screen(app, true);
         app.field.owner.position.set(at(200, 100));
         app.enter("kouen");
-        assert_eq!(screen.element.get(), None);
         app.press(VK_SPACE);
-        let element = element(app, &screen);
+        let element: ITfCandidateListUIElement = element(app, &screen);
         assert_eq!(texts(&element)[..2], ["公園", "講演"]);
         assert_eq!(element.GetSelection().unwrap(), 0);
         assert_eq!(element.GetDocumentMgr().unwrap(), app.field.document);
         assert!(!element.IsShown().unwrap().as_bool());
 
+        screen.updates.set(0);
         app.press(VK_SPACE);
         assert_eq!(screen.updates.get(), 1);
         assert_eq!(element.GetSelection().unwrap(), 1);
@@ -132,15 +139,62 @@ fn an_app_that_draws_the_list_itself_gets_its_contents_and_no_window() {
 }
 
 #[test]
+fn the_keys_are_shown_below_the_input_until_the_list_opens() {
+    run(|app| unsafe {
+        let screen = screen(app, false);
+        app.field.owner.position.set(at(200, 100));
+        for (key, keys) in [('m', "m"), ('a', "ma"), ('k', "mak"), ('e', "make")] {
+            app.press_character(key);
+            assert_eq!(shown_keys(app, &screen).as_deref(), Some(keys));
+            assert_eq!(visible_at(), Some((200, 120)));
+        }
+        app.press(VK_BACK);
+        assert_eq!(shown_keys(app, &screen).as_deref(), Some("mak"));
+        assert_ne!(GetFocus(), window().unwrap());
+
+        app.field.move_to(at(300, 200));
+        app.settle();
+        assert_eq!(visible_at(), Some((300, 220)));
+
+        app.press_character('e');
+        app.press(VK_SPACE);
+        assert_eq!(shown_keys(app, &screen), None);
+        let _: ITfCandidateListUIElement = element(app, &screen);
+        app.press(VK_ESCAPE);
+        assert_eq!(shown_keys(app, &screen).as_deref(), Some("make"));
+        assert!(visible_at().is_some());
+        app.press(VK_LEFT);
+        assert_eq!(shown_keys(app, &screen).as_deref(), Some("make"));
+    });
+}
+
+#[test]
+fn an_app_that_draws_the_keys_itself_gets_them_and_no_window() {
+    run(|app| unsafe {
+        let screen = screen(app, true);
+        app.field.owner.position.set(at(200, 100));
+        app.enter("kou");
+        assert_eq!(shown_keys(app, &screen).as_deref(), Some("kou"));
+        let element: ITfReadingInformationUIElement = element(app, &screen);
+        assert_eq!(
+            element.GetContext().unwrap(),
+            app.field.document.GetTop().unwrap()
+        );
+        assert!(!element.IsShown().unwrap().as_bool());
+        assert_eq!(window(), None);
+    });
+}
+
+#[test]
 fn the_window_follows_the_phrase_without_taking_the_focus() {
     run(|app| unsafe {
         let screen = screen(app, false);
         app.field.owner.position.set(at(200, 100));
         app.enter("kouen");
-        assert_eq!(window(), None);
         app.press(VK_SPACE);
         assert_eq!(visible_at(), Some((200, 120)));
-        assert!(element(app, &screen).IsShown().unwrap().as_bool());
+        let element: ITfCandidateListUIElement = element(app, &screen);
+        assert!(element.IsShown().unwrap().as_bool());
         let window = window().unwrap();
         let style = WINDOW_EX_STYLE(GetWindowLongPtrW(window, GWL_EXSTYLE) as u32);
         assert!(style.contains(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST));
@@ -198,23 +252,30 @@ fn the_window_stays_hidden_while_the_position_is_unknown() {
 fn the_window_closes_when_the_input_ends_in_any_way() {
     let ends: [fn(&mut App); 6] = [
         |app| assert!(app.press(VK_RETURN)),
-        |app| assert!(app.press(VK_ESCAPE)),
+        |app| {
+            app.press(VK_ESCAPE);
+            app.press(VK_ESCAPE);
+        },
         |app| assert!(app.press(VK_KANJI)),
         |app| app.field.terminate_composition(),
         |app| app.focus(&app.new_field()),
         |app| app.deactivate(),
     ];
     for end in ends {
-        run(move |app| {
-            let screen = screen(app, false);
-            app.field.owner.position.set(at(200, 100));
-            app.enter("kouen");
-            app.press(VK_SPACE);
-            assert!(visible_at().is_some());
-            end(app);
-            assert_eq!(window(), None);
-            assert_eq!(screen.element.get(), None);
-        });
+        for keys_before in [&[][..], &[VK_SPACE]] {
+            run(move |app| {
+                let screen = screen(app, false);
+                app.field.owner.position.set(at(200, 100));
+                app.enter("kouen");
+                for &key in keys_before {
+                    app.press(key);
+                }
+                assert!(visible_at().is_some());
+                end(app);
+                assert_eq!(window(), None);
+                assert_eq!(screen.element.get(), None);
+            });
+        }
     }
 }
 
@@ -274,8 +335,8 @@ fn screen_readers_hear_the_window_open_change_and_close() {
             windows::Win32::System::Threading::GetCurrentThreadId(),
             WINEVENT_OUTOFCONTEXT,
         );
-        app.field.owner.position.set(at(200, 100));
         app.enter("kouen");
+        app.field.owner.position.set(at(200, 100));
         app.press(VK_SPACE);
         app.press(VK_SPACE);
         app.press(VK_RETURN);

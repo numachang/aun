@@ -1,4 +1,4 @@
 mod app;
-mod candidates;
 mod dll;
+mod popup;
 mod typing;

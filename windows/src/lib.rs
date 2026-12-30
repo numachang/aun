@@ -7,10 +7,10 @@
 //! 理由を書かない。ほかの前提が要るところには、`SAFETY`を書く。
 
 mod attributes;
-pub mod candidates;
 mod document;
 pub mod guard;
 mod keys;
+pub mod popup;
 mod register;
 pub mod service;
 mod trace;
