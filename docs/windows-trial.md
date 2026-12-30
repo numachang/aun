@@ -28,7 +28,7 @@ Enable-WindowsOptionalFeature -FeatureName "Containers-DisposableClientVM" -All 
 
 ### 開く
 
-1. [辞書](development.md#変換コアの試作)（`data/aun.dict`と`data/meanings.tsv`）がある状態で、DLLをまとめる。PowerShellで、リポジトリの一番上のフォルダーから実行する。
+1. [辞書](development.md#変換コアの試作)（`data/aun.dict`と`data/meanings.tsv`）と小型AIモデル（`data/zenz/`）がある状態で、DLLをまとめる。PowerShellで、リポジトリの一番上のフォルダーから実行する。
 
    ```powershell
    .\windows\setup\package.ps1
@@ -54,6 +54,8 @@ Windows 11 24H2以降のサンドボックスには、[メモ帳とターミナ�
 > PCの設定が変わります。サンドボックスで登録と解除の両方がうまくいってから行います。
 
 まとめたフォルダー（`aun.wsb`の隣の`package`）で、管理者として開いたPowerShellから実行します。登録と解除の前には、確認が出ます。
+
+登録すると、小型AIモデルのプログラム（`aun_model.exe`）も、サインインのたびに起動するようになります。タスク スケジューラに`aun-model`という名前で入り、解除すると消えます。
 
 登録する。登録してあれば、新しい版に入れ替える。開いているアプリも、次に前面に来たときに新しい版になる。「入口のDLLが変わりました」と出たときだけは、アプリを開き直す:
 
@@ -112,6 +114,7 @@ Microsoft IMEはそのまま残ります。Windowsキー＋スペースで切り
 | 記号 | `ue`と打ち、Spaceで一覧を開く | 1ページ目に「↑」がある |
 | 選ぶ | `kouen`と打ち、Spaceと数字キーで選ぶ | 候補の窓が文字の近くに出て、選んだ候補に変わる |
 | 候補の意味 | `hayai`と打ち、Spaceで「早い」と「速い」を選ぶ | 一覧の右に、選んだ候補の意味が出る。候補を変えても、一覧は動かない |
+| 小型AIモデル | `kakusinganai`と打ち、手を止める | 少し後に、「革新がない」が「確信がない」に変わる |
 | 直す | Shift＋←→、F6〜F10、Esc | [キー操作](spec.md#キー操作)のとおりに動く |
 | 止める | 半角/全角キー | 押すたびに、aunが止まる、動く |
 | 無変換と変換 | 無変換キー、変換キー | 無変換を押すと止まり、変換を押すと動く。続けて押しても変わらない |

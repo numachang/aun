@@ -1,0 +1,220 @@
+//! 小型AIモデルを、別のプロセスで動かす。アプリとは、名前付きパイプで1回ずつやり取りする。
+//!
+//! 打った文章が通るので、どちらも相手を確かめる。サーバーは同じ人のプロセスだけを受け入れ、
+//! アプリは、aunのフォルダーにあるプログラムだけに送る。
+
+use std::ffi::OsString;
+use std::fs::{self, File};
+use std::io::{Read, Write};
+use std::os::windows::ffi::OsStringExt;
+use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::path::{Path, PathBuf};
+use std::{ptr, thread};
+
+use aun::Comparison;
+use windows::Win32::Foundation::{
+    CloseHandle, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, HANDLE, HLOCAL, INVALID_HANDLE_VALUE,
+    LocalFree,
+};
+use windows::Win32::Security::Authorization::{
+    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+};
+use windows::Win32::Security::{
+    GetTokenInformation, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER,
+    TokenUser,
+};
+use windows::Win32::Storage::FileSystem::{
+    FILE_FLAG_FIRST_PIPE_INSTANCE, FlushFileBuffers, PIPE_ACCESS_DUPLEX, SECURITY_IDENTIFICATION,
+};
+use windows::Win32::System::Pipes::*;
+use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
+use windows::Win32::System::Threading::{
+    GetCurrentProcess, GetCurrentProcessId, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+};
+use windows_core::{Error, HSTRING, PCWSTR, PWSTR, Result};
+
+pub const MODEL_FILE: &str = "model.gguf";
+/// 同時に受け付ける数。1つが返事を待っている間も、ほかのアプリを受け付ける。
+const LISTENERS: u32 = 8;
+const MAX_MESSAGE: usize = 64 * 1024;
+/// ほかのアプリの問い合わせで埋まっているときに待つ時間（ミリ秒）。
+const BUSY_WAIT: u32 = 100;
+const NO_CHOICE: u8 = u8::MAX;
+
+/// サインインしている人ごとに別のパイプにする。やり取りの形を変えたら、番号も変える。
+pub fn pipe_name() -> Result<String> {
+    let mut session = 0;
+    unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut session)? };
+    Ok(format!(r"\\.\pipe\aun-model-1-{session}"))
+}
+
+/// アプリからの問い合わせに、終わるまで答え続ける。同じ名前で動いているものがあれば、エラーを返す。
+/// `choose`は、同時に呼ばれることがある。
+pub fn serve(name: &str, choose: impl Fn(&Comparison) -> Option<usize> + Sync) -> Result<()> {
+    let security = Security::only_this_user()?;
+    let first = listen(name, &security, true)?;
+    let others = (1..LISTENERS).map(|_| listen(name, &security, false));
+    let pipes = std::iter::once(Ok(first)).chain(others);
+    let pipes: Vec<File> = pipes.collect::<Result<_>>()?;
+    thread::scope(|scope| {
+        for pipe in pipes {
+            scope.spawn(|| answer_all(pipe, &choose));
+        }
+    });
+    Ok(())
+}
+
+fn listen(name: &str, security: &Security, is_first: bool) -> Result<File> {
+    let mut access = PIPE_ACCESS_DUPLEX;
+    if is_first {
+        // ほかのプログラムが先に同じ名前で待っていたら、失敗する。
+        access |= FILE_FLAG_FIRST_PIPE_INSTANCE;
+    }
+    let attributes = SECURITY_ATTRIBUTES {
+        nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: security.0.0,
+        bInheritHandle: false.into(),
+    };
+    let pipe = unsafe {
+        CreateNamedPipeW(
+            &HSTRING::from(name),
+            access,
+            PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+            LISTENERS,
+            MAX_MESSAGE as u32,
+            MAX_MESSAGE as u32,
+            0,
+            Some(&attributes),
+        )
+    };
+    if pipe == INVALID_HANDLE_VALUE {
+        return Err(Error::from_thread());
+    }
+    // SAFETY: 今作ったハンドルで、ほかに持ち主はいない。
+    Ok(unsafe { OwnedHandle::from_raw_handle(pipe.0) }.into())
+}
+
+fn answer_all(mut pipe: File, choose: &impl Fn(&Comparison) -> Option<usize>) {
+    let handle = HANDLE(pipe.as_raw_handle());
+    let mut message = vec![0; MAX_MESSAGE];
+    loop {
+        let connected = unsafe { ConnectNamedPipe(handle, None) };
+        let is_connected = match connected {
+            Ok(()) => true,
+            Err(error) => error.code() == ERROR_PIPE_CONNECTED.to_hresult(),
+        };
+        if is_connected && let Ok(length) = pipe.read(&mut message) {
+            let choice = serde_json::from_slice::<Comparison>(&message[..length])
+                .ok()
+                .and_then(|comparison| choose(&comparison));
+            let choice = choice.and_then(|at| u8::try_from(at).ok());
+            if pipe.write_all(&[choice.unwrap_or(NO_CHOICE)]).is_ok() {
+                // 読む前に切ると、返事が消える。
+                let _ = unsafe { FlushFileBuffers(handle) };
+            }
+        }
+        let _ = unsafe { DisconnectNamedPipe(handle) };
+    }
+}
+
+/// モデルのプロセスにつながったパイプ。
+pub struct Connection(File);
+
+impl Connection {
+    /// モデルが動いていないか、`folder`の下のプログラムでなければ、つながない。
+    pub fn open(name: &str, folder: &Path) -> Option<Self> {
+        let open = || {
+            File::options()
+                .read(true)
+                .write(true)
+                .security_qos_flags(SECURITY_IDENTIFICATION.0)
+                .open(name)
+        };
+        let pipe = open().or_else(|error| {
+            let is_busy = error.raw_os_error() == Some(ERROR_PIPE_BUSY.0 as i32);
+            if is_busy && unsafe { WaitNamedPipeW(&HSTRING::from(name), BUSY_WAIT) }.as_bool() {
+                open()
+            } else {
+                Err(error)
+            }
+        });
+        let pipe = pipe.ok()?;
+        let mut process = 0;
+        unsafe { GetNamedPipeServerProcessId(HANDLE(pipe.as_raw_handle()), &mut process).ok()? };
+        let program = fs::canonicalize(program_of(process)?).ok()?;
+        (program.starts_with(fs::canonicalize(folder).ok()?)).then_some(Self(pipe))
+    }
+
+    /// 選んだ候補の、`comparison`の中での番号。
+    pub fn ask(mut self, comparison: &Comparison) -> Option<usize> {
+        let message = serde_json::to_vec(comparison).ok()?;
+        if message.len() > MAX_MESSAGE {
+            return None;
+        }
+        self.0.write_all(&message).ok()?;
+        let mut choice = [NO_CHOICE];
+        self.0.read_exact(&mut choice).ok()?;
+        (choice[0] != NO_CHOICE).then_some(choice[0].into())
+    }
+}
+
+fn program_of(process: u32) -> Option<PathBuf> {
+    let mut path = vec![0; crate::MAX_PATH_UNITS];
+    let mut length = path.len() as u32;
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process).ok()?;
+        let found = QueryFullProcessImageNameW(
+            process,
+            PROCESS_NAME_WIN32,
+            PWSTR(path.as_mut_ptr()),
+            &mut length,
+        );
+        let _ = CloseHandle(process);
+        found.ok()?;
+    }
+    Some(OsString::from_wide(&path[..length as usize]).into())
+}
+
+struct Security(PSECURITY_DESCRIPTOR);
+
+impl Security {
+    fn only_this_user() -> Result<Self> {
+        let mut security = PSECURITY_DESCRIPTOR::default();
+        unsafe {
+            let mut token = HANDLE::default();
+            OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token)?;
+            // `TOKEN_USER`の後ろに、SIDが続く。
+            let mut user = [0u64; 32];
+            let read = GetTokenInformation(
+                token,
+                TokenUser,
+                Some(user.as_mut_ptr().cast()),
+                size_of_val(&user) as u32,
+                &mut 0,
+            );
+            let _ = CloseHandle(token);
+            read?;
+            // SAFETY: 成功したので、先頭は`TOKEN_USER`。`u64`の配列なので、境界も合う。
+            let sid = (*user.as_ptr().cast::<TOKEN_USER>()).User.Sid;
+            let mut name = PWSTR::null();
+            ConvertSidToStringSidW(sid, &mut name)?;
+            let rule = format!("D:P(A;;FA;;;{})", name.display());
+            let _ = LocalFree(Some(HLOCAL(name.0.cast())));
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                PCWSTR(HSTRING::from(rule).as_ptr()),
+                SDDL_REVISION_1,
+                &mut security,
+                Some(ptr::null_mut()),
+            )?;
+        }
+        Ok(Self(security))
+    }
+}
+
+impl Drop for Security {
+    fn drop(&mut self) {
+        let _ = unsafe { LocalFree(Some(HLOCAL(self.0.0))) };
+    }
+}

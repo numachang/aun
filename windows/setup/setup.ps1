@@ -5,6 +5,7 @@ aunをWindowsのIMEとして登録する、解除する、残りがないか確�
 .DESCRIPTION
 register   DLLと辞書をC:\Program Files\aunに置き、IMEとして登録する。登録してあれば、新しい版に入れ替える。PCの設定を変える。
            開いているアプリも、次に前面に来たときに新しい版になる。入口のDLLが変わったときだけは、開き直しが要る。
+           小型AIモデルのプログラムを、サインインしたときに起動するようにし、すぐに起動する。
 unregister 登録を解除し、置いたファイルを消す。PCの設定を変える。
 check      登録とファイルが残っていないか調べる。何も変えない。
 
@@ -27,6 +28,9 @@ $Installed = Join-Path $env:ProgramFiles 'aun'
 $Source = Join-Path $PSScriptRoot 'aun'
 $EntryName = 'aun_entry.dll'
 $ServiceName = 'aun_windows.dll'
+$ModelName = 'aun_model.exe'
+# タスク スケジューラに登録する名前。
+$ModelTask = 'aun-model'
 # 入口のDLLが読む、使う版のフォルダー名。
 $Current = Join-Path $Installed 'current.txt'
 
@@ -122,6 +126,42 @@ function Set-CurrentVersion([string]$Version) {
     }
 }
 
+function Get-ModelTask {
+    Get-ScheduledTask -TaskName $ModelTask -ErrorAction SilentlyContinue
+}
+
+function Unregister-ModelTask {
+    Unregister-ScheduledTask -TaskName $ModelTask -Confirm:$false
+}
+
+# 管理者のPowerShellから直接起動すると、管理者の権限で動く。タスクにすると、ふだんの権限で動く。
+function Start-ModelTask([string]$Program) {
+    $user = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $task = @{
+        Action = New-ScheduledTaskAction -Execute "`"$Program`""
+        Trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
+        Principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
+        # 何も指定しないと、電池では動かず、3日で止まり、優先度が下がる。
+        Settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
+            -ExecutionTimeLimit ([TimeSpan]::Zero) -Priority 5 -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
+    }
+    Register-ScheduledTask -TaskName $ModelTask -Description 'aunの小型AIモデル' @task | Out-Null
+    Start-ScheduledTask -TaskName $ModelTask
+}
+
+function Stop-Model {
+    if (Get-ModelTask) {
+        Unregister-ModelTask
+    }
+    $name = [IO.Path]::GetFileNameWithoutExtension($ModelName)
+    $running = @(Get-Process -Name $name -ErrorAction SilentlyContinue | Where-Object Path -like "$Installed\*")
+    foreach ($process in $running) {
+        Stop-Process -InputObject $process -Force
+        # 終わるまで、ファイルを消せない。
+        $process.WaitForExit(5000) | Out-Null
+    }
+}
+
 function Register-Aun {
     $service = Install-Folder $ServiceName
     # 入口のフォルダー名は中身で決まる。同じなら、登録してあるものを使い続ける。
@@ -146,13 +186,20 @@ function Register-Aun {
             '入口のDLLが変わりました。開いているアプリは、開き直すと新しい版になります。'
         }
     }
+    # モデルがなくても、辞書だけで打てる。
+    try {
+        Stop-Model
+        Start-ModelTask (Join-Path $service $ModelName)
+    } catch {
+        Write-Warning "小型AIモデルを起動できませんでした。辞書だけで変換します: $_"
+    }
     Remove-Files (Get-ChildItem -LiteralPath $Installed -Directory | Where-Object FullName -notin $service, $folder)
 }
 
 # 使用中のDLLと辞書は消せずに残る。次の登録か解除で消す。
 function Remove-Files([IO.DirectoryInfo[]]$Folders) {
     foreach ($folder in $Folders) {
-        foreach ($name in $EntryName, $ServiceName, 'aun.dict', 'meanings.tsv') {
+        foreach ($name in $EntryName, $ServiceName, 'aun.dict', 'meanings.tsv', $ModelName, 'model.gguf') {
             $file = Join-Path $folder.FullName $name
             Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue
         }
@@ -179,6 +226,7 @@ function Unregister-Aun {
             throw "解除に失敗しました（regsvr32の終了コード: $code）。ファイルは残してあります。"
         }
     }
+    Stop-Model
     # TSFの解除では、サインインしている人の分が残る。
     if (Test-Path -LiteralPath $UserKey) {
         Remove-Item -LiteralPath $UserKey -Recurse
@@ -204,7 +252,8 @@ switch ($Action) {
     }
 }
 
-$remains = @(Get-RegisteredKeys) + @(Get-InstalledFiles)
+$tasks = @(Get-ModelTask | ForEach-Object { "タスク スケジューラ: $($_.TaskName)" })
+$remains = @(Get-RegisteredKeys) + $tasks + @(Get-InstalledFiles)
 if ($remains) {
     '見つかったもの:'
     $remains

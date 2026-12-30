@@ -11,7 +11,8 @@ $ErrorActionPreference = 'Stop'
 
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $dictionaries = 'aun.dict', 'meanings.tsv' | ForEach-Object { Join-Path $root "data\$_" }
-foreach ($dictionary in $dictionaries | Where-Object { -not (Test-Path -LiteralPath $_) }) {
+$model = Join-Path $root 'data\zenz\zenz-v3.1-xsmall-Q5_K_M.gguf'
+foreach ($dictionary in $dictionaries + $model | Where-Object { -not (Test-Path -LiteralPath $_) }) {
     throw "$dictionary がありません。docs/development.mdの手順で作ってください。"
 }
 
@@ -46,8 +47,9 @@ New-Item -ItemType Directory -Force -Path $package, $log | Out-Null
 Get-ChildItem -LiteralPath $package | Remove-Item -Recurse
 New-Item -ItemType Directory -Path $files, $entry | Out-Null
 $release = Join-Path $metadata.target_directory 'release'
-Copy-Item -LiteralPath (Join-Path $release 'aun_windows.dll') -Destination $files
+Copy-Item -LiteralPath (Join-Path $release 'aun_windows.dll'), (Join-Path $release 'aun_model.exe') -Destination $files
 Copy-Item -LiteralPath $dictionaries -Destination $files
+Copy-Item -LiteralPath $model -Destination (Join-Path $files 'model.gguf')
 Copy-Item -LiteralPath (Join-Path $release 'aun_entry.dll') -Destination $entry
 foreach ($name in 'setup.ps1', 'trial.ps1', 'trace.ps1', 'fields.ps1', 'fields.html') {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination $package

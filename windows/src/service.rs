@@ -1,14 +1,18 @@
 //! TSFを呼ぶと、その途中でどの入り口も呼ばれることがある。`RefCell`を借りたまま、TSFを呼ばない。
 
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::rc::{Rc, Weak};
+use std::time::Duration;
 
 use aun::{Composer, Converter, Key};
-use windows::Win32::Foundation::{E_FAIL, E_INVALIDARG, LPARAM, WPARAM};
+use windows::Win32::Foundation::{E_FAIL, E_INVALIDARG, HWND, LPARAM, WPARAM};
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::TextServices::*;
+use windows::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
 use windows_core::{BOOL, GUID, IUnknown, Interface, Ref, Result, implement};
 
+use crate::advisor::{Advisor, Asked};
 use crate::attributes::{self, Attributes};
 use crate::document::{Document, FieldKind, compartment, edit, edit_now, is_disabled, is_set};
 use crate::guard::{Bound, Guard, catch};
@@ -16,9 +20,19 @@ use crate::keys::{Switch, pressed, switch};
 use crate::popup::{Anchor, Content, List, Popup};
 use crate::trace::trace;
 
+/// 打つ手がこれだけ止まったら、モデルに聞く。
+const PAUSE: Duration = Duration::from_millis(80);
+/// 答えが来たかを見に行く間隔。
+const POLL: Duration = Duration::from_millis(15);
+/// 確定するキーや候補を開くキーで、答えを待つ時間。過ぎたら、表示のまま進む。
+const LIMIT: Duration = Duration::from_millis(150);
+
 struct Service {
     guard: Rc<Guard>,
     converter: Option<&'static Converter>,
+    advisor: Option<&'static Advisor>,
+    asked: RefCell<Option<Asked>>,
+    timer: RefCell<Option<Timer>>,
     activation: RefCell<Option<Rc<Activation>>>,
     composer: RefCell<Composer>,
     /// 文書に出ている入力。`composer`が空でない間だけある。
@@ -73,6 +87,39 @@ impl Drop for Sink {
     fn drop(&mut self) {
         let _ = unsafe { self.source.UnadviseSink(self.cookie) };
     }
+}
+
+/// 1回だけ鳴る。鳴る前に捨てると、止まる。
+struct Timer(usize);
+
+thread_local! {
+    static TIMERS: RefCell<BTreeMap<usize, Weak<Service>>> = const { RefCell::new(BTreeMap::new()) };
+}
+
+impl Timer {
+    fn start(service: &Rc<Service>, after: Duration) -> Option<Self> {
+        let id = unsafe { SetTimer(None, 0, after.as_millis() as u32, Some(timer_fired)) };
+        (id != 0).then(|| {
+            TIMERS.with_borrow_mut(|timers| timers.insert(id, Rc::downgrade(service)));
+            Self(id)
+        })
+    }
+}
+
+impl Drop for Timer {
+    fn drop(&mut self) {
+        TIMERS.with_borrow_mut(|timers| timers.remove(&self.0));
+        let _ = unsafe { KillTimer(None, self.0) };
+    }
+}
+
+unsafe extern "system" fn timer_fired(_: HWND, _: u32, timer: usize, _: u32) {
+    catch((), || {
+        let service = TIMERS.with_borrow(|timers| timers.get(&timer).and_then(Weak::upgrade));
+        if let Some(service) = service {
+            service.guard.enter((), || service.consult());
+        }
+    });
 }
 
 impl Service {
@@ -184,6 +231,9 @@ impl Service {
             Some(Action::Switch(switch)) => return self.switch(&activation, switch).is_ok(),
             Some(Action::Press(key, kind)) => (key, kind),
         };
+        if self.composer.borrow().waits_for_answer(key) {
+            self.wait_for_answer(converter);
+        }
         let service = self.clone();
         let attributes = activation.attributes;
         let is_used = edit_now(
@@ -197,7 +247,71 @@ impl Service {
             self.composer.borrow_mut().forget();
         }
         self.show_popup(&activation, context);
+        self.asked.take();
+        self.wake_after(PAUSE);
         is_used.unwrap_or(false)
+    }
+
+    /// 聞くことがあれば、少し後で[`consult`](Self::consult)を呼ぶ。
+    fn wake_after(self: &Rc<Self>, after: Duration) {
+        let is_needed = self.advisor.is_some() && self.composer.borrow().question().is_some();
+        let timer = is_needed.then(|| Timer::start(self, after)).flatten();
+        self.timer.replace(timer);
+    }
+
+    fn ask(&self, converter: &'static Converter) -> Option<Asked> {
+        let question = self.composer.borrow().question()?;
+        let asked = self.asked.take();
+        (asked.filter(|asked| asked.question == question))
+            .or_else(|| Some(self.advisor?.ask(converter, question)))
+    }
+
+    fn wait_for_answer(&self, converter: &'static Converter) {
+        if let Some(asked) = self.ask(converter) {
+            let answer = asked.wait(LIMIT);
+            (self.composer.borrow_mut()).answer(converter, &asked.question, answer.as_ref());
+        }
+    }
+
+    /// 打つ手が止まっている間に、モデルに聞き、答えが来ていれば表示を直す。
+    fn consult(self: &Rc<Self>) {
+        self.timer.take();
+        let Some((activation, converter)) = self.active() else {
+            return;
+        };
+        let Some(asked) = self.ask(converter) else {
+            return;
+        };
+        let Some(answer) = asked.answer() else {
+            self.asked.replace(Some(asked));
+            self.wake_after(POLL);
+            return;
+        };
+        let is_changed =
+            (self.composer.borrow_mut()).answer(converter, &asked.question, answer.as_ref());
+        let shown = self.shown.borrow().clone();
+        let Some(shown) = shown.filter(|_| is_changed) else {
+            return;
+        };
+        let service = Rc::downgrade(self);
+        let attributes = activation.attributes;
+        // 断られたら、次のキーで直る。
+        let _ = edit(
+            &self.guard,
+            activation.client,
+            &shown.context,
+            TF_ES_ASYNCDONTCARE | TF_ES_READWRITE,
+            move |document| {
+                if let Some(service) = Weak::upgrade(&service)
+                    && service.shown.borrow().is_some()
+                {
+                    let is_shown = service.show(&document, None, attributes);
+                    if !is_shown {
+                        service.popup.take();
+                    }
+                }
+            },
+        );
     }
 
     fn switch(&self, activation: &Activation, switch: Switch) -> Result<()> {
@@ -224,17 +338,25 @@ impl Service {
         let is_start = self.composer.borrow().is_empty();
         let context = is_start.then(|| document.preceding_text()).flatten();
         let response = (self.composer.borrow_mut()).press(converter, || context, key);
-        match self.write(document, response.commit, attributes) {
-            Ok(()) => !response.pass_key,
-            Err(_) => {
-                self.composer.take();
-                self.focus.take();
-                if let Some(shown) = self.shown.take() {
-                    let _ = document.end(&shown.composition);
-                }
-                false
+        self.show(document, response.commit, attributes) && !response.pass_key
+    }
+
+    /// 文書に書けなければ、入力をやめて`false`を返す。
+    fn show(
+        self: &Rc<Self>,
+        document: &Document,
+        commit: Option<String>,
+        attributes: Attributes,
+    ) -> bool {
+        let is_written = self.write(document, commit, attributes).is_ok();
+        if !is_written {
+            self.composer.take();
+            self.focus.take();
+            if let Some(shown) = self.shown.take() {
+                let _ = document.end(&shown.composition);
             }
         }
+        is_written
     }
 
     fn write(
@@ -431,7 +553,7 @@ impl Service {
 pub struct TextService(Bound<Rc<Service>>);
 
 impl TextService {
-    pub fn new(converter: Option<&'static Converter>) -> Self {
+    pub fn new(converter: Option<&'static Converter>, advisor: Option<&'static Advisor>) -> Self {
         Self(Bound::new(Rc::new_cyclic(|service: &Weak<Service>| {
             let service = service.clone();
             Service {
@@ -441,6 +563,9 @@ impl TextService {
                     }
                 })),
                 converter,
+                advisor,
+                asked: RefCell::default(),
+                timer: RefCell::default(),
                 activation: RefCell::default(),
                 composer: RefCell::default(),
                 shown: RefCell::default(),

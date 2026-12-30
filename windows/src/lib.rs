@@ -6,10 +6,12 @@
 //! [`guard::Bound`]と`windows`クレートの参照カウントが守る。この前提だけで足りる`unsafe`には、
 //! 理由を書かない。ほかの前提が要るところには、`SAFETY`を書く。
 
+pub mod advisor;
 mod attributes;
 mod document;
 pub mod guard;
 mod keys;
+pub mod model;
 pub mod popup;
 pub mod service;
 pub mod theme;
@@ -36,7 +38,9 @@ use windows_core::{
     BOOL, Error, GUID, HRESULT, IUnknown, Interface, PCWSTR, Ref, Result, implement,
 };
 
+use advisor::{Advisor, InstalledModel};
 use guard::catch;
+use model::pipe_name;
 use service::TextService;
 
 #[cfg(not(target_feature = "crt-static"))]
@@ -97,7 +101,8 @@ impl IClassFactory_Impl for Factory_Impl {
             return Err(CLASS_E_NOAGGREGATION.into());
         }
         catch(Err(E_FAIL.into()), || {
-            let service: ITfTextInputProcessorEx = TextService::new(installed_converter()).into();
+            let service: ITfTextInputProcessorEx =
+                TextService::new(installed_converter(), installed_advisor()).into();
             // SAFETY: 上でnullでないと確かめた。
             unsafe { service.query(interface, object).ok() }
         })
@@ -117,6 +122,18 @@ fn installed_converter() -> Option<&'static Converter> {
                 Some(bytes) => converter.with_meanings(Meanings::open(bytes)),
                 None => converter,
             })
+        })
+        .as_ref()
+}
+
+fn installed_advisor() -> Option<&'static Advisor> {
+    static ADVISOR: OnceLock<Option<Advisor>> = OnceLock::new();
+    ADVISOR
+        .get_or_init(|| {
+            // 版のフォルダーが並ぶ場所。入れ替えの間は、別の版のモデルが動いていることがある。
+            let folder = module_path().ok()?.parent()?.parent()?.to_owned();
+            let pipe = pipe_name().ok()?;
+            Some(Advisor::new(InstalledModel { pipe, folder }))
         })
         .as_ref()
 }

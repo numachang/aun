@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::mem;
 use std::ops::Range;
 
-use crate::convert::{Converter, Fixed, Kind, Segment};
+use crate::convert::{Conversion, Converter, Fixed, Kind, Segment};
 use crate::form::{Form, cases};
 use crate::romaji::{kana_ends, read};
 use crate::topic::is_hiragana;
@@ -77,6 +77,23 @@ pub struct CandidatesView<'a> {
     pub meaning: &'a [String],
 }
 
+/// 今の入力を、時間のかかる方法で変換し直すための材料。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Question {
+    pub context: String,
+    keys: String,
+    fixed: Vec<Fixed>,
+}
+
+impl Question {
+    /// 先頭は、今の表示の元になった変換。
+    pub fn candidates(&self, converter: &Converter) -> Vec<Conversion> {
+        converter
+            .candidates_fixed(&self.context, &self.keys, &self.fixed)
+            .unwrap_or_default()
+    }
+}
+
 /// 1つの入力欄の、確定前の入力。
 #[derive(Default)]
 pub struct Composer {
@@ -96,6 +113,9 @@ struct Input {
     keys: String,
     context: String,
     fixed: Vec<Fixed>,
+    /// [`Question`]の答えのうち、辞書の変換と違うところ。続きを打っても残す。
+    advice: Vec<Fixed>,
+    is_answered: bool,
     phrases: Vec<Phrase>,
 }
 
@@ -188,6 +208,49 @@ impl Composer {
                     selected: list.selected,
                     meaning: &list.candidates[list.selected].meaning,
                 }),
+        }
+    }
+
+    /// 打っている途中で、まだ答えをもらっていない入力。
+    pub fn question(&self) -> Option<Question> {
+        match &self.state {
+            State::Typing(input) if !input.is_answered => Some(Question {
+                context: input.context.clone(),
+                keys: input.keys.clone(),
+                fixed: input.fixed.clone(),
+            }),
+            _ => None,
+        }
+    }
+
+    /// `question`への答え。`None`なら、辞書の変換のままにする。
+    /// 入力が変わっていなければ使い、表示が変われば`true`を返す。
+    pub fn answer(
+        &mut self,
+        converter: &Converter,
+        question: &Question,
+        answer: Option<&Conversion>,
+    ) -> bool {
+        if self.question().as_ref() != Some(question) {
+            return false;
+        }
+        let State::Typing(input) = &mut self.state else {
+            return false;
+        };
+        let shown = input.text();
+        input.advise(converter, answer);
+        input.text() != shown
+    }
+
+    /// 表示を見て決めるキーか。答えを待ってから渡すと、速く打っても同じ結果になる。
+    pub fn waits_for_answer(&self, key: Key) -> bool {
+        match (&self.state, key) {
+            (State::Typing(input), Key::Space) => !input.takes_space(),
+            (
+                State::Typing(_),
+                Key::ShiftSpace | Key::Up | Key::Down | Key::Left | Key::Enter | Key::Other,
+            ) => true,
+            _ => false,
         }
     }
 
@@ -402,6 +465,8 @@ impl Input {
             keys: key.to_string(),
             context,
             fixed: Vec::new(),
+            advice: Vec::new(),
+            is_answered: false,
             phrases: Vec::new(),
         };
         input.solve(converter);
@@ -426,7 +491,20 @@ impl Input {
         let conversion = converter
             .convert_fixed(&self.context, &self.keys, &self.fixed)
             .expect("打鍵には、表示できるASCIIしか入れない");
-        self.phrases = group(conversion.segments, &self.fixed);
+        self.is_answered = false;
+        let words = with_advice(conversion.segments, &self.advice, &self.fixed);
+        self.phrases = group(words, &self.fixed);
+    }
+
+    fn advise(&mut self, converter: &Converter, answer: Option<&Conversion>) {
+        self.advice.clear();
+        if let Some(answer) = answer {
+            self.solve_as_is(converter);
+            let words = self.phrases.iter().flat_map(|phrase| &phrase.words);
+            self.advice = differences(&words.cloned().collect::<Vec<_>>(), &answer.segments);
+        }
+        self.solve(converter);
+        self.is_answered = true;
     }
 
     fn text(&self) -> String {
@@ -466,7 +544,9 @@ impl Input {
         if self.keys.is_empty() {
             return false;
         }
-        self.fixed.retain(|fixed| fixed.keys.end <= self.keys.len());
+        for ranges in [&mut self.fixed, &mut self.advice] {
+            ranges.retain(|range| range.keys.end <= self.keys.len());
+        }
         self.solve(converter);
         true
     }
@@ -679,6 +759,49 @@ fn in_kana(word: &Segment, form: Form) -> Segment {
         },
         None => word.clone(),
     }
+}
+
+/// 同じ打鍵を区切った2つの語の並びで、表記か区切りが違うところ。`new`の語で返す。
+fn differences(old: &[Segment], new: &[Segment]) -> Vec<Fixed> {
+    let old_ends: BTreeSet<_> = ends(old).collect();
+    let mut start = 0;
+    let mut differences = Vec::new();
+    for end in ends(new).filter(|end| old_ends.contains(end)) {
+        let keys = start..end;
+        let words = within(new.to_vec(), &keys);
+        if words != within(old.to_vec(), &keys) {
+            differences.push(Fixed {
+                keys,
+                words: Some(words),
+            });
+        }
+        start = end;
+    }
+    differences
+}
+
+fn ends(words: &[Segment]) -> impl Iterator<Item = usize> {
+    words.iter().scan(0, |end, word| {
+        *end += word.keys.len();
+        Some(*end)
+    })
+}
+
+/// 区切りが合うところに`advice`を当てる。使う人が直したところには当てない。
+fn with_advice(mut words: Vec<Segment>, advice: &[Fixed], fixed: &[Fixed]) -> Vec<Segment> {
+    for Fixed { keys, words: new } in advice {
+        let overlaps = |fixed: &Fixed| fixed.keys.start < keys.end && keys.start < fixed.keys.end;
+        let at = |end: usize| match end {
+            0 => Some(0),
+            _ => ends(&words).position(|known| known == end).map(|at| at + 1),
+        };
+        if let (Some(first), Some(last), Some(new)) = (at(keys.start), at(keys.end), new)
+            && !fixed.iter().any(overlaps)
+        {
+            words.splice(first..last, new.iter().cloned());
+        }
+    }
+    words
 }
 
 fn within(words: Vec<Segment>, keys: &Range<usize>) -> Vec<Segment> {
@@ -987,6 +1110,83 @@ mod tests {
                 .meaning
                 .is_empty()
         );
+    }
+
+    /// モデルの代わりに、`wanted`を含む候補を選ぶ。
+    fn answer(session: &mut Session, wanted: &str) -> bool {
+        let question = session.composer.question().unwrap();
+        let candidates = question.candidates(&session.converter);
+        let chosen = candidates.iter().find(|c| c.text().contains(wanted));
+        (session.composer).answer(&session.converter, &question, chosen)
+    }
+
+    #[test]
+    fn an_answer_changes_the_input_and_stays_while_typing_on() {
+        let mut typed = session("kouende");
+        assert!(answer(&mut typed, "講演"));
+        assert_eq!(typed.screen(), ("講演で".to_owned(), None));
+        assert_eq!(typed.composer.question(), None);
+        let mut typed = typed.enter("hanasu");
+        assert_eq!(typed.shown(), "講演で|話す");
+        assert!(answer(&mut typed, "公園"));
+        assert_eq!(typed.shown(), "公園で|話す");
+        assert!(!answer(&mut typed.enter("."), "公園"));
+    }
+
+    #[test]
+    fn an_answer_that_keeps_the_dictionary_drops_the_one_before() {
+        let mut typed = session("kouen");
+        assert!(answer(&mut typed, "講演"));
+        let mut typed = typed.enter("wo");
+        let question = typed.composer.question().unwrap();
+        assert!((typed.composer).answer(&typed.converter, &question, None));
+        assert_eq!(typed.shown(), "公園を");
+    }
+
+    #[test]
+    fn an_answer_to_an_older_input_is_ignored() {
+        let mut typed = session("kouen");
+        let question = typed.composer.question().unwrap();
+        let candidates = question.candidates(&typed.converter);
+        for key in [Key::Char('d'), Key::Backspace, Key::Space] {
+            typed = typed.then(&[key]);
+            let is_same = typed.composer.question().as_ref() == Some(&question);
+            let changed = (typed.composer).answer(&typed.converter, &question, candidates.get(1));
+            assert_eq!(changed, is_same, "{key:?}");
+            assert_eq!(is_same, key == Key::Backspace);
+        }
+    }
+
+    #[test]
+    fn an_answer_gives_way_to_the_user_and_leaves_the_rest() {
+        let mut typed = session("kouendekouende");
+        assert!(answer(&mut typed, "講演で講演で"));
+        let chosen = typed.then(&[Key::Space]);
+        assert_eq!(chosen.shown(), "[講演で]|講演で");
+        assert_eq!(chosen.list().unwrap().0[0], "講演で");
+        let chosen = chosen.then(&[Key::Space]);
+        assert_eq!(chosen.shown(), "[公園で]|講演で");
+        assert_eq!(chosen.then(&[Key::Escape]).shown(), "講演で|講演で");
+        let mut typed = session("kouen");
+        assert!(answer(&mut typed, "講演"));
+        let typed = typed.then(&[Key::Backspace]).enter("n");
+        assert_eq!(typed.shown(), "公園");
+    }
+
+    #[test]
+    fn keys_that_depend_on_what_is_shown_wait_for_the_answer() {
+        let typed = session("kouen");
+        for key in [Key::Space, Key::Enter, Key::Down, Key::Other] {
+            assert!(typed.composer.waits_for_answer(key), "{key:?}");
+        }
+        for key in [Key::Char('a'), Key::Backspace, Key::Escape] {
+            assert!(!typed.composer.waits_for_answer(key), "{key:?}");
+        }
+        assert!(!session("git").composer.waits_for_answer(Key::Space));
+        assert!(!Session::new().composer.waits_for_answer(Key::Enter));
+        let chosen = typed.then(&[Key::Space]);
+        assert!(!chosen.composer.waits_for_answer(Key::Enter));
+        assert_eq!(chosen.composer.question(), None);
     }
 
     fn arrows(count: usize) -> (Session, Vec<String>) {

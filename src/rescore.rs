@@ -1,6 +1,8 @@
 use std::collections::HashMap;
 use std::thread;
 
+use serde::{Deserialize, Serialize};
+
 use crate::convert::Conversion;
 use crate::gguf::Gguf;
 use crate::gpt2::Gpt2;
@@ -19,6 +21,50 @@ const END: &[u8] = b"</s>";
 const END_ID: u32 = 3;
 /// `[UNK]`。語彙には、制御文字などのバイトがない。
 const UNKNOWN_ID: u32 = 0;
+
+/// 僅差の候補。別のプロセスで動くモデルに、そのまま渡せる。
+#[derive(Debug, Deserialize, PartialEq, Serialize)]
+pub struct Comparison {
+    /// 直前の文章の、モデルに見せる部分。
+    context: String,
+    candidates: Vec<Close>,
+}
+
+#[derive(Debug, Deserialize, PartialEq, Serialize)]
+struct Close {
+    reading: String,
+    surface: String,
+    cost: i32,
+}
+
+impl Comparison {
+    /// [`Converter::candidates`](crate::Converter::candidates)の結果から、1位と僅差のものを選ぶ。
+    /// 2つ以上なければ、比べるものがない。`candidates`のうち選んだものの番号も返す。
+    pub fn new(context: &str, candidates: &[Conversion]) -> Option<(Self, Vec<usize>)> {
+        let first = candidates.first()?;
+        let close: Vec<usize> = (0..candidates.len())
+            .filter(|&at| candidates[at].cost.saturating_sub(first.cost) <= MAX_COST_GAP)
+            .take(MAX_SCORED)
+            .collect();
+        if close.len() < 2 {
+            return None;
+        }
+        let skipped = context.chars().count().saturating_sub(CONTEXT_CHARS);
+        let comparison = Self {
+            context: context.chars().skip(skipped).collect(),
+            candidates: (close.iter())
+                .map(|&at| Close {
+                    reading: (candidates[at].segments.iter())
+                        .map(|segment| segment.reading.as_str())
+                        .collect(),
+                    surface: candidates[at].text(),
+                    cost: candidates[at].cost,
+                })
+                .collect(),
+        };
+        Some((comparison, close))
+    }
+}
 
 pub struct Rescorer {
     model: Gpt2,
@@ -40,51 +86,48 @@ impl Rescorer {
     /// [`Converter::candidates`](crate::Converter::candidates)の結果から選んだものの番号を返す。
     /// 僅差のものがないか、長すぎて読めなければ、モデルを呼ばずに`None`を返す。
     pub fn choose(&self, context: &str, candidates: &[Conversion]) -> Option<usize> {
-        let first = candidates.first()?;
-        let close: Vec<usize> = (0..candidates.len())
-            .filter(|&at| candidates[at].cost.saturating_sub(first.cost) <= MAX_COST_GAP)
-            .take(MAX_SCORED)
-            .collect();
-        let sequences: Vec<_> = close
-            .iter()
-            .map(|&at| self.sequence(context, &candidates[at]))
+        let (comparison, close) = Comparison::new(context, candidates)?;
+        Some(close[self.compare(&comparison)?])
+    }
+
+    /// 最もよい候補の、`comparison`の中での番号。長すぎて読めなければ`None`。
+    pub fn compare(&self, comparison: &Comparison) -> Option<usize> {
+        let sequences: Vec<_> = (comparison.candidates.iter())
+            .map(|candidate| self.sequence(&comparison.context, candidate))
             .collect();
         let readable =
             |(tokens, _): &(Vec<u32>, usize)| tokens.len() <= self.model.context_length();
-        if close.len() < 2 || !sequences.iter().all(readable) {
+        if sequences.is_empty() || !sequences.iter().all(readable) {
             return None;
         }
         let scores = self.model.log_likelihoods(&sequences);
-        close
-            .into_iter()
+        (comparison.candidates.iter())
             .zip(scores)
-            .min_by_key(|&(at, score)| {
+            .enumerate()
+            .min_by_key(|(_, (candidate, score))| {
                 let likelihood = (score * COST_PER_LOG_LIKELIHOOD).round() as i64;
-                i64::from(candidates[at].cost).saturating_sub(likelihood)
+                i64::from(candidate.cost).saturating_sub(likelihood)
             })
             .map(|(at, _)| at)
     }
 
-    fn sequence(&self, context: &str, conversion: &Conversion) -> (Vec<u32>, usize) {
-        let mut tokens = self.tokenizer.tokens(&prompt(context, conversion));
+    fn sequence(&self, context: &str, candidate: &Close) -> (Vec<u32>, usize) {
+        let mut tokens = self.tokenizer.tokens(&prompt(context, &candidate.reading));
         let surface_at = tokens.len();
-        tokens.extend(self.tokenizer.tokens(&fullwidth_spaces(&conversion.text())));
+        tokens.extend(self.tokenizer.tokens(&fullwidth_spaces(&candidate.surface)));
         tokens.push(END_ID);
         (tokens, surface_at)
     }
 }
 
-fn prompt(context: &str, conversion: &Conversion) -> String {
+fn prompt(context: &str, reading: &str) -> String {
     let mut prompt = String::new();
-    let skipped = context.chars().count().saturating_sub(CONTEXT_CHARS);
     if !context.is_empty() {
         prompt.push(CONTEXT);
-        prompt.extend(context.chars().skip(skipped));
+        prompt.push_str(context);
     }
     prompt.push(READING);
-    for segment in &conversion.segments {
-        prompt.extend(segment.reading.chars().map(katakana));
-    }
+    prompt.extend(reading.chars().map(katakana));
     prompt.push(SURFACE);
     fullwidth_spaces(&prompt)
 }
@@ -328,6 +371,15 @@ mod tests {
 
     #[test]
     fn writes_the_prompt_the_way_zenz_learned_it() {
+        assert_eq!(prompt("", "はし PR"), "\u{EE00}ハシ\u{3000}PR\u{EE01}");
+        assert_eq!(
+            prompt("a b", "はし"),
+            "\u{EE02}a\u{3000}b\u{EE00}ハシ\u{EE01}"
+        );
+    }
+
+    #[test]
+    fn a_comparison_keeps_the_end_of_the_context_and_survives_a_trip() {
         let mut both = conversion("橋", 0);
         both.segments.push(Segment {
             keys: " PR".to_owned(),
@@ -335,14 +387,17 @@ mod tests {
             surface: " PR".to_owned(),
             kind: Kind::English,
         });
-        assert_eq!(prompt("", &both), "\u{EE00}ハシ\u{3000}PR\u{EE01}");
-        let context = format!("前{}", "a ".repeat(20));
+        let candidates = [both, conversion("端", 1001), conversion("箸", 7)];
+        let context = format!("前{}", "a\n".repeat(20));
+        let (comparison, close) = Comparison::new(&context, &candidates).unwrap();
+        assert_eq!(close, [0, 2]);
+        assert_eq!(comparison.context, "a\n".repeat(20));
+        assert_eq!(comparison.candidates[0].reading, "はし PR");
+        assert_eq!(comparison.candidates[0].surface, "橋 PR");
+        let bytes = serde_json::to_vec(&comparison).unwrap();
         assert_eq!(
-            prompt(&context, &both),
-            format!(
-                "\u{EE02}{}\u{EE00}ハシ\u{3000}PR\u{EE01}",
-                "a\u{3000}".repeat(20)
-            )
+            serde_json::from_slice::<Comparison>(&bytes).unwrap(),
+            comparison
         );
     }
 
