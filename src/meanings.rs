@@ -53,7 +53,6 @@ impl Meanings {
         text
     }
 
-    /// 変換した1語の意味。活用した語は、語幹が最も長く合うものを使う。
     pub(crate) fn of(&self, surface: &str, reading: &str) -> Vec<&str> {
         let is_inflection_of = |known: &str| {
             (known.strip_suffix(STEM_MARK)).is_some_and(|stem| reading.starts_with(stem))
@@ -92,7 +91,6 @@ fn line_at(bytes: &[u8], start: usize) -> &[u8] {
     rest.split(|&byte| byte == b'\n').next().unwrap_or_default()
 }
 
-/// 表記が`surface`以上の、最初の行の始まり。
 fn first_line_from(bytes: &[u8], surface: &[u8]) -> usize {
     let (mut low, mut high) = (0, bytes.len());
     while low < high {

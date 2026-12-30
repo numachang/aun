@@ -33,7 +33,6 @@ impl Model for InstalledModel {
     }
 }
 
-/// モデルと、モデルに聞くスレッド。スレッドは、最初に聞くときに作る。
 pub struct Advisor {
     model: Arc<dyn Model>,
     jobs: OnceLock<Sender<Job>>,

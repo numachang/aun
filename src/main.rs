@@ -34,7 +34,6 @@ const SCOWL_LISTS: &[&str] = &[
 
 const MAX_SCOWL_LEVEL: u8 = 60;
 
-/// SCOWLにない、または大文字でしか載っていない技術用語とコマンド。
 const TECHNICAL_WORDS: &str = include_str!("technical-words.txt");
 const TECHNICAL_LEVEL: u8 = 20;
 

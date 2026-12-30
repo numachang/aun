@@ -25,7 +25,6 @@ const UNKNOWN_ID: u32 = 0;
 /// 僅差の候補。別のプロセスで動くモデルに、そのまま渡せる。
 #[derive(Debug, Deserialize, PartialEq, Serialize)]
 pub struct Comparison {
-    /// 直前の文章の、モデルに見せる部分。
     context: String,
     candidates: Vec<Close>,
 }

@@ -9,7 +9,6 @@ crate-type = ["cdylib", "rlib"]
 doctest = false
 
 [features]
-# キーを素通しにした理由を、デバッグ出力に書く。
 trace = []
 
 [dependencies]

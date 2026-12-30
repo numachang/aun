@@ -376,7 +376,6 @@ fn the_window_marks_only_the_selected_row() {
         let mut marks = 0;
         let mut marked = Vec::new();
         for y in 0..size.bottom {
-            // 一覧の右端より左で、候補の文字より右。
             let color = GetPixel(dc, list_width - 8, y);
             assert!(color == theme.background || color == theme.selection);
             if color == theme.selection {
@@ -389,7 +388,6 @@ fn the_window_marks_only_the_selected_row() {
         let _ = DeleteDC(dc);
         ReleaseDC(None, screen);
         assert_eq!(marks, 1);
-        // 上に打鍵の行があり、その下に候補が並ぶ。
         let rows = marked[0]..marked[0] + marked.len() as i32;
         assert!(
             rows.start > rows.end - rows.start,

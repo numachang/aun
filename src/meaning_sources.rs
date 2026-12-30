@@ -15,13 +15,10 @@ pub const CREDITS: &[&str] = &[
 
 const MAX_SENSES: usize = 3;
 const MAX_SENSE_CHARS: usize = 60;
-/// 今の使い方ではない意味と、意味が書かれていない項目。
 const SKIPPED_TAGS: &[&str] = &["no-gloss", "form-of", "dated", "obsolete", "archaic"];
 
-/// 辞書にある、漢字を含む表記と、その読み。
 type Readings<'a> = BTreeMap<&'a str, BTreeSet<&'a str>>;
 
-/// 同音異義語の使い分けのために書かれた説明。
 /// `読み<Tab>表記<Tab>活用<Tab>説明`の行で、説明の中の`\n`が意味の区切り。
 pub fn from_usage(text: &str) -> impl Iterator<Item = MeaningEntry> {
     text.lines().filter_map(|line| {
@@ -41,7 +38,6 @@ pub fn from_usage(text: &str) -> impl Iterator<Item = MeaningEntry> {
     })
 }
 
-/// Mozcの辞書にある語だけを残すための、表記と読みの表。
 pub fn readings(words: &str) -> Readings<'_> {
     let mut readings = Readings::new();
     for line in words.lines() {
@@ -126,7 +122,6 @@ pub fn from_wiktionary(
     Ok(found)
 }
 
-/// 記事が説明する、表記と読みと意味。
 fn words_in(article: &Article, readings: &Readings<'_>) -> Vec<(String, String, Vec<String>)> {
     let senses: Vec<(Vec<&str>, &str)> = (article.senses.iter())
         .filter(|sense| !(sense.tags.iter()).any(|tag| SKIPPED_TAGS.contains(&&**tag)))

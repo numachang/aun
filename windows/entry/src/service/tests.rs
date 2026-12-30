@@ -3,7 +3,6 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 use super::*;
 
-/// 偽の本体と、呼ばれた順番。
 #[derive(Default)]
 struct World {
     newest: RefCell<Option<String>>,
@@ -62,7 +61,6 @@ impl ITfTextInputProcessorEx_Impl for Fake_Impl {
             return Err(E_FAIL.into());
         }
         self.log("on");
-        // 本物の本体と同じく、動いている状態で始める。
         let (compartment, _) = open_close(manager.unwrap()).unwrap_or_else(|| unsafe {
             let compartments: ITfCompartmentMgr = manager.unwrap().cast().unwrap();
             let id = &GUID_COMPARTMENT_KEYBOARD_OPENCLOSE;
@@ -147,7 +145,6 @@ fn a_new_version_takes_over_when_the_app_comes_to_the_front() {
     app.world.publish("2");
     app.come_to_front();
     app.come_to_front();
-    // 通知の途中では替えない。
     assert!(app.world.take_log().is_empty());
     app.settle();
     assert_eq!(app.world.take_log(), ["1 off", "2 on"]);

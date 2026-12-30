@@ -1,17 +1,11 @@
 use crate::rescore::katakana;
 
-/// ファンクションキーで直す先の字の種類。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Form {
-    /// F6
     Hiragana,
-    /// F7
     Katakana,
-    /// F8
     HalfKatakana,
-    /// F9
     WideLetters,
-    /// F10
     Letters,
 }
 
@@ -31,7 +25,6 @@ impl Form {
     }
 }
 
-/// 同じキーを押すたびに替える、大文字と小文字の並び。打ったとおりのものから始める。
 pub(crate) fn cases(keys: &str) -> Vec<String> {
     let lower = keys.to_ascii_lowercase();
     let mut capital = lower.clone();

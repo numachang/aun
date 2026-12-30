@@ -47,7 +47,6 @@ impl ModeIcon {
         Ok(Self { items, item, mode })
     }
 
-    /// 動く、止まるが変わったときと、タスクバーの色が変わったかもしれないときに呼ぶ。
     pub fn refresh(&self) {
         let taskbar = self.mode.taskbar.borrow().clone();
         if let Some(taskbar) = taskbar {

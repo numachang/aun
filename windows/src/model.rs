@@ -119,7 +119,6 @@ fn answer_all(mut pipe: File, choose: &impl Fn(&Comparison) -> Option<usize>) {
     }
 }
 
-/// モデルのプロセスにつながったパイプ。
 pub struct Connection(File);
 
 impl Connection {

@@ -30,7 +30,6 @@ pub enum Key {
     Down,
     ShiftLeft,
     ShiftRight,
-    /// 字の種類を直す。
     To(Form),
     /// CtrlやAltとの組み合わせを含む、ほかのキー。
     Other,
@@ -610,7 +609,6 @@ impl Input {
         self.fix(converter, keys.start..end, None)
     }
 
-    /// 字の種類を直した語。英字は1語にまとめ、かなで読めない語は残す。
     fn words_in(&self, converter: &Converter, keys: &Range<usize>, form: Form) -> Vec<Segment> {
         if form.is_letters() {
             let typed = &self.keys[keys.clone()];
@@ -761,7 +759,6 @@ fn in_kana(word: &Segment, form: Form) -> Segment {
     }
 }
 
-/// 同じ打鍵を区切った2つの語の並びで、表記か区切りが違うところ。`new`の語で返す。
 fn differences(old: &[Segment], new: &[Segment]) -> Vec<Fixed> {
     let old_ends: BTreeSet<_> = ends(old).collect();
     let mut start = 0;
@@ -1112,7 +1109,6 @@ mod tests {
         );
     }
 
-    /// モデルの代わりに、`wanted`を含む候補を選ぶ。
     fn answer(session: &mut Session, wanted: &str) -> bool {
         let question = session.composer.question().unwrap();
         let candidates = question.candidates(&session.converter);

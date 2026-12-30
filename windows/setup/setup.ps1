@@ -29,7 +29,6 @@ $Source = Join-Path $PSScriptRoot 'aun'
 $EntryName = 'aun_entry.dll'
 $ServiceName = 'aun_windows.dll'
 $ModelName = 'aun_model.exe'
-# タスク スケジューラに登録する名前。
 $ModelTask = 'aun-model'
 # 入口のDLLが読む、使う版のフォルダー名。
 $Current = Join-Path $Installed 'current.txt'
@@ -46,7 +45,6 @@ function Invoke-Regsvr32([string[]]$Arguments) {
     $process.ExitCode
 }
 
-# サインインしている人の入力方式の一覧に、aunを加える、または一覧から外す。
 function Set-InputTip([switch]$Remove) {
     if (-not ('Aun.InputDll' -as [type])) {
         Add-Type -Namespace Aun -Name InputDll -MemberDefinition @'
@@ -55,7 +53,8 @@ function Set-InputTip([switch]$Remove) {
 public static extern bool InstallLayoutOrTip(string list, uint flags);
 '@
     }
-    $flags = if ($Remove) { 1 } else { 0 }
+    $ILOT_UNINSTALL = 1
+    $flags = if ($Remove) { $ILOT_UNINSTALL } else { 0 }
     [Aun.InputDll]::InstallLayoutOrTip($InputTip, $flags)
 }
 
@@ -95,7 +94,6 @@ function Get-RegisteredDll {
     }
 }
 
-# 指定したDLLが入ったフォルダーを、同じ名前で置き、置いた場所を返す。
 function Install-Folder([string]$Dll) {
     $folders = @(Get-ChildItem -LiteralPath $Source -Directory |
         Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName $Dll) })
@@ -164,7 +162,6 @@ function Stop-Model {
 
 function Register-Aun {
     $service = Install-Folder $ServiceName
-    # 入口のフォルダー名は中身で決まる。同じなら、登録してあるものを使い続ける。
     $registered = Get-RegisteredDll
     $folder = Install-Folder $EntryName
     $entry = Join-Path $folder $EntryName

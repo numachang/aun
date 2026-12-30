@@ -11,7 +11,6 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 
 use crate::app::{App, run_with_model};
 
-/// 「講演」を含む候補を選ぶ。
 struct Lecture;
 
 impl Model for Lecture {
@@ -21,7 +20,6 @@ impl Model for Lecture {
     }
 }
 
-/// 許しが来るまで答えない。
 struct Held(Mutex<Receiver<()>>);
 
 impl Held {
@@ -47,7 +45,6 @@ impl Model for Broken {
     }
 }
 
-/// 表示が`expected`になるまで、メッセージを処理する。
 fn wait_until_shown(app: &App, expected: &str) {
     let limit = Instant::now() + Duration::from_secs(10);
     while app.shown() != expected {

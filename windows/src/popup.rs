@@ -22,10 +22,8 @@ const KEYS_ELEMENT: GUID = GUID::from_u128(0x1c0f8a52_6b7e_4d39_9e14_7ad25b3c60f
 /// 打鍵の表示に出す最後の文字数。窓が画面の幅を超えないようにする。
 const SHOWN_KEYS: usize = 60;
 
-/// 入力の下に出す小さな窓の中身。
 #[derive(Clone, PartialEq)]
 pub enum Content {
-    /// 確定していない打鍵。
     Keys(String),
     List(List),
 }
@@ -57,11 +55,9 @@ fn end_of(keys: &str) -> String {
 
 #[derive(Clone, Default, PartialEq)]
 pub struct List {
-    /// 選んでいる文節の打鍵。
     pub keys: String,
     pub texts: Vec<String>,
     pub selected: usize,
-    /// 選んでいる候補の意味。
     pub meaning: Vec<String>,
 }
 
@@ -406,7 +402,6 @@ fn position(phrase: RECT, size: SIZE, work: RECT) -> POINT {
     }
 }
 
-/// 窓の中の、候補の一覧（または打鍵）と、その横に出す意味の場所。
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Layout {
     list: RECT,
@@ -546,7 +541,6 @@ impl Painter {
         self.scale(SMALL_ROW_HEIGHT).max(self.small.height)
     }
 
-    /// 行の左端から、候補の文字まで。
     fn text_start(&self) -> i32 {
         self.scale(PADDING + NUMBER_GAP) + self.width("0", &self.small)
     }
@@ -612,7 +606,6 @@ impl Painter {
         size
     }
 
-    /// 意味ごとに、番号と文の場所を決める。入りきらない意味は出さない。
     fn each_sense(&self, senses: &[String], area: RECT, mut each: impl FnMut(char, RECT, &str)) {
         let mut text = self.inside(area);
         text.top += self.scale(PADDING);
@@ -830,7 +823,6 @@ impl Drop for Painter {
 #[implement(ITfCandidateListUIElement, Agile = false)]
 struct CandidateElement(Bound<Rc<Contents>>);
 
-/// 自分で描くアプリに、打鍵を渡す。
 #[implement(ITfReadingInformationUIElement, Agile = false)]
 struct KeysElement(Bound<Rc<Contents>>);
 
@@ -1028,7 +1020,6 @@ mod tests {
         assert_eq!(placed(400, 2000), (400, 400));
     }
 
-    /// 窓の場所と、窓の中での一覧の左上と、意味の左右の端。
     fn laid_out(left: i32, top: i32, meaning: SIZE) -> (RECT, (i32, i32), Option<(i32, i32)>) {
         let phrase = RECT {
             left,

@@ -23,7 +23,6 @@ impl Modifiers {
     }
 }
 
-/// aunを動かすか、止めるか。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Switch {
     On,
@@ -31,7 +30,6 @@ pub enum Switch {
     Toggle,
 }
 
-/// aunを動かすキーか、止めるキーなら、その向き。
 pub fn switch(wparam: WPARAM) -> Option<Switch> {
     let modifiers = keyboard_state().map(|state| Modifiers::held(&state));
     switch_of(VIRTUAL_KEY(wparam.0 as u16), modifiers.unwrap_or_default())

@@ -13,7 +13,6 @@ pub(crate) type PosId = u16;
 const WORD_LEN: usize = 5 + 5 + 2 + 2 + 2 + 3;
 /// 単語（位置と長さ）と段階。
 const ENGLISH_LEN: usize = 5 + 1;
-/// 読みと記号（それぞれ位置と長さ）。
 const SYMBOL_LEN: usize = 5 + 5;
 
 pub(crate) struct Word<'a> {

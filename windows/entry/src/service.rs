@@ -15,7 +15,6 @@ use windows_core::{GUID, IUnknown, Interface, Ref, Result, implement};
 use crate::guard::{Bound, catch};
 
 pub trait Versions {
-    /// 使うべき版の名前。
     fn newest(&self) -> Option<String>;
     fn load(&self, version: &str) -> Result<ITfTextInputProcessorEx>;
 }
@@ -67,7 +66,6 @@ impl State {
         self.loaded.borrow().clone()
     }
 
-    /// 今と違う版を使うべきなら、その名前。
     fn newer(&self) -> Option<String> {
         let version = self.versions.newest()?;
         let is_rejected = self.rejected.borrow().as_ref() == Some(&version);
@@ -81,7 +79,6 @@ impl State {
         Some(Loaded { version, service })
     }
 
-    /// 起動していない間に使う本体。
     fn latest(&self) -> Result<ITfTextInputProcessorEx> {
         if let Some(newer) = self.load_newer() {
             self.loaded.replace(Some(newer));

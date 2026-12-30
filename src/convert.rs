@@ -30,7 +30,6 @@ const MAX_ENGLISH_LEN: usize = 40;
 const JAPANESE_AFTER_SPACE_COST: i32 = 4000;
 const OPTION_BASE_COST: i32 = 1500;
 const OPTION_COST_PER_KEY: i32 = 900;
-/// ファイル名と見なす拡張子。
 const FILE_EXTENSIONS: &[&str] = &[
     "bat", "c", "cfg", "conf", "cpp", "cs", "css", "csv", "dll", "docx", "env", "exe", "gif",
     "git", "go", "h", "html", "ini", "java", "jpg", "js", "json", "jsonl", "jsx", "kt", "lock",
@@ -223,7 +222,6 @@ impl Converter {
         }
     }
 
-    /// 語の並びの中で、意味が分かる最初の語の意味。
     pub(crate) fn meaning(&self, words: &[Segment]) -> Vec<&str> {
         let Some(meanings) = &self.meanings else {
             return Vec::new();
@@ -421,7 +419,6 @@ impl<'a> Tables<'a> {
         }
     }
 
-    /// `main.py`のような、拡張子の付いた名前。
     fn file_name(&self, keys: &'a str, start: usize) -> Option<Node<'a>> {
         if keys[..start].ends_with(is_name_key) {
             return None;
@@ -647,7 +644,6 @@ fn is_name_key(key: char) -> bool {
     key.is_ascii_alphanumeric() || matches!(key, '-' | '_')
 }
 
-/// `-la`や`--release`のような、コマンドのオプション。
 fn option(keys: &str, start: usize) -> Option<Node<'_>> {
     let rest = &keys[start..];
     if !(start == 0 || keys[..start].ends_with(' ')) || !rest.starts_with('-') {

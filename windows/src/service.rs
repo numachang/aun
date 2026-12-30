@@ -255,7 +255,6 @@ impl Service {
         is_used.unwrap_or(false)
     }
 
-    /// 聞くことがあれば、少し後で[`consult`](Self::consult)を呼ぶ。
     fn wake_after(self: &Rc<Self>, after: Duration) {
         let is_needed = self.advisor.is_some() && self.composer.borrow().question().is_some();
         let timer = is_needed.then(|| Timer::start(self, after)).flatten();
@@ -276,7 +275,6 @@ impl Service {
         }
     }
 
-    /// 打つ手が止まっている間に、モデルに聞き、答えが来ていれば表示を直す。
     fn consult(self: &Rc<Self>) {
         self.timer.take();
         let Some((activation, converter)) = self.active() else {

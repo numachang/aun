@@ -7,7 +7,6 @@ use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows_core::{PCWSTR, w};
 
-/// 窓の配色。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Theme {
     pub background: COLORREF,
@@ -43,7 +42,6 @@ impl Theme {
         accent: rgb(0x60_b8f0),
     };
 
-    /// Windowsの設定に合わせる。
     pub fn current() -> Self {
         if is_high_contrast() {
             Self::system()
@@ -94,7 +92,6 @@ fn is_high_contrast() -> bool {
 pub fn taskbar_is_dark() -> bool {
     if is_high_contrast() {
         let background = unsafe { GetSysColor(COLOR_WINDOW) };
-        // 赤、緑、青の合計が、白の半分より小さい。
         (0..3).map(|i| background >> (8 * i) & 0xff).sum::<u32>() < 0xff * 3 / 2
     } else {
         is_dark(w!("SystemUsesLightTheme"))

@@ -31,7 +31,6 @@ impl Installed {
         Self(folder.to_owned())
     }
 
-    /// このDLLも、版と並ぶフォルダーに入っている。
     pub fn beside_this_dll() -> Result<Self> {
         let path = module_path()?;
         let folder = path.ancestors().nth(2).ok_or(E_FAIL)?;
