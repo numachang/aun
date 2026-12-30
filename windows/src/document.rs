@@ -143,7 +143,7 @@ impl Document {
     }
 
     pub fn is_secret(&self) -> bool {
-        self.input_scopes().is_ok_and(|scopes| {
+        self.input_scopes().map_or(true, |scopes| {
             scopes.iter().any(|&scope| {
                 matches!(
                     scope,
@@ -163,6 +163,10 @@ impl Document {
                 .GetAppProperty(&GUID_PROP_INPUTSCOPE)?
                 .GetValue(self.cookie, &self.selection()?)?
         };
+        // 入力欄の種類を伝えないアプリでは、値が空になる。
+        if value.is_empty() {
+            return Ok(Vec::new());
+        }
         let scope: ITfInputScope = IUnknown::try_from(&value)?.cast()?;
         let mut scopes = ptr::null_mut();
         let mut count = 0;
@@ -170,7 +174,11 @@ impl Document {
         unsafe {
             scope.GetInputScopes(&mut scopes, &mut count)?;
             if scopes.is_null() {
-                return Ok(Vec::new());
+                return if count == 0 {
+                    Ok(Vec::new())
+                } else {
+                    Err(E_FAIL.into())
+                };
             }
             let list = std::slice::from_raw_parts(scopes, count as usize).to_vec();
             CoTaskMemFree(Some(scopes.cast()));

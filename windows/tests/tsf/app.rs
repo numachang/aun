@@ -521,12 +521,25 @@ impl ITfEditSession_Impl for Session_Impl {
     }
 }
 
+/// 入力欄の種類を聞かれたときの、アプリの答え。
+#[derive(Clone, Copy, Debug, Default)]
+pub enum ScopeAnswer {
+    #[default]
+    Nothing,
+    Refused,
+    WrongType,
+    NotAScope,
+    Unreadable,
+    MissingList,
+    Scope(InputScope),
+}
+
 #[derive(Default)]
 pub struct Owner {
     pub is_read_only: Cell<bool>,
     pub refuses_composition: Cell<bool>,
     pub is_transitory: Cell<bool>,
-    pub scope: Cell<Option<InputScope>>,
+    pub scope: Cell<ScopeAnswer>,
     pub position: Cell<Option<RECT>>,
     pub window: Cell<HWND>,
     pub on_update: RefCell<Option<Box<dyn Fn()>>>,
@@ -573,12 +586,18 @@ impl ITfContextOwner_Impl for OwnerSink_Impl {
     }
 
     fn GetAttribute(&self, id: *const GUID) -> Result<VARIANT> {
+        if unsafe { *id } != GUID_PROP_INPUTSCOPE {
+            return Ok(VARIANT::default());
+        }
         match self.0.scope.get() {
-            Some(scope) if unsafe { *id } == GUID_PROP_INPUTSCOPE => {
-                let scope: ITfInputScope = Scope(scope).into();
+            ScopeAnswer::Nothing => Ok(VARIANT::default()),
+            ScopeAnswer::Refused => Err(E_NOTIMPL.into()),
+            ScopeAnswer::WrongType => Ok(VARIANT::from(1)),
+            ScopeAnswer::NotAScope => Ok(VARIANT::from(self.to_interface::<IUnknown>())),
+            answer => {
+                let scope: ITfInputScope = Scope(answer).into();
                 Ok(VARIANT::from(scope.cast::<IUnknown>()?))
             }
-            _ => Ok(VARIANT::default()),
         }
     }
 }
@@ -601,13 +620,21 @@ impl ITfContextOwnerCompositionSink_Impl for OwnerSink_Impl {
 }
 
 #[implement(ITfInputScope, Agile = false)]
-struct Scope(InputScope);
+struct Scope(ScopeAnswer);
 
 impl ITfInputScope_Impl for Scope_Impl {
     fn GetInputScopes(&self, scopes: *mut *mut InputScope, count: *mut u32) -> Result<()> {
+        let scope = match self.0 {
+            ScopeAnswer::Scope(scope) => scope,
+            ScopeAnswer::MissingList => {
+                unsafe { count.write(1) };
+                return Ok(());
+            }
+            _ => return Err(E_FAIL.into()),
+        };
         unsafe {
             let list = CoTaskMemAlloc(size_of::<InputScope>()).cast::<InputScope>();
-            list.write(self.0);
+            list.write(scope);
             scopes.write(list);
             count.write(1);
         }

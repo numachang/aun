@@ -2,7 +2,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::TextServices::*;
 use windows_core::{GUID, Interface};
 
-use crate::app::{run, run_without_dictionary};
+use crate::app::{ScopeAnswer, run, run_without_dictionary};
 
 #[test]
 fn typing_shows_underlined_text_with_the_caret_after_it() {
@@ -336,14 +336,34 @@ fn a_password_field_gets_every_key() {
             IS_ALPHANUMERIC_PIN,
             IS_ALPHANUMERIC_PIN_SET,
         ] {
-            app.field.owner.scope.set(Some(scope));
+            app.field.owner.scope.set(ScopeAnswer::Scope(scope));
             for key in [VK_A, VK_1, VK_KANJI] {
                 assert!(!app.press(key), "{scope:?} {key:?}");
             }
             assert_eq!(app.shown(), "");
             assert!(app.is_open());
         }
-        app.field.owner.scope.set(Some(IS_URL));
+        app.field.owner.scope.set(ScopeAnswer::Scope(IS_URL));
+        app.enter("kouen");
+        assert_eq!(app.shown(), "<公園>");
+    });
+}
+
+#[test]
+fn a_field_of_an_unreadable_kind_gets_every_key() {
+    run(|app| {
+        for answer in [
+            ScopeAnswer::Refused,
+            ScopeAnswer::WrongType,
+            ScopeAnswer::NotAScope,
+            ScopeAnswer::Unreadable,
+            ScopeAnswer::MissingList,
+        ] {
+            app.field.owner.scope.set(answer);
+            assert!(!app.press(VK_A), "{answer:?}");
+            assert_eq!(app.shown(), "");
+        }
+        app.field.owner.scope.set(ScopeAnswer::Nothing);
         app.enter("kouen");
         assert_eq!(app.shown(), "<公園>");
     });
