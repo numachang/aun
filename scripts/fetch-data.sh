@@ -4,6 +4,12 @@ cd "$(dirname "$0")/.."
 
 mozc=https://raw.githubusercontent.com/google/mozc/83e3c2bc7dd937cdfaeefc12dffce68a1e4a58bb/src/data/dictionary_oss
 scowl=https://downloads.sourceforge.net/wordlist/scowl-2020.12.07.tar.gz
+nwc=https://s3-ap-northeast-1.amazonaws.com/nwc2010-ngrams/word/over999
+
+if ! command -v xz >/dev/null; then
+  echo "xzが見つかりません。入れてから、もう一度実行してください（Macではbrew install xz）" >&2
+  exit 1
+fi
 
 sha256() { if command -v sha256sum >/dev/null; then sha256sum "$@"; else shasum -a 256 "$@"; fi; }
 
@@ -15,7 +21,7 @@ fetch() {
   fi
 }
 
-mkdir -p data/mozc data/scowl
+mkdir -p data/mozc data/scowl data/nwc
 pids=
 fetch 07aa59453223ecbff74739b5219da7bfdc6a3691a6f8a13a56fc2d4d509432c5 data/mozc/connection_single_column.txt "$mozc/connection_single_column.txt" & pids="$pids $!"
 fetch 5b81c3daccdb4cd61606d61f136ed1f553df64ffde3f3ebcb586e389fb298f83 data/mozc/dictionary00.txt "$mozc/dictionary00.txt" & pids="$pids $!"
@@ -29,7 +35,13 @@ fetch d05ecfb3d4e4ae721637dba56ff63057255ebb8e350b0e2996796df9323a5755 data/mozc
 fetch b5446c22b68efed2f8b070abd8b127d352a74c21398e59ab40dbf5b4f8ae8906 data/mozc/dictionary08.txt "$mozc/dictionary08.txt" & pids="$pids $!"
 fetch 1258bf824c44186917a6501884f336b7c04aad1983e7d7e60573800ef39aa886 data/mozc/dictionary09.txt "$mozc/dictionary09.txt" & pids="$pids $!"
 fetch 5587667caa20c4891390c2d42dbb4d5c4c3f41bee77af1457ece3ba23fb859cc data/scowl.tar.gz "$scowl" & pids="$pids $!"
+fetch 3f7899c3d7c28385423a5284f41c9a562be025015ce845df38caf9f9734e1187 data/nwc/2gm-0000.xz "$nwc/2gms/2gm-0000.xz" & pids="$pids $!"
+fetch 8dec643d02d5925567426c2468625c7b572cc3e45975c77b025660934ea682f6 data/nwc/3gm-0000.xz "$nwc/3gms/3gm-0000.xz" & pids="$pids $!"
 for pid in $pids; do wait "$pid"; done
 
 tar xzf data/scowl.tar.gz -C data/scowl --strip-components=1 scowl-2020.12.07/Copyright scowl-2020.12.07/final
+for name in 2gm-0000 3gm-0000; do
+  xz -dc "data/nwc/$name.xz" >"data/nwc/$name.tmp"
+  mv "data/nwc/$name.tmp" "data/nwc/$name"
+done
 echo "data/に辞書を用意しました"

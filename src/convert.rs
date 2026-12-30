@@ -3,6 +3,7 @@ use std::fmt;
 
 use crate::dictionary::{Connections, English, Japanese, PosId, Prefix};
 use crate::romaji::{Kana, kana_at};
+use crate::sequences::{History, WordSequences};
 
 // Mozcの`id.def`の番号。
 const SENTENCE_EDGE: PosId = 0;
@@ -22,6 +23,8 @@ const UNKNOWN_ENGLISH_COST_PER_CASE_CHANGE: i32 = 3000;
 const MAX_ENGLISH_LEN: usize = 40;
 const UNKNOWN_KANA_COST: i32 = 12000;
 const STRAY_SPACE_COST: i32 = 30000;
+const SEQUENCE_PENALTY: i32 = 1000;
+const BEAM_WIDTH: usize = 50;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Kind {
@@ -66,6 +69,7 @@ pub struct Converter {
     japanese: Japanese,
     connections: Connections,
     english: English,
+    sequences: WordSequences,
 }
 
 struct Node<'a> {
@@ -76,22 +80,41 @@ struct Node<'a> {
     cost: i32,
     surface: &'a str,
     kind: Kind,
+    from_dictionary: bool,
 }
 
 #[derive(Clone, Copy)]
 struct Arrival {
     cost: i32,
-    last_node: Option<usize>,
+    last_step: Option<usize>,
 }
 
-type State = (Kind, PosId);
+struct Step {
+    node: usize,
+    previous: Option<usize>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct State<'a> {
+    kind: Kind,
+    right: PosId,
+    history: History<'a>,
+}
+
+type Arrivals<'a> = BTreeMap<State<'a>, Arrival>;
 
 impl Converter {
-    pub fn new(japanese: Japanese, connections: Connections, english: English) -> Self {
+    pub fn new(
+        japanese: Japanese,
+        connections: Connections,
+        english: English,
+        sequences: WordSequences,
+    ) -> Self {
         Self {
             japanese,
             connections,
             english,
+            sequences,
         }
     }
 
@@ -143,6 +166,7 @@ impl Converter {
                 cost: word.cost,
                 surface: word.surface,
                 kind: Kind::Japanese,
+                from_dictionary: true,
             }));
             self.push_japanese(kana, start, end, &prefix, nodes);
         }
@@ -172,53 +196,67 @@ impl Converter {
 
     fn shortest_path(&self, keys: &str, nodes: &[Node<'_>]) -> Conversion {
         debug_assert!(nodes.is_sorted_by_key(|node| node.start));
-        let mut arrivals: Vec<BTreeMap<State, Arrival>> = vec![BTreeMap::new(); keys.len() + 1];
+        let mut arrivals: Vec<Arrivals> = vec![BTreeMap::new(); keys.len() + 1];
         let origin = Arrival {
             cost: 0,
-            last_node: None,
+            last_step: None,
         };
-        arrivals[0].insert((Kind::Symbol, SENTENCE_EDGE), origin);
+        let sentence_start = State {
+            kind: Kind::Symbol,
+            right: SENTENCE_EDGE,
+            history: History::default(),
+        };
+        arrivals[0].insert(sentence_start, origin);
 
-        let mut previous = vec![None; nodes.len()];
-        let mut from_left: BTreeMap<State, Option<Arrival>> = BTreeMap::new();
-        let mut position = 0;
-        for (index, node) in nodes.iter().enumerate() {
-            if node.start != position {
-                position = node.start;
-                from_left.clear();
-            }
-            let best = *from_left
-                .entry((node.kind, node.left))
-                .or_insert_with(|| self.best(&arrivals[position], node.kind, node.left));
-            let Some(best) = best else { continue };
-            previous[index] = best.last_node;
-            let arrival = Arrival {
-                cost: best.cost + node.cost,
-                last_node: Some(index),
-            };
-            arrivals[node.end]
-                .entry((node.kind, node.right))
-                .and_modify(|known| {
-                    if arrival.cost < known.cost {
-                        *known = arrival;
+        let mut steps = Vec::new();
+        let mut index = 0;
+        for group in nodes.chunk_by(|a, b| a.start == b.start) {
+            let states = cheapest(std::mem::take(&mut arrivals[group[0].start]));
+            for node in group {
+                for (history, best) in self.cheapest_extensions(&states, node) {
+                    let state = State {
+                        kind: node.kind,
+                        right: node.right,
+                        history,
+                    };
+                    let known = arrivals[node.end].get(&state);
+                    if known.is_none_or(|known| best.cost < known.cost) {
+                        let arrival = Arrival {
+                            cost: best.cost,
+                            last_step: Some(steps.len()),
+                        };
+                        arrivals[node.end].insert(state, arrival);
+                        steps.push(Step {
+                            node: index,
+                            previous: best.last_step,
+                        });
                     }
-                })
-                .or_insert(arrival);
+                }
+                index += 1;
+            }
         }
 
-        let last = self
-            .best(&arrivals[keys.len()], Kind::Symbol, SENTENCE_EDGE)
+        let last = cheapest(std::mem::take(&mut arrivals[keys.len()]))
+            .into_iter()
+            .filter_map(|(state, arrival)| {
+                let connection = self.connection(&state, Kind::Symbol, SENTENCE_EDGE)?;
+                Some(Arrival {
+                    cost: arrival.cost + connection,
+                    ..arrival
+                })
+            })
+            .min_by_key(|arrival| arrival.cost)
             .expect("どの打鍵も、記号かかなか英字として必ず経路に入る");
         let mut segments = Vec::new();
-        let mut next = last.last_node;
-        while let Some(index) = next {
-            let node = &nodes[index];
+        let mut next = last.last_step;
+        while let Some(step) = next {
+            let node = &nodes[steps[step].node];
             segments.push(Segment {
                 keys: keys[node.start..node.end].to_owned(),
                 surface: node.surface.to_owned(),
                 kind: node.kind,
             });
-            next = previous[index];
+            next = steps[step].previous;
         }
         segments.reverse();
         Conversion {
@@ -227,28 +265,52 @@ impl Converter {
         }
     }
 
-    fn best(
+    fn cheapest_extensions<'a>(
         &self,
-        arrivals: &BTreeMap<State, Arrival>,
-        kind: Kind,
-        left: PosId,
-    ) -> Option<Arrival> {
-        arrivals
-            .iter()
-            .filter_map(|(&(previous, right), arrival)| {
-                let connection = match (previous, kind) {
-                    (Kind::English, Kind::English) => return None,
-                    (Kind::English, Kind::Space) | (Kind::Space, _) => 0,
-                    (_, Kind::Space) => STRAY_SPACE_COST,
-                    _ => self.connections.cost(right, left),
-                };
-                Some(Arrival {
-                    cost: arrival.cost + connection,
-                    ..*arrival
-                })
-            })
-            .min_by_key(|arrival| arrival.cost)
+        states: &[(State<'a>, Arrival)],
+        node: &Node<'a>,
+    ) -> Vec<(History<'a>, Arrival)> {
+        let mut extended: Vec<(History, Arrival)> = Vec::new();
+        for &(state, arrival) in states {
+            let Some(connection) = self.connection(&state, node.kind, node.left) else {
+                continue;
+            };
+            let mut added = node.cost + connection;
+            let mut history = History::default();
+            if node.from_dictionary {
+                history = self.sequences.history_after(state.history, node.surface);
+                if let Some(sequence) = self.sequences.cost(state.history, node.surface) {
+                    added = added.min(sequence + SEQUENCE_PENALTY);
+                }
+            }
+            let total = Arrival {
+                cost: arrival.cost + added,
+                ..arrival
+            };
+            match extended.iter_mut().find(|(known, _)| *known == history) {
+                Some((_, known)) if total.cost < known.cost => *known = total,
+                Some(_) => {}
+                None => extended.push((history, total)),
+            }
+        }
+        extended
     }
+
+    fn connection(&self, previous: &State<'_>, kind: Kind, left: PosId) -> Option<i32> {
+        match (previous.kind, kind) {
+            (Kind::English, Kind::English) => None,
+            (Kind::English, Kind::Space) | (Kind::Space, _) => Some(0),
+            (_, Kind::Space) => Some(STRAY_SPACE_COST),
+            _ => Some(self.connections.cost(previous.right, left)),
+        }
+    }
+}
+
+fn cheapest(arrivals: Arrivals<'_>) -> Vec<(State<'_>, Arrival)> {
+    let mut states: Vec<_> = arrivals.into_iter().collect();
+    states.sort_by_key(|(_, arrival)| arrival.cost);
+    states.truncate(BEAM_WIDTH);
+    states
 }
 
 fn unknown_english_cost(word: &str) -> i32 {
@@ -285,6 +347,7 @@ fn non_letter(keys: &str, start: usize) -> Option<Node<'_>> {
         cost: 0,
         surface,
         kind,
+        from_dictionary: false,
     })
 }
 
@@ -307,6 +370,7 @@ impl<'a> Node<'a> {
             cost,
             surface,
             kind,
+            from_dictionary: false,
         }
     }
 }
@@ -316,12 +380,17 @@ mod tests {
     use super::*;
 
     fn converter(japanese: &str) -> Converter {
+        with_sequences(japanese, WordSequences::default())
+    }
+
+    fn with_sequences(japanese: &str, sequences: WordSequences) -> Converter {
         let mut english = English::default();
         english.add(10, "made\nin\nto\ngo");
         Converter::new(
             Japanese::parse(japanese.replace(' ', "\t")).unwrap(),
             Connections::zero_cost(usize::from(COMMA) + 1),
             english,
+            sequences,
         )
     }
 
@@ -340,6 +409,54 @@ mod tests {
         let words = "はし 1 1 3000 橋\nはし 1 1 3000 箸";
         assert_eq!(convert(words, "hashi"), "橋");
         assert_eq!(convert(words, "hashi"), "橋");
+    }
+
+    const HASHI: &str = "はし 1 1 3000 橋\nはし 1 1 3200 箸\nを 1 1 0 を\nで 1 1 0 で\n\
+                         わたる 1 1 5000 渡る\nたべる 1 1 5000 食べる";
+
+    fn hashi_sequences() -> WordSequences {
+        WordSequences::parse(
+            "橋 を\t100\nを 渡る\t100\n箸 で\t100\nで 食べる\t100",
+            "橋 を 渡る\t100\n箸 で 食べる\t100",
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_word_sequence_picks_the_homophone() {
+        assert_eq!(convert(HASHI, "hashidetaberu"), "橋で食べる");
+        let converter = with_sequences(HASHI, hashi_sequences());
+        let text = |keys| converter.convert(keys).unwrap().text();
+        assert_eq!(text("hashidetaberu"), "箸で食べる");
+        assert_eq!(text("hashiwowataru"), "橋を渡る");
+    }
+
+    #[test]
+    fn unseen_sequences_change_nothing() {
+        let unrelated =
+            WordSequences::parse("雨 が\t100\nが 降る\t100", "雨 が 降る\t100").unwrap();
+        let converter_with = with_sequences(HASHI, unrelated);
+        for keys in ["hashidetaberu", "hashiwowataru", "hashi made"] {
+            assert_eq!(converter_with.convert(keys), converter(HASHI).convert(keys));
+        }
+    }
+
+    #[test]
+    fn breaks_ties_between_sequences_the_same_way_every_time() {
+        let words = "はし 1 1 3000 橋\nはし 1 1 3000 箸\nを 1 1 0 を";
+        let sequences = WordSequences::parse("橋 を\t100\n箸 を\t100", "").unwrap();
+        let converter = with_sequences(words, sequences);
+        for _ in 0..10 {
+            assert_eq!(converter.convert("hashiwo").unwrap().text(), "橋を");
+        }
+    }
+
+    #[test]
+    fn keeps_choosing_by_sequences_in_long_input() {
+        let converter = with_sequences(HASHI, hashi_sequences());
+        let keys = "hashidetaberu.".repeat(200);
+        let text = converter.convert(&keys).unwrap().text();
+        assert_eq!(text, "箸で食べる。".repeat(200));
     }
 
     #[test]
