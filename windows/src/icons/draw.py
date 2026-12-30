@@ -19,15 +19,15 @@ FONT = "C:/Windows/Fonts/NotoSansJP-VF.ttf"
 FINE = 32
 BLACK = (0, 0, 0)
 WHITE = (255, 255, 255)
-# 大きさごとの、顔の直径、顔の間、閉じた口の太さ。
+# 大きさごとの、顔の直径と、閉じた口の太さ。
 FACES = {
-    16: (6, 2, 2),
-    20: (8, 2, 2),
-    24: (10, 2, 2),
-    32: (12, 2, 2),
-    40: (16, 2, 2),
-    48: (18, 4, 2),
-    256: (100, 16, 12),
+    16: (6, 2),
+    20: (8, 2),
+    24: (10, 2),
+    32: (14, 2),
+    40: (16, 2),
+    48: (20, 2),
+    256: (108, 12),
 }
 
 
@@ -46,20 +46,21 @@ def face(diameter: int, mouth: int | None) -> Image.Image:
     draw = ImageDraw.Draw(drawn)
     draw.ellipse((0, 0, side - 1, side - 1), 255)
     if mouth is None:
-        draw.polygon([(side * 0.4, side / 2), (side * 1.02, -side * 0.05), (side * 1.02, side * 1.05)], 0)
+        draw.polygon([(side * 0.45, side / 2), (side * 1.02, 0), (side * 1.02, side)], 0)
     else:
         half = mouth * FINE / 2
-        draw.rectangle((0, side / 2 - half, round(diameter * 0.6) * FINE - 1, side / 2 + half - 1), 0)
+        draw.rectangle((0, side / 2 - half, round(diameter * 0.55) * FINE - 1, side / 2 + half - 1), 0)
     return drawn
 
 
 def faces(size: int) -> Image.Image:
-    diameter, gap, mouth = FACES[size]
+    """離すと、開けた口と間の余白がつながって遠く見えるので、付けて並べる。"""
+    diameter, mouth = FACES[size]
     fine = Image.new("L", (size * FINE, size * FINE))
-    left = (size - 2 * diameter - gap) * FINE // 2
+    left = (size - 2 * diameter) * FINE // 2
     top = (size - diameter) * FINE // 2
     fine.paste(face(diameter, None), (left, top))
-    fine.paste(face(diameter, mouth), (left + (diameter + gap) * FINE, top))
+    fine.paste(face(diameter, mouth), (left + diameter * FINE, top))
     return fine.resize((size, size), Image.BOX)
 
 
