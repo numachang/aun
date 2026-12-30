@@ -89,7 +89,7 @@ fn prompt(context: &str, conversion: &Conversion) -> String {
     fullwidth_spaces(&prompt)
 }
 
-fn katakana(c: char) -> char {
+pub(crate) fn katakana(c: char) -> char {
     match c {
         'ぁ'..='ゖ' => char::from_u32(u32::from(c) + 0x60).unwrap_or(c),
         _ => c,

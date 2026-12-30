@@ -1,3 +1,5 @@
+use std::collections::{BTreeMap, BTreeSet};
+
 const ROWS: &[(&str, [&str; 5])] = &[
     ("", ["あ", "い", "う", "え", "お"]),
     ("k", ["か", "き", "く", "け", "こ"]),
@@ -80,6 +82,52 @@ pub(crate) fn kana_at(keys: &str, at: usize) -> Vec<Kana> {
     found
 }
 
+fn first_kana(keys: &str) -> Option<Kana> {
+    let n_starts_a_syllable = keys
+        .strip_prefix("nn")
+        .is_some_and(|after| after.starts_with(['a', 'i', 'u', 'e', 'o', 'y']));
+    let mut found = kana_at(keys, 0).into_iter();
+    if n_starts_a_syllable {
+        found.find(|kana| kana.key_count == 1)
+    } else {
+        found.max_by_key(|kana| kana.key_count)
+    }
+}
+
+pub(crate) fn read(mut keys: &str) -> Option<String> {
+    let mut text = String::new();
+    while !keys.is_empty() {
+        let kana = first_kana(keys)?;
+        text.push_str(kana.text);
+        keys = &keys[kana.key_count..];
+    }
+    Some(text)
+}
+
+/// `keys`を`reading`と読むときの、かな1つごとの終わりの位置。そう読めなければ`None`。
+pub(crate) fn kana_ends(keys: &str, reading: &str) -> Option<Vec<usize>> {
+    // 読み終えた長さごとに、最後のかなの始まりを覚える。
+    let mut reached: BTreeMap<(usize, usize), (usize, usize)> = BTreeMap::new();
+    let mut waiting = BTreeSet::from([(0, 0)]);
+    while let Some((at, read)) = waiting.pop_first() {
+        for kana in kana_at(keys, at) {
+            let next = (at + kana.key_count, read + kana.text.len());
+            if reading[read..].starts_with(kana.text) && !reached.contains_key(&next) {
+                reached.insert(next, (at, read));
+                waiting.insert(next);
+            }
+        }
+    }
+    let mut ends = Vec::new();
+    let mut state = (keys.len(), reading.len());
+    while state != (0, 0) {
+        ends.push(state.0);
+        state = *reached.get(&state)?;
+    }
+    ends.reverse();
+    Some(ends)
+}
+
 fn is_geminate(rest: &str) -> bool {
     let mut keys = rest.chars();
     let (Some(first), Some(second)) = (keys.next(), keys.next()) else {
@@ -129,8 +177,41 @@ mod tests {
     }
 
     #[test]
+    fn reads_keys_the_ordinary_way() {
+        for (keys, text) in [
+            ("konna", "こんな"),
+            ("kinnen", "きんねん"),
+            ("honn", "ほん"),
+            ("hon", "ほん"),
+            ("konnya", "こんにゃ"),
+            ("kinen", "きねん"),
+            ("matcha", "まっちゃ"),
+            ("make", "まけ"),
+            ("", ""),
+        ] {
+            assert_eq!(read(keys).as_deref(), Some(text), "{keys}");
+        }
+        for keys in ["PR", "merg", "git status"] {
+            assert_eq!(read(keys), None, "{keys}");
+        }
+    }
+
+    #[test]
     fn rejects_what_is_not_romaji() {
         assert!(readings("PR").is_empty());
         assert!(readings("merg").is_empty());
+    }
+
+    #[test]
+    fn finds_where_each_kana_ends_in_a_given_reading() {
+        assert_eq!(kana_ends("kinen", "きねん"), Some(vec![2, 4, 5]));
+        assert_eq!(kana_ends("kinen", "きんえん"), Some(vec![2, 3, 4, 5]));
+        assert_eq!(kana_ends("kinnen", "きんえん"), Some(vec![2, 4, 5, 6]));
+        assert_eq!(kana_ends("matcha", "まっちゃ"), Some(vec![2, 3, 6]));
+        assert_eq!(kana_ends("kinen", "きね"), None);
+        assert_eq!(kana_ends("PR", "ぴーあーる"), None);
+        let long = "n".repeat(300);
+        assert_eq!(kana_ends(&long, &"ん".repeat(300)).unwrap().len(), 300);
+        assert_eq!(kana_ends(&long, &"ん".repeat(301)), None);
     }
 }

@@ -42,29 +42,30 @@ pub struct Composer { /* 打鍵列、直した文節、選択中の文節と候�
 
 pub enum Key {
     Char(char),
-    Space, ShiftSpace, Enter, Escape, Backspace,
+    Space, ShiftSpace, Enter, Escape, Backspace, Delete,
     Left, Right, Up, Down, ShiftLeft, ShiftRight,
     ToKana, ToLetters, // F6、F10
+    Other, // CtrlやAltとの組み合わせを含む、ほかのキー
 }
 
-pub enum Response {
-    /// aunは使わない。アプリに渡す。
-    Pass,
-    /// 表示を`view`に変える。
-    Update,
-    /// `text`を確定する。`pass_key`なら、同じキーをアプリにも渡す。
-    Commit { text: String, pass_key: bool },
+pub struct Response {
+    pub commit: Option<String>, // アプリに書き込む文字列
+    pub pass_key: bool,         // 同じキーをアプリにも渡す
 }
 
 impl Composer {
-    /// `press`が返すものを、状態を変えずに答える。
+    /// `press`がこのキーを使うか。状態は変えない。
     pub fn accepts(&self, key: Key) -> bool;
-    pub fn press(&mut self, converter: &Converter, context: &str, key: Key) -> Response;
+    /// `context`は入力の始まりにだけ呼ぶ。`None`なら直近の確定文を使う。
+    pub fn press(&mut self, converter: &Converter, context: impl FnOnce() -> Option<String>, key: Key) -> Response;
     pub fn view(&self) -> View<'_>; // 文節ごとの表記、選択中の文節、候補の一覧
+    pub fn is_empty(&self) -> bool;
     /// アプリが入力を打ち切ったとき。表示中の文字を確定したことにする。
     pub fn terminated(&mut self);
 }
 ```
+
+DLLは`press`の後に、`commit`があれば書き込み、`view`を表示します。
 
 `accepts`が要るのは、TSFがキーを処理する前に「このキーを使うか」を聞いてくるためです。
 
@@ -99,7 +100,7 @@ TSFのオブジェクトは、作ったスレッドだけで動きます。`wind
 
 - DLLの入り口すべてでパニックを受け止める。パニックしたら、その入力をやめ、そのアプリではキーを素通しにする。アプリは落とさない。
 - 辞書を開けないときも、キーを素通しにする。
-- 確定しないまま300打鍵に達したら、それまでの入力を確定する。1打鍵ごとに全体を解き直すので、入力が長いほど遅くなるため（300打鍵で約35ms、500打鍵で約55ms）。
+- 確定しないまま300打鍵に達したら、それまでの入力を確定する。1打鍵ごとに全体を解き直すので、入力が長いほど遅くなるため（300打鍵の近くで、1打鍵に35〜50ms）。
 
 ## 登録と配布
 
