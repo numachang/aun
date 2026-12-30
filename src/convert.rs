@@ -4,6 +4,8 @@ use std::fmt;
 use crate::dictionary::{Connections, English, Japanese, PosId, Prefix};
 use crate::romaji::{Kana, kana_at};
 use crate::sequences::{History, WordSequences};
+use crate::topic::{FirstPassWord, Topic};
+use crate::vectors::WordVectors;
 
 // Mozcの`id.def`の番号。
 const SENTENCE_EDGE: PosId = 0;
@@ -70,6 +72,7 @@ pub struct Converter {
     connections: Connections,
     english: English,
     sequences: WordSequences,
+    vectors: WordVectors,
 }
 
 struct Node<'a> {
@@ -81,6 +84,7 @@ struct Node<'a> {
     surface: &'a str,
     kind: Kind,
     from_dictionary: bool,
+    topic_discount: i32,
 }
 
 #[derive(Clone, Copy)]
@@ -109,20 +113,60 @@ impl Converter {
         connections: Connections,
         english: English,
         sequences: WordSequences,
+        vectors: WordVectors,
     ) -> Self {
         Self {
             japanese,
             connections,
             english,
             sequences,
+            vectors,
         }
     }
 
-    pub fn convert(&self, keys: &str) -> Result<Conversion, UnsupportedKey> {
+    /// `context`は、カーソルの直前にある確定済みの文章。
+    pub fn convert(&self, context: &str, keys: &str) -> Result<Conversion, UnsupportedKey> {
         if let Some(key) = keys.chars().find(|c| !matches!(c, ' '..='~')) {
             return Err(UnsupportedKey(key));
         }
-        Ok(self.shortest_path(keys, &self.nodes(keys)))
+        let mut nodes = self.nodes(keys);
+        let first = self.shortest_path(keys, &nodes);
+        if self.discount_by_topic(context, keys, &first, &mut nodes) {
+            Ok(self.shortest_path(keys, &nodes))
+        } else {
+            Ok(first)
+        }
+    }
+
+    fn discount_by_topic(
+        &self,
+        context: &str,
+        keys: &str,
+        first: &Conversion,
+        nodes: &mut [Node<'_>],
+    ) -> bool {
+        let mut end = 0;
+        let chosen: Vec<_> = first
+            .segments
+            .iter()
+            .map(|segment| {
+                let start = end;
+                end += segment.keys.len();
+                FirstPassWord {
+                    keys: start..end,
+                    surface: &segment.surface,
+                }
+            })
+            .collect();
+        let topic = Topic::new(&self.vectors, context, keys, &chosen);
+        let mut discounted = false;
+        for node in nodes {
+            if node.from_dictionary || node.kind == Kind::English {
+                node.topic_discount = topic.discount(node.start..node.end, node.surface);
+                discounted |= node.topic_discount > 0;
+            }
+        }
+        discounted
     }
 
     fn nodes<'a>(&'a self, keys: &'a str) -> Vec<Node<'a>> {
@@ -167,6 +211,7 @@ impl Converter {
                 surface: word.surface,
                 kind: Kind::Japanese,
                 from_dictionary: true,
+                topic_discount: 0,
             }));
             self.push_japanese(kana, start, end, &prefix, nodes);
         }
@@ -284,7 +329,7 @@ impl Converter {
                 }
             }
             let total = Arrival {
-                cost: arrival.cost + added,
+                cost: arrival.cost + added - node.topic_discount,
                 ..arrival
             };
             match extended.iter_mut().find(|(known, _)| *known == history) {
@@ -348,6 +393,7 @@ fn non_letter(keys: &str, start: usize) -> Option<Node<'_>> {
         surface,
         kind,
         from_dictionary: false,
+        topic_discount: 0,
     })
 }
 
@@ -371,6 +417,7 @@ impl<'a> Node<'a> {
             surface,
             kind,
             from_dictionary: false,
+            topic_discount: 0,
         }
     }
 }
@@ -384,6 +431,10 @@ mod tests {
     }
 
     fn with_sequences(japanese: &str, sequences: WordSequences) -> Converter {
+        build(japanese, sequences, WordVectors::default())
+    }
+
+    fn build(japanese: &str, sequences: WordSequences, vectors: WordVectors) -> Converter {
         let mut english = English::default();
         english.add(10, "made\nin\nto\ngo");
         Converter::new(
@@ -391,11 +442,12 @@ mod tests {
             Connections::zero_cost(usize::from(COMMA) + 1),
             english,
             sequences,
+            vectors,
         )
     }
 
     fn convert(japanese: &str, keys: &str) -> String {
-        converter(japanese).convert(keys).unwrap().text()
+        converter(japanese).convert("", keys).unwrap().text()
     }
 
     #[test]
@@ -426,7 +478,7 @@ mod tests {
     fn a_word_sequence_picks_the_homophone() {
         assert_eq!(convert(HASHI, "hashidetaberu"), "橋で食べる");
         let converter = with_sequences(HASHI, hashi_sequences());
-        let text = |keys| converter.convert(keys).unwrap().text();
+        let text = |keys| converter.convert("", keys).unwrap().text();
         assert_eq!(text("hashidetaberu"), "箸で食べる");
         assert_eq!(text("hashiwowataru"), "橋を渡る");
     }
@@ -437,7 +489,10 @@ mod tests {
             WordSequences::parse("雨 が\t100\nが 降る\t100", "雨 が 降る\t100").unwrap();
         let converter_with = with_sequences(HASHI, unrelated);
         for keys in ["hashidetaberu", "hashiwowataru", "hashi made"] {
-            assert_eq!(converter_with.convert(keys), converter(HASHI).convert(keys));
+            assert_eq!(
+                converter_with.convert("", keys),
+                converter(HASHI).convert("", keys)
+            );
         }
     }
 
@@ -447,7 +502,7 @@ mod tests {
         let sequences = WordSequences::parse("橋 を\t100\n箸 を\t100", "").unwrap();
         let converter = with_sequences(words, sequences);
         for _ in 0..10 {
-            assert_eq!(converter.convert("hashiwo").unwrap().text(), "橋を");
+            assert_eq!(converter.convert("", "hashiwo").unwrap().text(), "橋を");
         }
     }
 
@@ -455,7 +510,7 @@ mod tests {
     fn keeps_choosing_by_sequences_in_long_input() {
         let converter = with_sequences(HASHI, hashi_sequences());
         let keys = "hashidetaberu.".repeat(200);
-        let text = converter.convert(&keys).unwrap().text();
+        let text = converter.convert("", &keys).unwrap().text();
         assert_eq!(text, "箸で食べる。".repeat(200));
     }
 
@@ -502,8 +557,159 @@ mod tests {
     #[test]
     fn converts_any_printable_keys() {
         for keys in ["", " ", "q", "kyo", " a  b ", "x86_64!?", "n"] {
-            assert!(converter("").convert(keys).is_ok(), "{keys:?}");
+            assert!(converter("").convert("", keys).is_ok(), "{keys:?}");
         }
-        assert_eq!(converter("").convert("あ"), Err(UnsupportedKey('あ')));
+        assert_eq!(converter("").convert("", "あ"), Err(UnsupportedKey('あ')));
+    }
+
+    const KOUEN: &str = "こうえん 1 1 3000 公園\nこうえん 1 1 3200 講演\n\
+                         きょうじゅ 1 1 3000 教授\nあめ 1 1 3000 雨\n\
+                         の 1 1 0 の\nを 1 1 0 を\nする 1 1 1000 する\nの 1 1 4000 野";
+
+    fn with_vectors(japanese: &str, vectors: &[(&str, [f32; 3])]) -> Converter {
+        let mut text = format!("{} 3\n", vectors.len());
+        for (word, [x, y, z]) in vectors {
+            text += &format!("{word} {x} {y} {z}\n");
+        }
+        let mut compact = Vec::new();
+        WordVectors::compact(text.as_bytes(), |_| true, &mut compact).unwrap();
+        build(
+            japanese,
+            WordSequences::default(),
+            WordVectors::parse(compact).unwrap(),
+        )
+    }
+
+    fn lecture() -> Converter {
+        with_vectors(
+            KOUEN,
+            &[
+                ("教授", [1.0, 0.0, 0.0]),
+                ("講演", [1.0, 0.5, 0.0]),
+                ("公園", [0.0, 1.0, 0.0]),
+                ("雨", [0.0, 0.0, 1.0]),
+                ("野", [1.0, 0.0, 0.0]),
+            ],
+        )
+    }
+
+    fn text(converter: &Converter, context: &str, keys: &str) -> String {
+        converter.convert(context, keys).unwrap().text()
+    }
+
+    #[test]
+    fn a_distant_word_picks_the_homophone() {
+        assert_eq!(text(&lecture(), "", "kouen"), "公園");
+        assert_eq!(text(&lecture(), "", "kyoujunokouen"), "教授の講演");
+        assert_eq!(text(&lecture(), "", "kouenwosurukyouju"), "講演をする教授");
+    }
+
+    #[test]
+    fn the_preceding_text_picks_the_homophone() {
+        assert_eq!(text(&lecture(), "教授が来た。", "kouen"), "講演");
+    }
+
+    #[test]
+    fn unrelated_or_unknown_clues_change_nothing() {
+        for context in ["", "雨だった。", "会議だった。", "きょうじゅ", "PR"] {
+            for keys in ["kouen", "nazonokouen"] {
+                assert_eq!(
+                    lecture().convert(context, keys),
+                    converter(KOUEN).convert("", keys),
+                    "{context} {keys}"
+                );
+            }
+        }
+        assert_eq!(text(&lecture(), "", "amenokouen"), "雨の公園");
+    }
+
+    #[test]
+    fn one_close_clue_beats_many_loose_ones() {
+        let converter = with_vectors(
+            KOUEN,
+            &[
+                ("公園", [0.0, 1.0, 0.0]),
+                ("講演", [1.0, 0.0, 0.0]),
+                ("庭", [0.0, 1.0, 0.0]),
+                ("駅", [0.6, 0.0, 0.8]),
+            ],
+        );
+        assert_eq!(text(&converter, "駅", "kouen"), "講演");
+        assert_eq!(text(&converter, "庭。駅。駅。駅。", "kouen"), "公園");
+    }
+
+    #[test]
+    fn the_topic_keeps_particles_in_kana() {
+        assert_eq!(text(&lecture(), "教授", "kyoujunokouen"), "教授の講演");
+    }
+
+    #[test]
+    fn the_topic_does_not_split_a_word() {
+        let converter = with_vectors(
+            "こうえん 1 1 3000 公園\nこう 1 1 3000 講\nえん 1 1 3000 演\nきょうじゅ 1 1 3000 教授",
+            &[
+                ("教授", [1.0, 0.0, 0.0]),
+                ("講", [1.0, 0.0, 0.0]),
+                ("演", [1.0, 0.0, 0.0]),
+            ],
+        );
+        assert_eq!(text(&converter, "教授", "kouen"), "公園");
+    }
+
+    #[test]
+    fn the_topic_joins_a_word_split_by_the_first_pass() {
+        let converter = with_vectors(
+            "して 1 1 1000 して\nき 1 1 1000 き\nしてき 1 1 3000 指摘",
+            &[("矛盾", [1.0, 0.0, 0.0]), ("指摘", [1.0, 0.0, 0.0])],
+        );
+        assert_eq!(text(&converter, "", "shiteki"), "してき");
+        assert_eq!(text(&converter, "矛盾", "shiteki"), "指摘");
+    }
+
+    #[test]
+    fn the_same_keys_elsewhere_are_not_evidence() {
+        let converter = with_vectors(
+            "きしゃ 1 1 3000 記者\nきしゃ 1 1 3200 帰社\nしゃいん 1 1 3000 社員\nと 1 1 0 と",
+            &[
+                ("記者", [1.0, 0.0, 0.0]),
+                ("社員", [0.0, 1.0, 0.0]),
+                ("帰社", [0.0, 1.0, 1.0]),
+            ],
+        );
+        assert_eq!(
+            text(&converter, "", "shaintokishatokisha"),
+            "社員と帰社と帰社"
+        );
+    }
+
+    #[test]
+    fn breaks_ties_between_topics_the_same_way_every_time() {
+        let converter = with_vectors(
+            "はし 1 1 3000 橋\nはし 1 1 3000 箸",
+            &[
+                ("橋", [1.0, 0.0, 0.0]),
+                ("箸", [1.0, 0.0, 0.0]),
+                ("川", [1.0, 0.0, 0.0]),
+            ],
+        );
+        for _ in 0..10 {
+            assert_eq!(text(&converter, "川", "hashi"), "橋");
+        }
+    }
+
+    #[test]
+    fn only_nearby_clues_count_in_long_input() {
+        let filler = "ame.".repeat(100);
+        let filler_text = "雨。".repeat(100);
+        assert_eq!(
+            text(&lecture(), "", &format!("kyouju.{filler}kouen")),
+            format!("教授。{filler_text}公園")
+        );
+        assert_eq!(
+            text(&lecture(), "", &format!("{filler}kyoujunokouen")),
+            format!("{filler_text}教授の講演")
+        );
+        let old_context = format!("教授{}", "。".repeat(200));
+        assert_eq!(text(&lecture(), &old_context, "kouen"), "公園");
     }
 }

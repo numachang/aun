@@ -1,19 +1,23 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
+use std::io::{BufReader, BufWriter};
 use std::path::Path;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 use std::{env, fs, thread};
 
-use aun::{Connections, Converter, English, Japanese, WordSequences};
+use aun::{Connections, Converter, English, Japanese, WordSequences, WordVectors};
 use serde::Deserialize;
 
 const USAGE: &str = "使い方:
-  aun convert <打鍵>...    変換して、結果と区切りを表示する
+  aun convert [--context <直前の文章>] <打鍵>...
+                           変換して、結果と区切りを表示する
+  aun prepare              単語ベクトルを、変換で使う小さなファイルにする
   aun eval [--summary] <文例.jsonl>
                            文例を変換して、正解率と時間を表示する
                            --summaryを付けると、間違えた文を表示しない
 
-辞書は、カレントディレクトリのdata/から読む。先にscripts/fetch-data.shで取得する。";
+辞書は、カレントディレクトリのdata/から読む。先にscripts/fetch-data.shで取得し、
+aun prepareを1回実行する。";
 
 const SCOWL_LISTS: &[&str] = &[
     "english-words",
@@ -24,6 +28,9 @@ const SCOWL_LISTS: &[&str] = &[
 ];
 
 const MAX_SCOWL_LEVEL: u8 = 60;
+
+const VECTOR_TEXT: &str = "chive/chive-1.3-mc90.txt";
+const VECTOR_FILE: &str = "chive/vectors.bin";
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
 
@@ -40,7 +47,13 @@ fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let result = match args[..] {
-        ["convert", ref keys @ ..] if !keys.is_empty() => convert(keys),
+        ["convert", "--context", context, ref keys @ ..] if !keys.is_empty() => {
+            convert(context, keys)
+        }
+        ["convert", ref keys @ ..] if keys.first().is_some_and(|&key| key != "--context") => {
+            convert("", keys)
+        }
+        ["prepare"] => prepare(Path::new("data")),
         ["eval", "--summary", file] => eval(Path::new(file), Mistakes::Hide),
         ["eval", file] => eval(Path::new(file), Mistakes::Show),
         _ => Err(USAGE.into()),
@@ -54,10 +67,10 @@ fn main() -> ExitCode {
     }
 }
 
-fn convert(inputs: &[&str]) -> Result<(), Error> {
+fn convert(context: &str, inputs: &[&str]) -> Result<(), Error> {
     let converter = load(Path::new("data"))?;
     for keys in inputs {
-        let conversion = converter.convert(keys)?;
+        let conversion = converter.convert(context, keys)?;
         println!("{}", conversion.text());
         for segment in &conversion.segments {
             println!(
@@ -93,7 +106,7 @@ fn eval(file: &Path, mistakes: Mistakes) -> Result<(), Error> {
     let mut times = Vec::new();
     for case in &cases {
         let started = Instant::now();
-        let actual = converter.convert(&case.keys)?.text();
+        let actual = converter.convert(&case.context, &case.keys)?.text();
         times.push(started.elapsed());
 
         let correct = actual == case.expected;
@@ -133,15 +146,45 @@ fn millis(time: &Duration) -> String {
     format!("{:.2}ms", time.as_secs_f64() * 1000.0)
 }
 
+fn prepare(data: &Path) -> Result<(), Error> {
+    let japanese = load_japanese(data)?;
+    let english = load_english(&data.join("scowl/final"))?;
+    let surfaces: HashSet<&str> = japanese.surfaces().collect();
+
+    let source = data.join(VECTOR_TEXT);
+    let text = BufReader::new(fs::File::open(&source).map_err(|error| missing(&source, &error))?);
+    let target = data.join(VECTOR_FILE);
+    let unfinished = target.with_extension("tmp");
+    let out = BufWriter::new(fs::File::create(&unfinished)?);
+    let keep = |word: &str| surfaces.contains(word) || english.contains(word);
+    let count = WordVectors::compact(text, keep, out)
+        .map_err(|error| format!("{}: {error}", source.display()))?;
+    fs::rename(&unfinished, &target)?;
+    println!("{}に{count}語を書いた", target.display());
+    Ok(())
+}
+
+fn load_japanese(data: &Path) -> Result<Japanese, Error> {
+    let mut text = String::new();
+    for index in 0..10 {
+        text += &read(&data.join(format!("mozc/dictionary{index:02}.txt")))?;
+    }
+    Ok(Japanese::parse(text)?)
+}
+
+fn load_vectors(data: &Path) -> Result<WordVectors, Error> {
+    let file = data.join(VECTOR_FILE);
+    let prepare = "scripts/fetch-data.shの後に、aun prepareを実行する";
+    let bytes =
+        fs::read(&file).map_err(|error| format!("{}。{prepare}", missing(&file, &error)))?;
+    WordVectors::parse(bytes)
+        .map_err(|error| format!("{}: {error}。{prepare}", file.display()).into())
+}
+
 fn load(data: &Path) -> Result<Converter, Error> {
     thread::scope(|scope| {
-        let japanese = scope.spawn(|| -> Result<_, Error> {
-            let mut text = String::new();
-            for index in 0..10 {
-                text += &read(&data.join(format!("mozc/dictionary{index:02}.txt")))?;
-            }
-            Ok(Japanese::parse(text)?)
-        });
+        let japanese = scope.spawn(|| load_japanese(data));
+        let vectors = scope.spawn(|| load_vectors(data));
         let connections = scope.spawn(|| -> Result<_, Error> {
             let text = read(&data.join("mozc/connection_single_column.txt"))?;
             Ok(Connections::parse(&text)?)
@@ -158,6 +201,7 @@ fn load(data: &Path) -> Result<Converter, Error> {
             connections.join().expect(join)?,
             english?,
             sequences.join().expect(join)?,
+            vectors.join().expect(join)?,
         ))
     })
 }
