@@ -3,7 +3,7 @@
 aunをWindowsのIMEとして登録する、解除する、残りがないか確かめる。
 
 .DESCRIPTION
-register   DLLと辞書をC:\Program Files\aunに置き、IMEとして登録する。PCの設定を変える。
+register   DLLと辞書をC:\Program Files\aunに置き、IMEとして登録する。登録してあれば、新しい版に入れ替える。PCの設定を変える。
 unregister 登録を解除し、置いたファイルを消す。PCの設定を変える。
 check      登録とファイルが残っていないか調べる。何も変えない。
 
@@ -85,9 +85,6 @@ function Register-Aun {
     if ($versions.Count -ne 1) {
         throw "$Source に、版のフォルダーが1つだけ要ります。"
     }
-    if (Test-Path -LiteralPath $ClassKey) {
-        throw '前の登録が残っています。先にunregisterを実行してください。'
-    }
     $target = Join-Path $Installed $versions[0].Name
     $dll = Join-Path $target 'aun_windows.dll'
     New-Item -ItemType Directory -Force -Path $target | Out-Null
@@ -107,7 +104,21 @@ function Register-Aun {
     if (-not (Set-InputTip)) {
         Write-Warning '入力方式の一覧に加えられませんでした。設定の「時刻と言語」の「言語と地域」で、日本語にaunを加えてください。'
     }
+    Remove-Files (Get-ChildItem -LiteralPath $Installed -Directory | Where-Object FullName -ne $target)
     "登録しました: $dll"
+}
+
+# 使用中のDLLと辞書は消せずに残る。次の登録か解除で消す。
+function Remove-Files([IO.DirectoryInfo[]]$Folders) {
+    foreach ($folder in $Folders) {
+        foreach ($name in 'aun_windows.dll', 'aun.dict') {
+            $file = Join-Path $folder.FullName $name
+            Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue
+        }
+        if (-not (Get-ChildItem -LiteralPath $folder.FullName -Force)) {
+            Remove-Item -LiteralPath $folder.FullName
+        }
+    }
 }
 
 function Unregister-Aun {
@@ -133,18 +144,10 @@ function Unregister-Aun {
     if (Test-Path -LiteralPath $UserKey) {
         Remove-Item -LiteralPath $UserKey -Recurse
     }
-    foreach ($name in 'aun_windows.dll', 'aun.dict') {
-        if (Test-Path -LiteralPath $Installed) {
-            Get-ChildItem -LiteralPath $Installed -Recurse -File -Filter $name |
-                Remove-Item -Force -ErrorAction SilentlyContinue
-        }
-    }
     if (Test-Path -LiteralPath $Installed) {
-        $folders = @(Get-ChildItem -LiteralPath $Installed -Directory | ForEach-Object FullName) + $Installed
-        foreach ($folder in $folders) {
-            if (-not (Get-ChildItem -LiteralPath $folder -Force)) {
-                Remove-Item -LiteralPath $folder
-            }
+        Remove-Files (Get-ChildItem -LiteralPath $Installed -Directory)
+        if (-not (Get-ChildItem -LiteralPath $Installed -Force)) {
+            Remove-Item -LiteralPath $Installed
         }
     }
     '解除しました。'

@@ -15,6 +15,7 @@ use crate::candidates::{Anchor, Candidates, List};
 use crate::document::{Document, compartment, edit, edit_now, is_disabled, is_set};
 use crate::guard::{Bound, Guard, catch};
 use crate::keys::{is_toggle, pressed};
+use crate::trace::trace;
 
 struct Service {
     guard: Rc<Guard>,
@@ -122,7 +123,11 @@ impl Service {
 
     fn active(&self) -> Option<(Rc<Activation>, &'static Converter)> {
         if self.guard.is_stopped() {
+            trace(|| "stopped after a panic".into());
             return None;
+        }
+        if self.converter.is_none() {
+            trace(|| "no dictionary".into());
         }
         Some((self.activation.borrow().clone()?, self.converter?))
     }
@@ -131,6 +136,7 @@ impl Service {
         let (activation, _) = self.active()?;
         let is_composing = self.shown.borrow().is_some();
         if is_disabled(context) {
+            trace(|| "the app disabled the keyboard".into());
             return is_composing.then_some(Action::Leave);
         }
         let action = if is_toggle(VIRTUAL_KEY(wparam.0 as u16)) {
@@ -142,6 +148,7 @@ impl Service {
                 .accepts(key)
                 .then_some(Action::Press(key))?
         } else {
+            trace(|| "turned off".into());
             return None;
         };
         // 許可をもらえなければ、キーを渡し、入力はそのまま残す。
@@ -151,7 +158,11 @@ impl Service {
             context,
             TF_ES_READ,
             |document| document.is_secret(),
-        )?;
+        );
+        if is_secret.is_none() {
+            trace(|| "the app refused the edit".into());
+        }
+        let is_secret = is_secret?;
         if is_secret {
             return is_composing.then_some(Action::Leave);
         }

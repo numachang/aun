@@ -13,6 +13,7 @@ pub mod guard;
 mod keys;
 mod register;
 pub mod service;
+mod trace;
 
 use std::ffi::{OsString, c_void};
 use std::fs::File;

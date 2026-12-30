@@ -11,6 +11,7 @@ use windows_core::{BOOL, GUID, IUnknown, Interface, Result, implement};
 
 use crate::attributes::Attributes;
 use crate::guard::{Bound, Guard, catch};
+use crate::trace::trace;
 
 const PRECEDING_UNITS: usize = 200;
 
@@ -154,7 +155,12 @@ impl Document {
     }
 
     pub fn is_secret(&self) -> bool {
-        self.input_scopes().map_or(true, |scopes| {
+        let scopes = self.input_scopes();
+        trace(|| {
+            let scopes = scopes.as_ref().map_err(|error| error.code());
+            format!("input scopes {scopes:?}")
+        });
+        scopes.map_or(true, |scopes| {
             scopes.iter().any(|&scope| {
                 matches!(
                     scope,

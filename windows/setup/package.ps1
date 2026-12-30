@@ -1,7 +1,12 @@
 ﻿<#
 .SYNOPSIS
 DLLを作り、Windowsサンドボックスで試すためのフォルダーにまとめる。PCの設定は変えない。
+
+.PARAMETER Trace
+キーを素通しにした理由を、trace.ps1で見られる版を作る。
 #>
+param([switch]$Trace)
+
 $ErrorActionPreference = 'Stop'
 
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
@@ -20,7 +25,8 @@ function Invoke-Checked([string]$Program, [string[]]$Arguments) {
 Push-Location $root
 try {
     $metadata = Invoke-Checked cargo 'metadata', '--no-deps', '--format-version', '1' | ConvertFrom-Json
-    Invoke-Checked cargo 'build', '--release', '-p', 'aun-windows'
+    $features = if ($Trace) { '--features', 'trace' } else { @() }
+    Invoke-Checked cargo (@('build', '--release', '-p', 'aun-windows') + $features)
     $commit = Invoke-Checked git 'rev-parse', '--short', 'HEAD'
 } finally {
     Pop-Location
@@ -29,14 +35,14 @@ $version = ($metadata.packages | Where-Object name -eq 'aun-windows').version
 
 $trial = Join-Path $metadata.target_directory 'aun-trial'
 $package = Join-Path $trial 'package'
-$files = Join-Path $package "aun\$version-$commit"
+$files = Join-Path $package "aun\$version-$commit$(if ($Trace) { '-trace' })"
 $log = Join-Path $trial 'log'
 if (Test-Path -LiteralPath $package) {
     Remove-Item -LiteralPath $package -Recurse
 }
 New-Item -ItemType Directory -Force -Path $files, $log | Out-Null
 Copy-Item -LiteralPath (Join-Path $metadata.target_directory 'release\aun_windows.dll'), $dictionary -Destination $files
-foreach ($name in 'setup.ps1', 'trial.ps1', 'fields.ps1', 'fields.html') {
+foreach ($name in 'setup.ps1', 'trial.ps1', 'trace.ps1', 'fields.ps1', 'fields.html') {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination $package
 }
 
