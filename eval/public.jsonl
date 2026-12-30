@@ -1,0 +1,32 @@
+{"keys":"yuujinniau.","context":"","expected":"友人に会う。","tags":["homophone","n-reading"]}
+{"keys":"kotaegaau.","context":"","expected":"答えが合う。","tags":["homophone"]}
+{"keys":"konoirohachichiniyokuau.","context":"","expected":"この色は父によく合う。","tags":["homophone"]}
+{"keys":"kouseinijikangakakatta.","context":"モジュールの分け方を何度も変えた。","expected":"構成に時間がかかった。","tags":["homophone"]}
+{"keys":"kouseinijikangakakatta.","context":"原稿に誤字が多かった。","expected":"校正に時間がかかった。","tags":["homophone"]}
+{"keys":"atarashiikikaiwosagasu.","context":"工場の生産が追いつかない。","expected":"新しい機械を探す。","tags":["homophone"]}
+{"keys":"atarashiikikaiwosagasu.","context":"前回の商談は流れてしまった。","expected":"新しい機会を探す。","tags":["homophone"]}
+{"keys":"kishanokishagakishadekishashita.","context":"","expected":"貴社の記者が汽車で帰社した。","tags":["homophone"]}
+{"keys":"kesaPRwomergeshita.","context":"","expected":"今朝PRをmergeした。","tags":["mixed"]}
+{"keys":"kakuninshitaracommitshite.","context":"","expected":"確認したらcommitして。","tags":["mixed"]}
+{"keys":"READMEwoyondekara,issuewotateta.","context":"","expected":"READMEを読んでから、issueを立てた。","tags":["mixed"]}
+{"keys":"Slackdekekkawooshietekudasai.","context":"","expected":"Slackで結果を教えてください。","tags":["mixed"]}
+{"keys":"konoAPIhajsonwokaesu.","context":"","expected":"このAPIはjsonを返す。","tags":["mixed"]}
+{"keys":"Macdebuildsurutotestgaochiru.","context":"","expected":"Macでbuildするとtestが落ちる。","tags":["mixed"]}
+{"keys":"asamadematsu.","context":"","expected":"朝まで待つ。","tags":["ambiguous"]}
+{"keys":"madehamakenokakokeidesu.","context":"英語の動詞の活用を覚える。","expected":"madeはmakeの過去形です。","tags":["ambiguous","mixed"]}
+{"keys":"sakewonomu.","context":"","expected":"酒を飲む。","tags":["ambiguous","homophone"]}
+{"keys":"sakenoimiwoshiraberu.","context":"英文にfor the sake ofという句が出てきた。","expected":"sakeの意味を調べる。","tags":["ambiguous","mixed"]}
+{"keys":"nametodatehahissudesu.","context":"入力フォームの項目を決めた。","expected":"nameとdateは必須です。","tags":["ambiguous","mixed"]}
+{"keys":"arehadaredesuka.","context":"","expected":"あれは誰ですか。","tags":["ambiguous"]}
+{"keys":"hakonimade in Japantokaiteatta.","context":"","expected":"箱にmade in Japanと書いてあった。","tags":["ambiguous","mixed"]}
+{"keys":"pull requestwotsukuru.","context":"","expected":"pull requestを作る。","tags":["mixed"]}
+{"keys":"git statuswojikkousuru.","context":"","expected":"git statusを実行する。","tags":["mixed"]}
+{"keys":"I have to go home now","context":"","expected":"I have to go home now","tags":["ambiguous"]}
+{"keys":"yuujinnniau.","context":"","expected":"友人に会う。","tags":["homophone","n-reading"]}
+{"keys":"kinennoposuta-wotsukutta.","context":"開校から百年の式典が近づいた。","expected":"記念のポスターを作った。","tags":["n-reading"]}
+{"keys":"kinennoposuta-wotsukutta.","context":"病院の待合室でたばこを吸う人がいた。","expected":"禁煙のポスターを作った。","tags":["n-reading"]}
+{"keys":"kinnennoposuta-wotsukutta.","context":"病院の待合室でたばこを吸う人がいた。","expected":"禁煙のポスターを作った。","tags":["n-reading"]}
+{"keys":"fukaitaniwowataru.","context":"","expected":"深い谷を渡る。","tags":["n-reading"]}
+{"keys":"tanigatarinai.","context":"大学を卒業できるか心配だ。","expected":"単位が足りない。","tags":["n-reading"]}
+{"keys":"konyahahayakuneru.","context":"","expected":"今夜は早く寝る。","tags":["n-reading"]}
+{"keys":"konnyahahayakuneru.","context":"","expected":"今夜は早く寝る。","tags":["n-reading"]}
