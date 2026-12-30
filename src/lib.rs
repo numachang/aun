@@ -1,3 +1,4 @@
+mod composer;
 mod convert;
 mod dictionary;
 mod format;
@@ -10,6 +11,7 @@ mod sequences;
 mod topic;
 mod vectors;
 
+pub use composer::{CandidatesView, Composer, Key, PhraseView, Response, View};
 pub use convert::{Conversion, Converter, Kind, Segment, UnsupportedKey};
 pub use dictionary::{Dictionary, Sources};
 pub use rescore::Rescorer;

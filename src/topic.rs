@@ -89,7 +89,7 @@ impl<'a> Topic<'a> {
     }
 }
 
-fn is_hiragana(c: char) -> bool {
+pub(crate) fn is_hiragana(c: char) -> bool {
     matches!(c, 'ぁ'..='ゖ' | 'ー')
 }
 

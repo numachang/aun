@@ -80,6 +80,30 @@ pub(crate) fn kana_at(keys: &str, at: usize) -> Vec<Kana> {
     found
 }
 
+/// 普通に読むときの先頭のかな。長いものを選ぶが、母音かyの前の`nn`は、1打鍵を「ん」にする。
+pub(crate) fn first_kana(keys: &str) -> Option<Kana> {
+    let n_starts_a_syllable = keys
+        .strip_prefix("nn")
+        .is_some_and(|after| after.starts_with(['a', 'i', 'u', 'e', 'o', 'y']));
+    let mut found = kana_at(keys, 0).into_iter();
+    if n_starts_a_syllable {
+        found.find(|kana| kana.key_count == 1)
+    } else {
+        found.max_by_key(|kana| kana.key_count)
+    }
+}
+
+/// 打鍵列を普通のひらがなで読む。ローマ字でない部分があれば`None`。
+pub(crate) fn read(mut keys: &str) -> Option<String> {
+    let mut text = String::new();
+    while !keys.is_empty() {
+        let kana = first_kana(keys)?;
+        text.push_str(kana.text);
+        keys = &keys[kana.key_count..];
+    }
+    Some(text)
+}
+
 fn is_geminate(rest: &str) -> bool {
     let mut keys = rest.chars();
     let (Some(first), Some(second)) = (keys.next(), keys.next()) else {
@@ -126,6 +150,26 @@ mod tests {
         assert!(readings("kinnen").contains(&"きんねん".to_owned()));
         assert!(readings("hon").contains(&"ほん".to_owned()));
         assert!(readings("honn").contains(&"ほん".to_owned()));
+    }
+
+    #[test]
+    fn reads_keys_the_ordinary_way() {
+        for (keys, text) in [
+            ("konna", "こんな"),
+            ("kinnen", "きんねん"),
+            ("honn", "ほん"),
+            ("hon", "ほん"),
+            ("konnya", "こんにゃ"),
+            ("kinen", "きねん"),
+            ("matcha", "まっちゃ"),
+            ("make", "まけ"),
+            ("", ""),
+        ] {
+            assert_eq!(read(keys).as_deref(), Some(text), "{keys}");
+        }
+        for keys in ["PR", "merg", "git status"] {
+            assert_eq!(read(keys), None, "{keys}");
+        }
     }
 
     #[test]
