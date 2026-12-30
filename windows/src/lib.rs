@@ -11,6 +11,7 @@ mod attributes;
 mod document;
 pub mod guard;
 mod keys;
+mod mode;
 pub mod model;
 pub mod popup;
 pub mod service;

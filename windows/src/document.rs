@@ -352,6 +352,10 @@ pub fn is_set(compartment: &ITfCompartment) -> bool {
         .is_ok_and(|value| value != 0)
 }
 
+pub fn set(compartment: &ITfCompartment, client: u32, is_set: bool) -> Result<()> {
+    unsafe { compartment.SetValue(client, &VARIANT::from(i32::from(is_set))) }
+}
+
 fn to_units(text: &str) -> Vec<u16> {
     text.encode_utf16().collect()
 }

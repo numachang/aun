@@ -1,4 +1,4 @@
-//! 本物の入口と本体のDLLを置き、アプリを開いたまま版を替える。
+//! 本物の入口と本体のDLLを置き、アプリを開いたまま版を替える。登録に使うアイコンも確かめる。
 
 use std::ffi::c_void;
 use std::fs;
@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 use windows::Win32::System::Com::*;
 use windows::Win32::System::LibraryLoader::*;
+use windows::Win32::UI::Shell::ExtractIconExW;
 use windows::Win32::UI::TextServices::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows_core::*;
@@ -106,4 +107,10 @@ fn an_open_app_moves_to_the_version_written_in_the_file() {
         service.Deactivate().unwrap();
         manager.Deactivate().unwrap();
     }
+}
+
+#[test]
+fn the_entry_carries_the_one_icon_that_is_registered() {
+    let entry = HSTRING::from(&*build().join("aun_entry.dll"));
+    assert_eq!(unsafe { ExtractIconExW(&entry, -1, None, None, 0) }, 1);
 }

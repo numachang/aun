@@ -149,5 +149,11 @@ cargo test
 
 Visual C++のランタイムが入っていないPCでも読み込めるように、ランタイムをDLLに含めます（[.cargo/config.toml](../.cargo/config.toml)の`crt-static`）。環境変数`RUSTFLAGS`を使うとこの設定が無視され、DLLのビルドが止まります。
 
+アイコンの絵を変えるときは、[draw.py](../windows/src/icons/draw.py)を直して、作り直します。[uv](https://docs.astral.sh/uv/)と、Windows 11に入っているNoto Sans JPを使います。
+
+```sh
+uv run windows/src/icons/draw.py
+```
+
 > [!WARNING]
 > `regsvr32`でDLLを直接登録しないでください。PCの設定が変わります。実際のアプリで試すときは、[使い捨てのサンドボックスから始める手順](windows-trial.md)に従います。

@@ -7,16 +7,16 @@ use std::time::Duration;
 
 use aun::{Composer, Converter, Key};
 use windows::Win32::Foundation::{E_FAIL, E_INVALIDARG, HWND, LPARAM, WPARAM};
-use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::TextServices::*;
 use windows::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
 use windows_core::{BOOL, GUID, IUnknown, Interface, Ref, Result, implement};
 
 use crate::advisor::{Advisor, Asked};
 use crate::attributes::{self, Attributes};
-use crate::document::{Document, FieldKind, compartment, edit, edit_now, is_disabled, is_set};
+use crate::document::{Document, FieldKind, compartment, edit, edit_now, is_disabled, is_set, set};
 use crate::guard::{Bound, Guard, catch};
 use crate::keys::{Switch, pressed, switch};
+use crate::mode::ModeIcon;
 use crate::popup::{Anchor, Content, List, Popup};
 use crate::trace::trace;
 
@@ -54,6 +54,8 @@ struct Activation {
     client: u32,
     open_close: ITfCompartment,
     attributes: Attributes,
+    /// 出せなくても、入力はできる。
+    icon: Option<ModeIcon>,
     _sinks: [Sink; 3],
 }
 
@@ -129,11 +131,12 @@ impl Service {
         let object = TextService(Bound::new(self.clone()));
         let sinks: ITfThreadMgrEventSink = object.into();
         let open_close = compartment(manager, &GUID_COMPARTMENT_KEYBOARD_OPENCLOSE)?;
-        unsafe { open_close.SetValue(client, &VARIANT::from(1))? };
+        set(&open_close, client, true)?;
         let activation = Activation {
             manager: manager.clone(),
             client,
             attributes: Attributes::new()?,
+            icon: ModeIcon::add(manager, &open_close, client).ok(),
             _sinks: [
                 Sink::new(manager, &sinks)?,
                 Sink::new(manager, &sinks.cast::<ITfThreadFocusSink>()?)?,
@@ -324,8 +327,7 @@ impl Service {
         if is_open == was_open {
             return Ok(());
         }
-        let value = VARIANT::from(i32::from(is_open));
-        unsafe { activation.open_close.SetValue(activation.client, &value) }
+        set(&activation.open_close, activation.client, is_open)
     }
 
     fn press(
@@ -494,6 +496,9 @@ impl Service {
         self.is_in_front.set(is_in_front);
         let activation = self.activation.borrow().clone();
         if let Some(activation) = activation {
+            if is_in_front && let Some(icon) = &activation.icon {
+                icon.refresh();
+            }
             self.place_popup(activation.client);
         }
     }
@@ -696,8 +701,14 @@ impl ITfCompartmentEventSink_Impl for TextService_Impl {
     fn OnChange(&self, _: *const GUID) -> Result<()> {
         self.notified(|service| {
             let activation = service.activation.borrow().clone();
-            if activation.is_some_and(|activation| !is_set(&activation.open_close)) {
+            let Some(activation) = activation else {
+                return;
+            };
+            if !is_set(&activation.open_close) {
                 service.end_input();
+            }
+            if let Some(icon) = &activation.icon {
+                icon.refresh();
             }
         })
     }

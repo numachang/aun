@@ -5,7 +5,7 @@ use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Registry::*;
 use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows_core::w;
+use windows_core::{PCWSTR, w};
 
 /// 窓の配色。
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -47,7 +47,7 @@ impl Theme {
     pub fn current() -> Self {
         if is_high_contrast() {
             Self::system()
-        } else if apps_are_dark() {
+        } else if is_dark(w!("AppsUseLightTheme")) {
             Self::DARK
         } else {
             Self::LIGHT
@@ -90,14 +90,25 @@ fn is_high_contrast() -> bool {
     read.is_ok() && contrast.dwFlags.0 & HCF_HIGHCONTRASTON.0 != 0
 }
 
-fn apps_are_dark() -> bool {
+/// タスクバーは、アプリの窓とは別に色を選べる。
+pub fn taskbar_is_dark() -> bool {
+    if is_high_contrast() {
+        let background = unsafe { GetSysColor(COLOR_WINDOW) };
+        // 赤、緑、青の合計が、白の半分より小さい。
+        (0..3).map(|i| background >> (8 * i) & 0xff).sum::<u32>() < 0xff * 3 / 2
+    } else {
+        is_dark(w!("SystemUsesLightTheme"))
+    }
+}
+
+fn is_dark(setting: PCWSTR) -> bool {
     let mut is_light = 1u32;
     let mut size = size_of::<u32>() as u32;
     let read = unsafe {
         RegGetValueW(
             HKEY_CURRENT_USER,
             w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
-            w!("AppsUseLightTheme"),
+            setting,
             RRF_RT_REG_DWORD,
             None,
             Some(ptr::from_mut(&mut is_light).cast()),
