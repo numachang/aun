@@ -30,8 +30,14 @@ pub fn register(dll: &Path) -> Result<()> {
     })
 }
 
+/// TSFへの登録は、32ビットと64ビットのアプリに共通なので、64ビットのDLLだけが行う。
+const REGISTERS_PROFILE: bool = cfg!(target_pointer_width = "64");
+
 fn register_all(dll: &Path) -> Result<()> {
     register_class(dll)?;
+    if !REGISTERS_PROFILE {
+        return Ok(());
+    }
     let name: Vec<u16> = NAME.encode_utf16().collect();
     // aun.rcのアイコン。入口のDLLには1つしかないので、最初のものを指す。
     let icon: Vec<u16> = dll.as_os_str().encode_wide().collect();
@@ -57,7 +63,11 @@ fn register_all(dll: &Path) -> Result<()> {
 }
 
 pub fn unregister() -> Result<()> {
-    let profile = unregister_profile();
+    let profile = if REGISTERS_PROFILE {
+        unregister_profile()
+    } else {
+        Ok(())
+    };
     let class = unsafe { RegDeleteTreeW(HKEY_LOCAL_MACHINE, &HSTRING::from(class_key())) };
     profile?;
     match class {

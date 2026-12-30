@@ -17,7 +17,12 @@ use crate::service::Versions;
 
 /// 使う版のフォルダー名を書いたファイル。`setup.ps1`が書く。
 const CURRENT_FILE: &str = "current.txt";
-const SERVICE_DLL: &str = "aun_windows.dll";
+/// 32ビットのアプリには、同じフォルダーの32ビットの本体を読み込む。
+const SERVICE_DLL: &str = if cfg!(target_pointer_width = "64") {
+    "aun_windows.dll"
+} else {
+    "aun_windows32.dll"
+};
 const MAX_PATH_UNITS: usize = 32_768;
 
 type GetClassObject =

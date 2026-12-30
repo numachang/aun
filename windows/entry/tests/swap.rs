@@ -18,6 +18,16 @@ use windows_core::*;
 
 const TEXT_SERVICE: GUID = GUID::from_u128(0x3e3c8ae6_dd5d_4203_8d95_453a4c290ea2);
 
+#[cfg(target_pointer_width = "64")]
+const TARGET: &str = "x86_64-pc-windows-msvc";
+#[cfg(target_pointer_width = "32")]
+const TARGET: &str = "i686-pc-windows-msvc";
+
+#[cfg(target_pointer_width = "64")]
+const SERVICE_DLL: &str = "aun_windows.dll";
+#[cfg(target_pointer_width = "32")]
+const SERVICE_DLL: &str = "aun_windows32.dll";
+
 /// `cargo test`は、DLLを決まった場所に置かない。
 fn build() -> PathBuf {
     let target = Path::new(env!("CARGO_TARGET_TMPDIR")).parent().unwrap();
@@ -28,13 +38,15 @@ fn build() -> PathBuf {
             "aun-windows",
             "-p",
             "aun-entry",
+            "--target",
+            TARGET,
             "--target-dir",
         ])
         .arg(target)
         .status()
         .unwrap();
     assert!(built.success());
-    target.join("debug")
+    target.join(TARGET).join("debug")
 }
 
 fn is_loaded(dll: &Path) -> bool {
@@ -59,15 +71,15 @@ fn an_open_app_moves_to_the_version_written_in_the_file() {
     let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("installed");
     let _ = fs::remove_dir_all(&root);
     let built = build();
-    let place = |folder: &str, name: &str| {
+    let place = |folder: &str, name: &str, built_name: &str| {
         let file = root.join(folder).join(name);
         fs::create_dir_all(file.parent().unwrap()).unwrap();
-        fs::copy(built.join(name), &file).unwrap();
+        fs::copy(built.join(built_name), &file).unwrap();
         file
     };
-    let entry = place("entry-1", "aun_entry.dll");
-    let old = place("1.0-old", "aun_windows.dll");
-    let new = place("1.0-new", "aun_windows.dll");
+    let entry = place("entry-1", "aun_entry.dll", "aun_entry.dll");
+    let old = place("1.0-old", SERVICE_DLL, "aun_windows.dll");
+    let new = place("1.0-new", SERVICE_DLL, "aun_windows.dll");
     let publish = |version| fs::write(root.join("current.txt"), version).unwrap();
 
     unsafe {

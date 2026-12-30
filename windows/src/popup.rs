@@ -264,7 +264,7 @@ impl Contents {
                 Some(crate::module()?.into()),
                 None,
             )?;
-            SetWindowLongPtrW(window, GWLP_USERDATA, Rc::into_raw(self.clone()) as isize);
+            SetWindowLongPtrW(window, GWLP_USERDATA, Rc::into_raw(self.clone()) as _);
             self.window.set(Some(window));
             // Windows 10では断られるので、四角い縁を自分で描く。
             let rounded =
