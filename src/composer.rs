@@ -4,7 +4,7 @@ use std::ops::Range;
 
 use crate::convert::{Converter, Fixed, Kind, Segment};
 use crate::rescore::katakana;
-use crate::romaji::{first_kana, read};
+use crate::romaji::{kana_ends, read};
 use crate::topic::is_hiragana;
 
 /// 1打鍵ごとに全体を解き直すので、入力を長くしない。
@@ -256,11 +256,11 @@ fn choosing(
         Key::Left => choice.focus_on(input.previous_focus(choice.focus)),
         Key::Right => choice.focus_on(input.next_focus(Some(choice.focus))),
         Key::ShiftLeft => {
-            let end = shorter_end(&input.keys, &input.phrases[choice.focus].keys);
+            let end = input.shorter_end(choice.focus);
             choice.focus_on(input.resize(converter, choice.focus, end));
         }
         Key::ShiftRight => {
-            let end = longer_end(&input.keys, input.phrases[choice.focus].keys.end);
+            let end = input.longer_end(choice.focus);
             choice.focus_on(input.resize(converter, choice.focus, end));
         }
         Key::ToKana => {
@@ -444,6 +444,37 @@ impl Input {
         self.fix(converter, self.phrases[at].keys.clone(), Some(words))
     }
 
+    /// 文節を縮めるか伸ばすときの区切り。表示中の読みのかなごとに置き、読めない語では1打鍵ごとに置く。
+    fn steps(&self, at: usize) -> Vec<usize> {
+        let phrase = &self.phrases[at];
+        let mut start = phrase.keys.start;
+        let mut steps = Vec::new();
+        for word in &phrase.words {
+            let reading = match word.kind {
+                Kind::Japanese => Some(word.reading.clone()),
+                _ => read(&word.keys),
+            };
+            let ends = reading
+                .and_then(|reading| kana_ends(&word.keys, &reading))
+                .unwrap_or_else(|| (1..=word.keys.len()).collect());
+            steps.extend(ends.into_iter().map(|end| start + end));
+            start += word.keys.len();
+        }
+        steps
+    }
+
+    fn shorter_end(&self, at: usize) -> usize {
+        let steps = self.steps(at);
+        steps[steps.len().saturating_sub(2)]
+    }
+
+    fn longer_end(&self, at: usize) -> usize {
+        if at + 1 == self.phrases.len() {
+            return self.phrases[at].keys.end;
+        }
+        self.steps(at + 1)[0]
+    }
+
     fn resize(&mut self, converter: &Converter, at: usize, end: usize) -> usize {
         let keys = self.phrases[at].keys.clone();
         if end == keys.end {
@@ -559,32 +590,6 @@ fn group(words: Vec<Segment>, fixed: &[Fixed]) -> Vec<Phrase> {
     phrases
 }
 
-fn longer_end(keys: &str, end: usize) -> usize {
-    let rest = &keys[end..];
-    if rest.is_empty() {
-        return end;
-    }
-    end + first_kana(rest).map_or(1, |kana| kana.key_count)
-}
-
-fn shorter_end(keys: &str, phrase: &Range<usize>) -> usize {
-    let text = &keys[phrase.clone()];
-    let one_key_shorter = phrase.start + (text.len() - 1).max(1);
-    let mut at = 0;
-    let mut last_kana_at = 0;
-    while at < text.len() {
-        let Some(kana) = first_kana(&text[at..]) else {
-            return one_key_shorter;
-        };
-        last_kana_at = at;
-        at += kana.key_count;
-    }
-    match last_kana_at {
-        0 => phrase.end,
-        len => phrase.start + len,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -683,6 +688,14 @@ mod tests {
                 })
                 .collect();
             phrases.join("|")
+        }
+
+        fn phrase_keys(&self) -> Vec<String> {
+            let (State::Typing(input) | State::Choosing(input, _)) = &self.composer.state else {
+                return Vec::new();
+            };
+            let keys = input.phrases.iter().map(|p| &input.keys[p.keys.clone()]);
+            keys.map(str::to_owned).collect()
         }
 
         fn list(&self) -> Option<(Vec<String>, usize)> {
@@ -1190,5 +1203,23 @@ mod tests {
             let shown = session.shown();
             assert_eq!(session.then(&[Key::ShiftLeft]).shown(), shown, "{keys}");
         }
+    }
+
+    #[test]
+    fn boundaries_follow_the_reading_that_is_shown() {
+        let words =
+            "きんえん 1 1 100 禁煙\nきんえ 1 1 100 近江\nき 1 1 3000 木\nんえん 1 1 100 ん円";
+        let session = |keys| Session::with(converter_with(words, "", NO_VECTORS)).enter(keys);
+        let shorter = session("kinen").then(&[Key::Left, Key::ShiftLeft]);
+        assert_eq!(shorter.shown(), "[近江]|n");
+        let shorter = shorter.then(&[Key::ShiftLeft]);
+        assert_eq!(shorter.phrase_keys(), ["kin", "en"]);
+
+        let mut longer = session("kinen").then(&[Key::Left, Key::ShiftLeft]);
+        for _ in 0..2 {
+            longer = longer.then(&[Key::ShiftLeft]);
+        }
+        assert_eq!(longer.shown(), "[木]|ん円");
+        assert_eq!(longer.then(&[Key::ShiftRight]).phrase_keys(), ["kin", "en"]);
     }
 }
