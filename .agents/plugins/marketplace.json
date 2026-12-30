@@ -1,0 +1,22 @@
+{
+  "name": "aun",
+  "interface": {
+    "displayName": "aun"
+  },
+  "plugins": [
+    {
+      "name": "pstack",
+      "source": {
+        "source": "git-subdir",
+        "url": "https://github.com/michael-denyer/pstack-claude.git",
+        "path": "./plugins/pstack",
+        "sha": "7a08148e166b5a0f1596f831bfb7aa66234489c5"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Developer Tools"
+    }
+  ]
+}

@@ -1,0 +1,13 @@
+{
+  "enabledPlugins": {
+    "pstack@aun": true
+  },
+  "extraKnownMarketplaces": {
+    "aun": {
+      "source": {
+        "source": "directory",
+        "path": "./"
+      }
+    }
+  }
+}
