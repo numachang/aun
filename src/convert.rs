@@ -1,11 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use crate::dictionary::{Connections, English, Japanese, PosId, Prefix};
+use crate::dictionary::{Dictionary, PosId, Prefix, Tables};
 use crate::romaji::{Kana, kana_at};
-use crate::sequences::{History, WordSequences};
+use crate::sequences::{History, WordId};
 use crate::topic::{FirstPassWord, Topic};
-use crate::vectors::WordVectors;
 
 // Mozcの`id.def`の番号。
 const SENTENCE_EDGE: PosId = 0;
@@ -70,11 +69,7 @@ impl fmt::Display for UnsupportedKey {
 impl std::error::Error for UnsupportedKey {}
 
 pub struct Converter {
-    japanese: Japanese,
-    connections: Connections,
-    english: English,
-    sequences: WordSequences,
-    vectors: WordVectors,
+    dictionary: Dictionary,
 }
 
 struct Node<'a> {
@@ -87,6 +82,7 @@ struct Node<'a> {
     reading: &'a str,
     kind: Kind,
     from_dictionary: bool,
+    word: Option<WordId>,
     topic_discount: i32,
 }
 
@@ -102,14 +98,14 @@ struct Step {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-struct State<'a, T> {
+struct State<T> {
     kind: Kind,
     right: PosId,
-    history: History<'a>,
+    history: History,
     text: T,
 }
 
-type Arrivals<'a, T> = BTreeMap<State<'a, T>, Arrival>;
+type Arrivals<T> = BTreeMap<State<T>, Arrival>;
 
 trait Spelled: Copy + Default + Ord {
     fn then(self, surface: &str) -> Self;
@@ -142,32 +138,21 @@ struct Paths<T> {
 }
 
 impl Converter {
-    pub fn new(
-        japanese: Japanese,
-        connections: Connections,
-        english: English,
-        sequences: WordSequences,
-        vectors: WordVectors,
-    ) -> Self {
-        Self {
-            japanese,
-            connections,
-            english,
-            sequences,
-            vectors,
-        }
+    pub fn new(dictionary: Dictionary) -> Self {
+        Self { dictionary }
     }
 
     /// `context`は、カーソルの直前にある確定済みの文章。
     pub fn convert(&self, context: &str, keys: &str) -> Result<Conversion, UnsupportedKey> {
-        Ok(self.best(context, keys)?.1)
+        Ok(self.dictionary.tables().best(context, keys)?.1)
     }
 
     /// 表記の違う変換結果を並べる。先頭は[`convert`](Self::convert)の結果で、残りはコストの安い順。
     pub fn candidates(&self, context: &str, keys: &str) -> Result<Vec<Conversion>, UnsupportedKey> {
-        let (nodes, best) = self.best(context, keys)?;
+        let tables = self.dictionary.tables();
+        let (nodes, best) = tables.best(context, keys)?;
         let best_text = best.text();
-        let mut paths = self.paths::<TextHash>(keys, &nodes);
+        let mut paths = tables.paths::<TextHash>(keys, &nodes);
         paths.ends.sort_by_key(|(_, arrival)| arrival.cost);
         let mut seen = BTreeSet::new();
         let others = paths
@@ -178,9 +163,11 @@ impl Converter {
             .filter(|other| other.text() != best_text);
         Ok(std::iter::once(best).chain(others).collect())
     }
+}
 
-    fn best<'a>(
-        &'a self,
+impl<'a> Tables<'a> {
+    fn best(
+        &self,
         context: &str,
         keys: &'a str,
     ) -> Result<(Vec<Node<'a>>, Conversion), UnsupportedKey> {
@@ -217,7 +204,7 @@ impl Converter {
                 }
             })
             .collect();
-        let topic = Topic::new(&self.vectors, context, keys, &chosen);
+        let topic = Topic::new(self.vectors, context, keys, &chosen);
         let mut discounted = false;
         for node in nodes {
             if node.from_dictionary || node.kind == Kind::English {
@@ -228,7 +215,7 @@ impl Converter {
         discounted
     }
 
-    fn nodes<'a>(&'a self, keys: &'a str) -> Vec<Node<'a>> {
+    fn nodes(&self, keys: &'a str) -> Vec<Node<'a>> {
         let kana: Vec<_> = (0..keys.len()).map(|at| kana_at(keys, at)).collect();
         let mut nodes = Vec::new();
         for start in 0..keys.len() {
@@ -248,8 +235,8 @@ impl Converter {
         nodes
     }
 
-    fn push_japanese<'a>(
-        &'a self,
+    fn push_japanese(
+        &self,
         kana: &[Vec<Kana>],
         start: usize,
         at: usize,
@@ -271,13 +258,14 @@ impl Converter {
                 reading: word.reading,
                 kind: Kind::Japanese,
                 from_dictionary: true,
+                word: word.id,
                 topic_discount: 0,
             }));
             self.push_japanese(kana, start, end, &prefix, nodes);
         }
     }
 
-    fn push_english<'a>(&self, keys: &'a str, start: usize, nodes: &mut Vec<Node<'a>>) {
+    fn push_english(&self, keys: &'a str, start: usize, nodes: &mut Vec<Node<'a>>) {
         let letters = keys[start..]
             .bytes()
             .take_while(u8::is_ascii_alphabetic)
@@ -367,23 +355,20 @@ impl Converter {
         Paths { steps, ends }
     }
 
-    fn cheapest_extensions<'a, T: Spelled>(
+    fn cheapest_extensions<T: Spelled>(
         &self,
-        states: &[(State<'a, T>, Arrival)],
-        node: &Node<'a>,
-    ) -> Vec<((History<'a>, T), Arrival)> {
+        states: &[(State<T>, Arrival)],
+        node: &Node<'_>,
+    ) -> Vec<((History, T), Arrival)> {
         let mut extended: Vec<((History, T), Arrival)> = Vec::new();
         for &(state, arrival) in states {
             let Some(connection) = self.connection(&state, node.kind, node.left) else {
                 continue;
             };
             let mut added = node.cost + connection;
-            let mut history = History::default();
-            if node.from_dictionary {
-                history = self.sequences.history_after(state.history, node.surface);
-                if let Some(sequence) = self.sequences.cost(state.history, node.surface) {
-                    added = added.min(sequence + SEQUENCE_PENALTY);
-                }
+            let history = self.sequences.history_after(state.history, node.word);
+            if let Some(sequence) = self.sequences.cost(state.history, node.word) {
+                added = added.min(sequence + SEQUENCE_PENALTY);
             }
             let total = Arrival {
                 cost: arrival.cost + added - node.topic_discount,
@@ -399,7 +384,7 @@ impl Converter {
         extended
     }
 
-    fn connection<T>(&self, previous: &State<'_, T>, kind: Kind, left: PosId) -> Option<i32> {
+    fn connection<T>(&self, previous: &State<T>, kind: Kind, left: PosId) -> Option<i32> {
         match (previous.kind, kind) {
             (Kind::English, Kind::English) => None,
             (Kind::English, Kind::Space) | (Kind::Space, _) => Some(0),
@@ -429,7 +414,7 @@ fn trace(keys: &str, nodes: &[Node<'_>], steps: &[Step], end: Arrival) -> Conver
     }
 }
 
-fn cheapest<T>(arrivals: Arrivals<'_, T>) -> Vec<(State<'_, T>, Arrival)> {
+fn cheapest<T>(arrivals: Arrivals<T>) -> Vec<(State<T>, Arrival)> {
     let mut states: Vec<_> = arrivals.into_iter().collect();
     states.sort_by_key(|(_, arrival)| arrival.cost);
     states.truncate(BEAM_WIDTH);
@@ -472,6 +457,7 @@ fn non_letter(keys: &str, start: usize) -> Option<Node<'_>> {
         reading: surface,
         kind,
         from_dictionary: false,
+        word: None,
         topic_discount: 0,
     })
 }
@@ -497,6 +483,7 @@ impl<'a> Node<'a> {
             reading: surface,
             kind,
             from_dictionary: false,
+            word: None,
             topic_discount: 0,
         }
     }
@@ -505,25 +492,31 @@ impl<'a> Node<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dictionary::Sources;
+    use crate::dictionary::tests::{EMPTY, NO_VECTORS, open};
+
+    /// 語の並びのテキスト。2語の行と3語の行。
+    type Sequences<'a> = (&'a str, &'a str);
 
     fn converter(japanese: &str) -> Converter {
-        with_sequences(japanese, WordSequences::default())
+        with_sequences(japanese, ("", ""))
     }
 
-    fn with_sequences(japanese: &str, sequences: WordSequences) -> Converter {
-        build(japanese, sequences, WordVectors::default())
+    fn with_sequences(japanese: &str, sequences: Sequences) -> Converter {
+        build(japanese, sequences, NO_VECTORS)
     }
 
-    fn build(japanese: &str, sequences: WordSequences, vectors: WordVectors) -> Converter {
-        let mut english = English::default();
-        english.add(10, "made\nin\nto\ngo");
-        Converter::new(
-            Japanese::parse(japanese.replace(' ', "\t")).unwrap(),
-            Connections::zero_cost(usize::from(COMMA) + 1),
-            english,
-            sequences,
-            vectors,
-        )
+    fn build(japanese: &str, (pairs, triples): Sequences, vectors: &str) -> Converter {
+        let english = [(10, "made\nin\nto\ngo".to_owned())];
+        let words = japanese.replace(' ', "\t");
+        let sources = Sources {
+            words: &words,
+            english: &english,
+            pairs,
+            triples,
+            ..EMPTY
+        };
+        Converter::new(open(sources, vectors))
     }
 
     fn convert(japanese: &str, keys: &str) -> String {
@@ -546,18 +539,15 @@ mod tests {
     const HASHI: &str = "はし 1 1 3000 橋\nはし 1 1 3200 箸\nを 1 1 0 を\nで 1 1 0 で\n\
                          わたる 1 1 5000 渡る\nたべる 1 1 5000 食べる";
 
-    fn hashi_sequences() -> WordSequences {
-        WordSequences::parse(
-            "橋 を\t100\nを 渡る\t100\n箸 で\t100\nで 食べる\t100",
-            "橋 を 渡る\t100\n箸 で 食べる\t100",
-        )
-        .unwrap()
-    }
+    const HASHI_SEQUENCES: Sequences = (
+        "橋 を\t100\nを 渡る\t100\n箸 で\t100\nで 食べる\t100",
+        "橋 を 渡る\t100\n箸 で 食べる\t100",
+    );
 
     #[test]
     fn a_word_sequence_picks_the_homophone() {
         assert_eq!(convert(HASHI, "hashidetaberu"), "橋で食べる");
-        let converter = with_sequences(HASHI, hashi_sequences());
+        let converter = with_sequences(HASHI, HASHI_SEQUENCES);
         let text = |keys| converter.convert("", keys).unwrap().text();
         assert_eq!(text("hashidetaberu"), "箸で食べる");
         assert_eq!(text("hashiwowataru"), "橋を渡る");
@@ -565,13 +555,13 @@ mod tests {
 
     #[test]
     fn unseen_sequences_change_nothing() {
-        let unrelated =
-            WordSequences::parse("雨 が\t100\nが 降る\t100", "雨 が 降る\t100").unwrap();
-        let converter_with = with_sequences(HASHI, unrelated);
+        let words = format!("{HASHI}\nあめ 1 1 0 雨\nが 1 1 0 が\nふる 1 1 0 降る");
+        let unrelated = ("雨 が\t100\nが 降る\t100", "雨 が 降る\t100");
+        let converter_with = with_sequences(&words, unrelated);
         for keys in ["hashidetaberu", "hashiwowataru", "hashi made"] {
             assert_eq!(
                 converter_with.convert("", keys),
-                converter(HASHI).convert("", keys)
+                converter(&words).convert("", keys)
             );
         }
     }
@@ -579,7 +569,7 @@ mod tests {
     #[test]
     fn breaks_ties_between_sequences_the_same_way_every_time() {
         let words = "はし 1 1 3000 橋\nはし 1 1 3000 箸\nを 1 1 0 を";
-        let sequences = WordSequences::parse("橋 を\t100\n箸 を\t100", "").unwrap();
+        let sequences = ("橋 を\t100\n箸 を\t100", "");
         let converter = with_sequences(words, sequences);
         for _ in 0..10 {
             assert_eq!(converter.convert("", "hashiwo").unwrap().text(), "橋を");
@@ -588,7 +578,7 @@ mod tests {
 
     #[test]
     fn keeps_choosing_by_sequences_in_long_input() {
-        let converter = with_sequences(HASHI, hashi_sequences());
+        let converter = with_sequences(HASHI, HASHI_SEQUENCES);
         let keys = "hashidetaberu.".repeat(200);
         let text = converter.convert("", &keys).unwrap().text();
         assert_eq!(text, "箸で食べる。".repeat(200));
@@ -628,7 +618,11 @@ mod tests {
 
     #[test]
     fn candidates_grow_in_proportion_to_the_input() {
-        let count = |keys: usize| converter("").nodes(&"q".repeat(keys)).len();
+        let count = |keys: usize| {
+            let converter = converter("");
+            let keys = "q".repeat(keys);
+            converter.dictionary.tables().nodes(&keys).len()
+        };
         assert!(count(2000) < count(1000) * 3);
         let keys = "q".repeat(2000);
         assert_eq!(convert("", &keys), keys);
@@ -647,17 +641,14 @@ mod tests {
                          の 1 1 0 の\nを 1 1 0 を\nする 1 1 1000 する\nの 1 1 4000 野";
 
     fn with_vectors(japanese: &str, vectors: &[(&str, [f32; 3])]) -> Converter {
+        // ベクトルは辞書にある語だけが残るので、打たない読みで語を足す。
+        let mut words = japanese.to_owned();
         let mut text = format!("{} 3\n", vectors.len());
         for (word, [x, y, z]) in vectors {
+            words += &format!("\nゐ 1 1 0 {word}");
             text += &format!("{word} {x} {y} {z}\n");
         }
-        let mut compact = Vec::new();
-        WordVectors::compact(text.as_bytes(), |_| true, &mut compact).unwrap();
-        build(
-            japanese,
-            WordSequences::default(),
-            WordVectors::parse(compact).unwrap(),
-        )
+        build(&words, ("", ""), &text)
     }
 
     fn lecture() -> Converter {
@@ -811,7 +802,7 @@ mod tests {
 
     #[test]
     fn the_first_candidate_is_the_conversion() {
-        let with_sequence = with_sequences(HASHI, hashi_sequences());
+        let with_sequence = with_sequences(HASHI, HASHI_SEQUENCES);
         for (converter, context) in [(&with_sequence, ""), (&lecture(), "教授が来た。")] {
             for keys in ["", "hashidetaberu", "kouen", "made in PR 1.5."] {
                 let found = converter.candidates(context, keys).unwrap();

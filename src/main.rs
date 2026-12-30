@@ -1,19 +1,18 @@
-use std::collections::{BTreeMap, HashSet};
-use std::io::{BufReader, BufWriter};
+use std::collections::BTreeMap;
+use std::io::BufReader;
 use std::path::Path;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
-use std::{env, fs, thread};
+use std::{env, fs, process};
 
-use aun::{
-    Connections, Conversion, Converter, English, Japanese, Rescorer, WordSequences, WordVectors,
-};
+use aun::{Conversion, Converter, Dictionary, Rescorer, Sources};
+use memmap2::Mmap;
 use serde::Deserialize;
 
 const USAGE: &str = "使い方:
   aun convert [--context <直前の文章>] [--model <モデル>] <打鍵>...
                            変換して、結果と区切りを表示する
-  aun prepare              単語ベクトルを、変換で使う小さなファイルにする
+  aun prepare              取得したデータから、変換で使う辞書を作る
   aun eval [--summary] [--model <モデル>] <文例.jsonl>
                            文例を変換して、正解率と時間を表示する
                            --summaryを付けると、間違えた文を表示しない
@@ -34,7 +33,7 @@ const SCOWL_LISTS: &[&str] = &[
 const MAX_SCOWL_LEVEL: u8 = 60;
 
 const VECTOR_TEXT: &str = "chive/chive-1.3-mc90.txt";
-const VECTOR_FILE: &str = "chive/vectors.bin";
+const DICTIONARY_FILE: &str = "aun.dict";
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
 
@@ -277,38 +276,50 @@ fn millis(time: &Duration) -> String {
 }
 
 fn prepare(data: &Path) -> Result<(), Error> {
-    let japanese = load_japanese(data)?;
-    let english = load_english(&data.join("scowl/final"))?;
-    let surfaces: HashSet<&str> = japanese.surfaces().collect();
-
+    let mut words = String::new();
+    for index in 0..10 {
+        words += &read(&data.join(format!("mozc/dictionary{index:02}.txt")))?;
+    }
+    let connections = read(&data.join("mozc/connection_single_column.txt"))?;
+    let english = read_english(&data.join("scowl/final"))?;
+    let pairs = read(&data.join("nwc/2gm-0000"))?;
+    let triples = read(&data.join("nwc/3gm-0000"))?;
     let source = data.join(VECTOR_TEXT);
-    let text = BufReader::new(fs::File::open(&source).map_err(|error| missing(&source, &error))?);
-    let target = data.join(VECTOR_FILE);
-    let unfinished = target.with_extension("tmp");
-    let out = BufWriter::new(fs::File::create(&unfinished)?);
-    let keep = |word: &str| surfaces.contains(word) || english.contains(word);
-    let count = WordVectors::compact(text, keep, out)
-        .map_err(|error| format!("{}: {error}", source.display()))?;
-    fs::rename(&unfinished, &target)?;
-    println!("{}に{count}語を書いた", target.display());
+    let vectors =
+        BufReader::new(fs::File::open(&source).map_err(|error| missing(&source, &error))?);
+
+    let sources = Sources {
+        words: &words,
+        connections: &connections,
+        english: &english,
+        pairs: &pairs,
+        triples: &triples,
+    };
+    let bytes = Dictionary::build(sources, vectors)?;
+    let target = data.join(DICTIONARY_FILE);
+    replace(&target, &bytes)?;
+    println!("{}を書いた（{}バイト）", target.display(), bytes.len());
     Ok(())
 }
 
-fn load_japanese(data: &Path) -> Result<Japanese, Error> {
-    let mut text = String::new();
-    for index in 0..10 {
-        text += &read(&data.join(format!("mozc/dictionary{index:02}.txt")))?;
+/// 別名で書いてから名前を変える。開いているaunが読んでいる中身は書き換えない。
+fn replace(target: &Path, bytes: &[u8]) -> Result<(), Error> {
+    let unfinished = target.with_extension(format!("{}.tmp", process::id()));
+    let written = fs::write(&unfinished, bytes)
+        .map_err(|error| format!("{}に書けない: {error}", unfinished.display()))
+        .and_then(|()| {
+            fs::rename(&unfinished, target).map_err(|error| {
+                format!(
+                    "{}を置き換えられない。ほかのaunが開いていれば、終了してからやり直す: {error}",
+                    target.display()
+                )
+            })
+        });
+    if written.is_err() {
+        // 残っても次の実行のじゃまにはならないので、消せなくても元のエラーを返す。
+        let _ = fs::remove_file(&unfinished);
     }
-    Ok(Japanese::parse(text)?)
-}
-
-fn load_vectors(data: &Path) -> Result<WordVectors, Error> {
-    let file = data.join(VECTOR_FILE);
-    let prepare = "scripts/fetch-data.shの後に、aun prepareを実行する";
-    let bytes =
-        fs::read(&file).map_err(|error| format!("{}。{prepare}", missing(&file, &error)))?;
-    WordVectors::parse(bytes)
-        .map_err(|error| format!("{}: {error}。{prepare}", file.display()).into())
+    Ok(written?)
 }
 
 fn load_model(file: &Path) -> Result<Rescorer, Error> {
@@ -317,33 +328,24 @@ fn load_model(file: &Path) -> Result<Rescorer, Error> {
 }
 
 fn load(data: &Path) -> Result<Converter, Error> {
-    thread::scope(|scope| {
-        let japanese = scope.spawn(|| load_japanese(data));
-        let vectors = scope.spawn(|| load_vectors(data));
-        let connections = scope.spawn(|| -> Result<_, Error> {
-            let text = read(&data.join("mozc/connection_single_column.txt"))?;
-            Ok(Connections::parse(&text)?)
-        });
-        let sequences = scope.spawn(|| -> Result<_, Error> {
-            let pairs = read(&data.join("nwc/2gm-0000"))?;
-            let triples = read(&data.join("nwc/3gm-0000"))?;
-            Ok(WordSequences::parse(&pairs, &triples)?)
-        });
-        let english = load_english(&data.join("scowl/final"));
-        let join = "辞書を読むスレッドが異常終了した";
-        Ok(Converter::new(
-            japanese.join().expect(join)?,
-            connections.join().expect(join)?,
-            english?,
-            sequences.join().expect(join)?,
-            vectors.join().expect(join)?,
-        ))
-    })
+    let file = data.join(DICTIONARY_FILE);
+    let prepare = "scripts/fetch-data.shの後に、aun prepareを実行する";
+    let map = map(&file).map_err(|error| format!("{}。{prepare}", missing(&file, &error)))?;
+    let dictionary =
+        Dictionary::open(map).map_err(|error| format!("{}: {error}。{prepare}", file.display()))?;
+    Ok(Converter::new(dictionary))
+}
+
+fn map(file: &Path) -> std::io::Result<Mmap> {
+    let file = fs::File::open(file)?;
+    // SAFETY: 対応付けた中身はほかから変わらないことが前提。aun prepareは別名のファイルに書いてから
+    // 名前を変えて置き換え、できた辞書を書き換えない。
+    unsafe { Mmap::map(&file) }
 }
 
 /// `english-words.10`のような、`一覧.段階`の名前のファイルを読む。
-fn load_english(directory: &Path) -> Result<English, Error> {
-    let mut english = English::default();
+fn read_english(directory: &Path) -> Result<Vec<(u8, String)>, Error> {
+    let mut english = Vec::new();
     for file in fs::read_dir(directory).map_err(|error| missing(directory, &error))? {
         let file = file?.path();
         let name = file.file_name().and_then(|name| name.to_str());
@@ -354,7 +356,7 @@ fn load_english(directory: &Path) -> Result<English, Error> {
         if SCOWL_LISTS.contains(&list) && level <= MAX_SCOWL_LEVEL {
             // SCOWLはLatin-1なので、ASCIIに収まらない単語は文字化けするが、打鍵とは一致しない。
             let words = fs::read(&file).map_err(|error| missing(&file, &error))?;
-            english.add(level, &String::from_utf8_lossy(&words));
+            english.push((level, String::from_utf8_lossy(&words).into_owned()));
         }
     }
     Ok(english)

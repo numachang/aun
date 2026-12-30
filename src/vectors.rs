@@ -1,16 +1,19 @@
-use std::collections::HashMap;
-use std::io::{self, BufRead, Write};
+use std::collections::BTreeMap;
+use std::io::{self, BufRead};
 
-const MAGIC: &[u8] = b"aunvec1\n";
-const HEADER_LEN: usize = MAGIC.len() + 3 * 4;
+use crate::format;
+
 const I8_SCALE: f32 = 127.0;
 const MAX_DIMENSION: usize = 4096;
+/// 長さ1に揃えて丸めたベクトルのコサインは、この範囲を超えない。壊れた値での桁あふれを防ぐ。
+const MAX_COSINE_PERMILLE: i64 = 2000;
 
-#[derive(Default)]
-pub struct WordVectors {
-    rows: HashMap<Box<str>, u32>,
-    bytes: Vec<u8>,
-    values_at: usize,
+/// 語の順に並んだ単語ベクトル。
+#[derive(Clone, Copy)]
+pub(crate) struct WordVectors<'a> {
+    strings: &'a [u8],
+    words: &'a [[u8; 5]],
+    values: &'a [u8],
     dimension: usize,
 }
 
@@ -25,118 +28,91 @@ impl Vector<'_> {
             .zip(other.0)
             .map(|(&a, &b)| i32::from(a as i8) * i32::from(b as i8))
             .sum();
-        dot * 1000 / (I8_SCALE as i32 * I8_SCALE as i32)
+        let permille = i64::from(dot) * 1000 / (I8_SCALE as i64 * I8_SCALE as i64);
+        permille.clamp(-MAX_COSINE_PERMILLE, MAX_COSINE_PERMILLE) as i32
     }
 }
 
-impl WordVectors {
-    /// `語数 次元`の行に`語 値 値 …`の行が続くテキストから、`keep`が選ぶ語を小さな形にして書く。
-    /// 書いた語の数を返す。
-    pub fn compact(
-        text: impl BufRead,
-        keep: impl Fn(&str) -> bool,
-        mut out: impl Write,
-    ) -> io::Result<usize> {
-        let mut lines = text.lines();
-        let header = lines.next().transpose()?.unwrap_or_default();
-        let (count, dimension) = header
-            .split_once(' ')
-            .and_then(|(count, dimension)| {
-                Some((
-                    count.parse::<usize>().ok()?,
-                    dimension.trim().parse::<usize>().ok()?,
-                ))
-            })
-            .filter(|&(_, dimension)| (1..=MAX_DIMENSION).contains(&dimension))
-            .ok_or_else(|| invalid("1行目が語数と次元ではない"))?;
-
-        let (mut read, mut kept) = (0, 0);
-        let mut words = String::new();
-        let mut values = Vec::new();
-        let mut row = Vec::with_capacity(dimension);
-        for line in lines {
-            let line = line?;
-            read += 1;
-            let mut columns = line.trim_end().rsplitn(dimension + 1, ' ');
-            row.clear();
-            for column in columns.by_ref().take(dimension) {
-                let value: f32 = column
-                    .parse()
-                    .map_err(|_| invalid(&format!("{}行目の値が読めない", read + 1)))?;
-                row.push(value);
-            }
-            let word = columns
-                .next()
-                .filter(|_| row.len() == dimension)
-                .ok_or_else(|| invalid(&format!("{}行目の値が足りない", read + 1)))?;
-            let length = row.iter().map(|value| value * value).sum::<f32>().sqrt();
-            if !keep(word) || !length.is_normal() {
-                continue;
-            }
-            kept += 1;
-            words.push_str(word);
-            words.push('\n');
-            values.extend(
-                row.iter()
-                    .rev()
-                    .map(|value| (value / length * I8_SCALE).round() as i8 as u8),
-            );
+impl<'a> WordVectors<'a> {
+    pub(crate) fn new(
+        strings: &'a [u8],
+        words: &'a [[u8; 5]],
+        values: &'a [u8],
+        dimension: usize,
+    ) -> Result<Self, String> {
+        if !(1..=MAX_DIMENSION).contains(&dimension)
+            || words.len().checked_mul(dimension) != Some(values.len())
+        {
+            return Err("辞書の単語ベクトルの件数が合わない".to_owned());
         }
-        if read != count {
-            return Err(invalid(&format!("語が{count}ではなく{read}ある")));
-        }
-
-        out.write_all(MAGIC)?;
-        for number in [kept, dimension, words.len()] {
-            let number = u32::try_from(number).map_err(|_| invalid("大きすぎる"))?;
-            out.write_all(&number.to_le_bytes())?;
-        }
-        out.write_all(words.as_bytes())?;
-        out.write_all(&values)?;
-        out.flush()?;
-        Ok(kept)
-    }
-
-    /// [`compact`](Self::compact)が書いた内容を読む。
-    pub fn parse(bytes: Vec<u8>) -> Result<Self, String> {
-        let broken = || "単語ベクトルのファイルが壊れている".to_owned();
-        if bytes.len() < HEADER_LEN || !bytes.starts_with(MAGIC) {
-            return Err(broken());
-        }
-        let number = |index: usize| {
-            let at = MAGIC.len() + index * 4;
-            u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]) as usize
-        };
-        let (count, dimension, words_len) = (number(0), number(1), number(2));
-        let values_at = HEADER_LEN.checked_add(words_len).ok_or_else(broken)?;
-        let end = count
-            .checked_mul(dimension)
-            .and_then(|values| values.checked_add(values_at));
-        if !(1..=MAX_DIMENSION).contains(&dimension) || end != Some(bytes.len()) {
-            return Err(broken());
-        }
-        let words = std::str::from_utf8(&bytes[HEADER_LEN..values_at]).map_err(|_| broken())?;
-        if words.split_terminator('\n').count() != count {
-            return Err(broken());
-        }
-        let rows = words
-            .split_terminator('\n')
-            .map(Box::from)
-            .zip(0..)
-            .collect();
         Ok(Self {
-            rows,
-            bytes,
-            values_at,
+            strings,
+            words,
+            values,
             dimension,
         })
     }
 
-    pub(crate) fn get(&self, word: &str) -> Option<Vector<'_>> {
-        let row = *self.rows.get(word)? as usize;
-        let start = self.values_at + row * self.dimension;
-        Some(Vector(&self.bytes[start..start + self.dimension]))
+    pub(crate) fn get(&self, word: &str) -> Option<Vector<'a>> {
+        let row = format::find(self.words, self.strings, word)?;
+        let start = row * self.dimension;
+        self.values.get(start..start + self.dimension).map(Vector)
     }
+}
+
+pub(crate) struct Built {
+    pub dimension: usize,
+    pub rows: BTreeMap<Box<str>, Vec<u8>>,
+}
+
+/// `語数 次元`の行に`語 値 値 …`の行が続くテキストから、`keep`が選ぶ語を小さな形にする。
+pub(crate) fn build(text: impl BufRead, keep: impl Fn(&str) -> bool) -> io::Result<Built> {
+    let mut lines = text.lines();
+    let header = lines.next().transpose()?.unwrap_or_default();
+    let (count, dimension) = header
+        .split_once(' ')
+        .and_then(|(count, dimension)| {
+            Some((
+                count.parse::<usize>().ok()?,
+                dimension.trim().parse::<usize>().ok()?,
+            ))
+        })
+        .filter(|&(_, dimension)| (1..=MAX_DIMENSION).contains(&dimension))
+        .ok_or_else(|| invalid("1行目が語数と次元ではない"))?;
+
+    let mut read = 0;
+    let mut rows = BTreeMap::new();
+    let mut row = Vec::with_capacity(dimension);
+    for line in lines {
+        let line = line?;
+        read += 1;
+        let mut columns = line.trim_end().rsplitn(dimension + 1, ' ');
+        row.clear();
+        for column in columns.by_ref().take(dimension) {
+            let value: f32 = column
+                .parse()
+                .map_err(|_| invalid(&format!("{}行目の値が読めない", read + 1)))?;
+            row.push(value);
+        }
+        let word = columns
+            .next()
+            .filter(|_| row.len() == dimension)
+            .ok_or_else(|| invalid(&format!("{}行目の値が足りない", read + 1)))?;
+        let length = row.iter().map(|value| value * value).sum::<f32>().sqrt();
+        if !keep(word) || !length.is_normal() {
+            continue;
+        }
+        let values = row
+            .iter()
+            .rev()
+            .map(|value| (value / length * I8_SCALE).round() as i8 as u8)
+            .collect();
+        rows.insert(Box::from(word), values);
+    }
+    if read != count {
+        return Err(invalid(&format!("語が{count}ではなく{read}ある")));
+    }
+    Ok(Built { dimension, rows })
 }
 
 fn invalid(message: &str) -> io::Error {
@@ -145,18 +121,18 @@ fn invalid(message: &str) -> io::Error {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
-    fn compact(text: &str) -> io::Result<Vec<u8>> {
-        let mut out = Vec::new();
-        WordVectors::compact(text.as_bytes(), |word| word != "捨", &mut out)?;
-        Ok(out)
-    }
+    use crate::Dictionary;
+    use crate::dictionary::Sources;
+    use crate::dictionary::tests::{EMPTY, open};
 
     #[test]
     fn keeps_the_direction_of_the_chosen_words() {
-        let bytes = compact("3 2\n東 3 0\n捨 1 1\n北 0 0.5 \n").unwrap();
-        let vectors = WordVectors::parse(bytes).unwrap();
+        let words = "ひがし\t0\t0\t0\t東\nきた\t0\t0\t0\t北";
+        let dictionary = open(
+            Sources { words, ..EMPTY },
+            "3 2\n東 3 0\n捨 1 1\n北 0 0.5 \n",
+        );
+        let vectors = dictionary.tables().vectors;
         let closeness = |a, b| Some(vectors.get(a)?.cosine_permille(vectors.get(b)?));
         assert_eq!(closeness("東", "東"), Some(1000));
         assert_eq!(closeness("東", "北"), Some(0));
@@ -173,20 +149,10 @@ mod tests {
             "1 2\n東 1 x",
             "2 2\n東 1 0",
         ] {
-            assert!(compact(text).is_err(), "{text:?}");
-        }
-    }
-
-    #[test]
-    fn rejects_truncated_or_broken_files() {
-        let bytes = compact("2 2\n東 1 0\n北 0 1\n").unwrap();
-        for len in 0..bytes.len() {
-            assert!(WordVectors::parse(bytes[..len].to_vec()).is_err(), "{len}");
-        }
-        for at in 0..HEADER_LEN {
-            let mut broken = bytes.clone();
-            broken[at] = 0xff;
-            assert!(WordVectors::parse(broken).is_err(), "{at}");
+            assert!(
+                Dictionary::build(EMPTY, text.as_bytes()).is_err(),
+                "{text:?}"
+            );
         }
     }
 }
