@@ -85,6 +85,12 @@ mise install
    cargo run --release -- eval eval/public.jsonl
    ```
 
+   変更の仕上げには、`--summary`を付けて`eval/holdout.jsonl`を測る。間違えた文は表示されない
+
+   ```sh
+   cargo run --release -- eval --summary eval/holdout.jsonl
+   ```
+
 変更したら、次の3つを通します。辞書がなくても実行できます。
 
 ```sh

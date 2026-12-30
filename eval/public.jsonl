@@ -1,11 +1,11 @@
-{"keys":"yuujinniau.","context":"","expected":"友人に会う。","tags":["homophone","n-reading"]}
-{"keys":"kotaegaau.","context":"","expected":"答えが合う。","tags":["homophone"]}
-{"keys":"konoirohachichiniyokuau.","context":"","expected":"この色は父によく合う。","tags":["homophone"]}
-{"keys":"kouseinijikangakakatta.","context":"モジュールの分け方を何度も変えた。","expected":"構成に時間がかかった。","tags":["homophone"]}
-{"keys":"kouseinijikangakakatta.","context":"原稿に誤字が多かった。","expected":"校正に時間がかかった。","tags":["homophone"]}
-{"keys":"atarashiikikaiwosagasu.","context":"工場の生産が追いつかない。","expected":"新しい機械を探す。","tags":["homophone"]}
-{"keys":"atarashiikikaiwosagasu.","context":"前回の商談は流れてしまった。","expected":"新しい機会を探す。","tags":["homophone"]}
-{"keys":"kishanokishagakishadekishashita.","context":"","expected":"貴社の記者が汽車で帰社した。","tags":["homophone"]}
+{"keys":"yuujinniau.","context":"","expected":"友人に会う。","tags":["homophone","n-reading","clue-adjacent"]}
+{"keys":"kotaegaau.","context":"","expected":"答えが合う。","tags":["homophone","clue-adjacent"]}
+{"keys":"konoirohachichiniyokuau.","context":"","expected":"この色は父によく合う。","tags":["homophone","clue-distant"]}
+{"keys":"kouseinijikangakakatta.","context":"モジュールの分け方を何度も変えた。","expected":"構成に時間がかかった。","tags":["homophone","clue-context"]}
+{"keys":"kouseinijikangakakatta.","context":"原稿に誤字が多かった。","expected":"校正に時間がかかった。","tags":["homophone","clue-context"]}
+{"keys":"atarashiikikaiwosagasu.","context":"工場の生産が追いつかない。","expected":"新しい機械を探す。","tags":["homophone","clue-context"]}
+{"keys":"atarashiikikaiwosagasu.","context":"前回の商談は流れてしまった。","expected":"新しい機会を探す。","tags":["homophone","clue-context"]}
+{"keys":"kishanokishagakishadekishashita.","context":"","expected":"貴社の記者が汽車で帰社した。","tags":["homophone","clue-adjacent"]}
 {"keys":"kesaPRwomergeshita.","context":"","expected":"今朝PRをmergeした。","tags":["mixed"]}
 {"keys":"kakuninshitaracommitshite.","context":"","expected":"確認したらcommitして。","tags":["mixed"]}
 {"keys":"READMEwoyondekara,issuewotateta.","context":"","expected":"READMEを読んでから、issueを立てた。","tags":["mixed"]}
@@ -13,20 +13,56 @@
 {"keys":"konoAPIhajsonwokaesu.","context":"","expected":"このAPIはjsonを返す。","tags":["mixed"]}
 {"keys":"Macdebuildsurutotestgaochiru.","context":"","expected":"Macでbuildするとtestが落ちる。","tags":["mixed"]}
 {"keys":"asamadematsu.","context":"","expected":"朝まで待つ。","tags":["ambiguous"]}
-{"keys":"madehamakenokakokeidesu.","context":"英語の動詞の活用を覚える。","expected":"madeはmakeの過去形です。","tags":["ambiguous","mixed"]}
-{"keys":"sakewonomu.","context":"","expected":"酒を飲む。","tags":["ambiguous","homophone"]}
-{"keys":"sakenoimiwoshiraberu.","context":"英文にfor the sake ofという句が出てきた。","expected":"sakeの意味を調べる。","tags":["ambiguous","mixed"]}
-{"keys":"nametodatehahissudesu.","context":"入力フォームの項目を決めた。","expected":"nameとdateは必須です。","tags":["ambiguous","mixed"]}
+{"keys":"madehamakenokakokeidesu.","context":"英語の動詞の活用を覚える。","expected":"madeはmakeの過去形です。","tags":["ambiguous","mixed","clue-context"]}
+{"keys":"sakewonomu.","context":"","expected":"酒を飲む。","tags":["ambiguous","homophone","clue-adjacent"]}
+{"keys":"sakenoimiwoshiraberu.","context":"英文にfor the sake ofという句が出てきた。","expected":"sakeの意味を調べる。","tags":["ambiguous","mixed","clue-context"]}
+{"keys":"nametodatehahissudesu.","context":"入力フォームの項目を決めた。","expected":"nameとdateは必須です。","tags":["ambiguous","mixed","clue-context"]}
 {"keys":"arehadaredesuka.","context":"","expected":"あれは誰ですか。","tags":["ambiguous"]}
 {"keys":"hakonimade in Japantokaiteatta.","context":"","expected":"箱にmade in Japanと書いてあった。","tags":["ambiguous","mixed"]}
 {"keys":"pull requestwotsukuru.","context":"","expected":"pull requestを作る。","tags":["mixed"]}
 {"keys":"git statuswojikkousuru.","context":"","expected":"git statusを実行する。","tags":["mixed"]}
 {"keys":"I have to go home now","context":"","expected":"I have to go home now","tags":["ambiguous"]}
-{"keys":"yuujinnniau.","context":"","expected":"友人に会う。","tags":["homophone","n-reading"]}
-{"keys":"kinennoposuta-wotsukutta.","context":"開校から百年の式典が近づいた。","expected":"記念のポスターを作った。","tags":["n-reading"]}
-{"keys":"kinennoposuta-wotsukutta.","context":"病院の待合室でたばこを吸う人がいた。","expected":"禁煙のポスターを作った。","tags":["n-reading"]}
-{"keys":"kinnennoposuta-wotsukutta.","context":"病院の待合室でたばこを吸う人がいた。","expected":"禁煙のポスターを作った。","tags":["n-reading"]}
-{"keys":"fukaitaniwowataru.","context":"","expected":"深い谷を渡る。","tags":["n-reading"]}
-{"keys":"tanigatarinai.","context":"大学を卒業できるか心配だ。","expected":"単位が足りない。","tags":["n-reading"]}
+{"keys":"yuujinnniau.","context":"","expected":"友人に会う。","tags":["homophone","n-reading","clue-adjacent"]}
+{"keys":"kinennoposuta-wotsukutta.","context":"開校から百年の式典が近づいた。","expected":"記念のポスターを作った。","tags":["n-reading","clue-context"]}
+{"keys":"kinennoposuta-wotsukutta.","context":"病院の待合室でたばこを吸う人がいた。","expected":"禁煙のポスターを作った。","tags":["n-reading","clue-context"]}
+{"keys":"kinnennoposuta-wotsukutta.","context":"病院の待合室でたばこを吸う人がいた。","expected":"禁煙のポスターを作った。","tags":["n-reading","clue-context"]}
+{"keys":"fukaitaniwowataru.","context":"","expected":"深い谷を渡る。","tags":["n-reading","clue-adjacent"]}
+{"keys":"tanigatarinai.","context":"大学を卒業できるか心配だ。","expected":"単位が足りない。","tags":["n-reading","clue-context"]}
 {"keys":"konyahahayakuneru.","context":"","expected":"今夜は早く寝る。","tags":["n-reading"]}
 {"keys":"konnyahahayakuneru.","context":"","expected":"今夜は早く寝る。","tags":["n-reading"]}
+{"keys":"hashiwowataru.","context":"","expected":"橋を渡る。","tags":["homophone","clue-adjacent"]}
+{"keys":"hashidetaberu.","context":"","expected":"箸で食べる。","tags":["homophone","clue-adjacent"]}
+{"keys":"kazegafuku.","context":"","expected":"風が吹く。","tags":["homophone","clue-adjacent"]}
+{"keys":"atsuihonwoyomu.","context":"","expected":"厚い本を読む。","tags":["homophone","clue-adjacent"]}
+{"keys":"atsuiochawonomu.","context":"","expected":"熱いお茶を飲む。","tags":["homophone","clue-adjacent"]}
+{"keys":"zeikinwoosameru.","context":"","expected":"税金を納める。","tags":["homophone","clue-adjacent"]}
+{"keys":"kuniwoosameru.","context":"","expected":"国を治める。","tags":["homophone","clue-adjacent"]}
+{"keys":"shashinwotoru.","context":"","expected":"写真を撮る。","tags":["homophone","clue-adjacent"]}
+{"keys":"kigenwomamoru.","context":"","expected":"期限を守る。","tags":["homophone","clue-adjacent"]}
+{"keys":"jishingaokita.","context":"","expected":"地震が起きた。","tags":["homophone","clue-adjacent"]}
+{"keys":"kawanofurukutehosoihashi.","context":"","expected":"川の古くて細い橋。","tags":["homophone","clue-distant"]}
+{"keys":"ryouridetsukaunagaihashi.","context":"","expected":"料理で使う長い箸。","tags":["homophone","clue-distant"]}
+{"keys":"inutomaiasasanposurukouen.","context":"","expected":"犬と毎朝散歩する公園。","tags":["homophone","clue-distant"]}
+{"keys":"kyoujugadaigakudeokonaukouen.","context":"","expected":"教授が大学で行う講演。","tags":["homophone","clue-distant"]}
+{"keys":"natsuyasumihakazokudekiseisuru.","context":"","expected":"夏休みは家族で帰省する。","tags":["homophone","clue-distant"]}
+{"keys":"seifugakibishikukiseisuru.","context":"","expected":"政府が厳しく規制する。","tags":["homophone","clue-distant"]}
+{"keys":"jinjibuniraigetsuidousuru.","context":"","expected":"人事部に来月異動する。","tags":["homophone","clue-distant"]}
+{"keys":"kurumadetsuginoekiniidousuru.","context":"","expected":"車で次の駅に移動する。","tags":["homophone","clue-distant"]}
+{"keys":"kateigajuuyouda.","context":"結果だけで評価するのはよくない。","expected":"過程が重要だ。","tags":["homophone","clue-context"]}
+{"keys":"kateigajuuyouda.","context":"子育てでは、家での会話を大切にしたい。","expected":"家庭が重要だ。","tags":["homophone","clue-context"]}
+{"keys":"kaitouwomatteimasu.","context":"先週、お客さまにメールで質問した。","expected":"回答を待っています。","tags":["homophone","clue-context"]}
+{"keys":"kaitouwomatteimasu.","context":"冷凍した肉を冷蔵庫に移した。","expected":"解凍を待っています。","tags":["homophone","clue-context"]}
+{"keys":"kouenhachuushininatta.","context":"人気の劇団の役者が倒れた。","expected":"公演は中止になった。","tags":["homophone","clue-context"]}
+{"keys":"kouenhachuushininatta.","context":"大学に招いた教授が来られなくなった。","expected":"講演は中止になった。","tags":["homophone","clue-context"]}
+{"keys":"seikaiwomezasu.","context":"弁護士を辞めて選挙に出る。","expected":"政界を目指す。","tags":["homophone","clue-context"]}
+{"keys":"seikaiwomezasu.","context":"クイズ大会の問題に挑む。","expected":"正解を目指す。","tags":["homophone","clue-context"]}
+{"keys":"releasemaenibugwonaoshita.","context":"","expected":"release前にbugを直した。","tags":["mixed"]}
+{"keys":"mailnihenshinsuru.","context":"","expected":"mailに返信する。","tags":["mixed","homophone","clue-adjacent"]}
+{"keys":"Pythonnokankyouwotsukuru.","context":"","expected":"Pythonの環境を作る。","tags":["mixed"]}
+{"keys":"pull requestnodescriptionwokaku.","context":"","expected":"pull requestのdescriptionを書く。","tags":["mixed"]}
+{"keys":"asunoasahahareda.","context":"","expected":"明日の朝は晴れだ。","tags":["ambiguous"]}
+{"keys":"takegahaeteiru.","context":"","expected":"竹が生えている。","tags":["ambiguous"]}
+{"keys":"noteniideawokaku.","context":"","expected":"noteにideaを書く。","tags":["ambiguous","mixed"]}
+{"keys":"bunyawohirogeru.","context":"","expected":"分野を広げる。","tags":["n-reading"]}
+{"keys":"honyadehonwokau.","context":"","expected":"本屋で本を買う。","tags":["n-reading"]}
+{"keys":"shinyouwoushinau.","context":"","expected":"信用を失う。","tags":["n-reading"]}

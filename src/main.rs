@@ -9,7 +9,9 @@ use serde::Deserialize;
 
 const USAGE: &str = "使い方:
   aun convert <打鍵>...    変換して、結果と区切りを表示する
-  aun eval <文例.jsonl>    文例を変換して、正解率と時間を表示する
+  aun eval [--summary] <文例.jsonl>
+                           文例を変換して、正解率と時間を表示する
+                           --summaryを付けると、間違えた文を表示しない
 
 辞書は、カレントディレクトリのdata/から読む。先にscripts/fetch-data.shで取得する。";
 
@@ -39,7 +41,8 @@ fn main() -> ExitCode {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let result = match args[..] {
         ["convert", ref keys @ ..] if !keys.is_empty() => convert(keys),
-        ["eval", file] => eval(Path::new(file)),
+        ["eval", "--summary", file] => eval(Path::new(file), Mistakes::Hide),
+        ["eval", file] => eval(Path::new(file), Mistakes::Show),
         _ => Err(USAGE.into()),
     };
     match result {
@@ -66,7 +69,13 @@ fn convert(inputs: &[&str]) -> Result<(), Error> {
     Ok(())
 }
 
-fn eval(file: &Path) -> Result<(), Error> {
+#[derive(PartialEq)]
+enum Mistakes {
+    Show,
+    Hide,
+}
+
+fn eval(file: &Path, mistakes: Mistakes) -> Result<(), Error> {
     let cases = read(file)?
         .lines()
         .enumerate()
@@ -88,7 +97,7 @@ fn eval(file: &Path) -> Result<(), Error> {
         times.push(started.elapsed());
 
         let correct = actual == case.expected;
-        if !correct {
+        if !correct && mistakes == Mistakes::Show {
             println!(
                 "× {}{}\n  正解 {}",
                 bracket(&case.context),
