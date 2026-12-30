@@ -184,7 +184,17 @@ fn asking_about_a_key_changes_nothing() {
             app.enter(keys);
             let before = (app.shown(), app.field.composing(), app.is_open());
             for key in [
-                VK_A, VK_SPACE, VK_RETURN, VK_ESCAPE, VK_BACK, VK_LEFT, VK_F5, VK_SHIFT, VK_KANJI,
+                VK_A,
+                VK_SPACE,
+                VK_RETURN,
+                VK_ESCAPE,
+                VK_BACK,
+                VK_LEFT,
+                VK_F5,
+                VK_SHIFT,
+                VK_KANJI,
+                VK_NONCONVERT,
+                VK_CONVERT,
             ] {
                 app.test_key(key);
                 let after = (app.shown(), app.field.composing(), app.is_open());
@@ -299,6 +309,31 @@ fn deactivating_keeps_the_text_and_activating_again_works() {
 }
 
 #[test]
+fn muhenkan_turns_aun_off_and_henkan_turns_it_on() {
+    run(|app| {
+        assert!(app.press(VK_CONVERT));
+        app.enter("kouen");
+        assert!(app.press(VK_CONVERT));
+        assert_eq!(app.shown(), "<公園>");
+        for _ in 0..2 {
+            assert!(app.press(VK_NONCONVERT));
+            assert!(!app.is_open());
+            assert_eq!(app.shown(), "公園");
+            assert_eq!(app.field.composing(), None);
+            assert!(!app.press(VK_A));
+        }
+        for _ in 0..2 {
+            assert!(app.press(VK_CONVERT));
+            assert!(app.is_open());
+        }
+        app.enter("make");
+        assert_eq!(app.shown(), "公園<負け>");
+        assert!(app.press(VK_NONCONVERT));
+        assert_eq!(app.shown(), "公園負け");
+    });
+}
+
+#[test]
 fn the_hankaku_key_turns_aun_off_and_on() {
     run(|app| {
         assert!(app.is_open());
@@ -340,7 +375,7 @@ fn a_field_that_refuses_input_gets_every_key() {
         run(move |app| {
             app.enter("kouen");
             app.field.set_compartment(&id, 1);
-            for key in [VK_A, VK_RETURN, VK_KANJI] {
+            for key in [VK_A, VK_RETURN, VK_KANJI, VK_NONCONVERT] {
                 assert!(!app.press(key), "{key:?}");
                 assert_eq!(app.shown(), "公園");
                 assert_eq!(app.field.composing(), None);
@@ -364,7 +399,7 @@ fn a_password_field_gets_every_key() {
             IS_ALPHANUMERIC_PIN_SET,
         ] {
             app.field.owner.scope.set(ScopeAnswer::Scope(scope));
-            for key in [VK_A, VK_1, VK_KANJI] {
+            for key in [VK_A, VK_1, VK_KANJI, VK_NONCONVERT] {
                 assert!(!app.press(key), "{scope:?} {key:?}");
             }
             assert_eq!(app.shown(), "");
@@ -481,7 +516,7 @@ fn after_a_panic_the_text_stays_and_every_key_goes_to_the_app() {
         assert_eq!(app.shown(), "公園");
         assert_eq!(app.field.composing(), None);
         app.repair_converter();
-        for key in [VK_A, VK_RETURN, VK_KANJI] {
+        for key in [VK_A, VK_RETURN, VK_KANJI, VK_NONCONVERT] {
             assert!(!app.press(key), "{key:?}");
         }
         assert_eq!(app.shown(), "公園");
@@ -502,7 +537,7 @@ fn a_call_from_another_thread_fails_without_ending_the_app() {
 #[test]
 fn without_a_dictionary_every_key_goes_to_the_app() {
     run_without_dictionary(|app| {
-        for key in [VK_A, VK_RETURN, VK_KANJI] {
+        for key in [VK_A, VK_RETURN, VK_KANJI, VK_NONCONVERT] {
             assert!(!app.press(key), "{key:?}");
         }
         assert_eq!(app.shown(), "");

@@ -6,14 +6,13 @@ use std::rc::{Rc, Weak};
 use aun::{Composer, Converter, Key};
 use windows::Win32::Foundation::{E_FAIL, E_INVALIDARG, LPARAM, WPARAM};
 use windows::Win32::System::Variant::VARIANT;
-use windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY;
 use windows::Win32::UI::TextServices::*;
 use windows_core::{BOOL, GUID, IUnknown, Interface, Ref, Result, implement};
 
 use crate::attributes::{self, Attributes};
 use crate::document::{Document, FieldKind, compartment, edit, edit_now, is_disabled, is_set};
 use crate::guard::{Bound, Guard, catch};
-use crate::keys::{is_toggle, pressed};
+use crate::keys::{Switch, pressed, switch};
 use crate::popup::{Anchor, Content, List, Popup};
 use crate::trace::trace;
 
@@ -31,7 +30,7 @@ struct Service {
 
 enum Action {
     Press(Key, FieldKind),
-    Toggle,
+    Switch(Switch),
     /// 入力の途中で、入力を受けない欄に変わった。確定してから、キーを渡す。
     Leave,
 }
@@ -139,11 +138,11 @@ impl Service {
             trace(|| "the app disabled the keyboard".into());
             return is_composing.then_some(Action::Leave);
         }
-        let key = if is_toggle(VIRTUAL_KEY(wparam.0 as u16)) {
-            None
+        let key = if let Some(switch) = switch(wparam) {
+            Err(switch)
         } else if is_set(&activation.open_close) {
             let key = pressed(wparam, lparam)?;
-            Some(self.composer.borrow().accepts(key).then_some(key)?)
+            Ok(self.composer.borrow().accepts(key).then_some(key)?)
         } else {
             trace(|| "turned off".into());
             return None;
@@ -161,8 +160,8 @@ impl Service {
         }
         match (kind?, key) {
             (FieldKind::Secret, _) => is_composing.then_some(Action::Leave),
-            (_, None) => Some(Action::Toggle),
-            (kind, Some(key)) => Some(Action::Press(key, kind)),
+            (_, Err(switch)) => Some(Action::Switch(switch)),
+            (kind, Ok(key)) => Some(Action::Press(key, kind)),
         }
     }
 
@@ -182,7 +181,7 @@ impl Service {
                 self.leave_document();
                 return false;
             }
-            Some(Action::Toggle) => return self.toggle(&activation).is_ok(),
+            Some(Action::Switch(switch)) => return self.switch(&activation, switch).is_ok(),
             Some(Action::Press(key, kind)) => (key, kind),
         };
         let service = self.clone();
@@ -201,9 +200,17 @@ impl Service {
         is_used.unwrap_or(false)
     }
 
-    fn toggle(&self, activation: &Activation) -> Result<()> {
-        let is_open = is_set(&activation.open_close);
-        let value = VARIANT::from(i32::from(!is_open));
+    fn switch(&self, activation: &Activation, switch: Switch) -> Result<()> {
+        let was_open = is_set(&activation.open_close);
+        let is_open = match switch {
+            Switch::On => true,
+            Switch::Off => false,
+            Switch::Toggle => !was_open,
+        };
+        if is_open == was_open {
+            return Ok(());
+        }
+        let value = VARIANT::from(i32::from(is_open));
         unsafe { activation.open_close.SetValue(activation.client, &value) }
     }
 
@@ -560,7 +567,7 @@ impl ITfThreadFocusSink_Impl for TextService_Impl {
 }
 
 impl ITfCompartmentEventSink_Impl for TextService_Impl {
-    /// 半角/全角キーのほかに、アプリが切り替えたときにも来る。
+    /// キーで切り替えたときのほかに、アプリが切り替えたときにも来る。
     fn OnChange(&self, _: *const GUID) -> Result<()> {
         self.notified(|service| {
             let activation = service.activation.borrow().clone();
