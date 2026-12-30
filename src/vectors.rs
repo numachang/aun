@@ -8,7 +8,6 @@ const MAX_DIMENSION: usize = 4096;
 /// 長さ1に揃えて丸めたベクトルのコサインは、この範囲を超えない。壊れた値での桁あふれを防ぐ。
 const MAX_COSINE_PERMILLE: i64 = 2000;
 
-/// 語の順に並んだ単語ベクトル。
 #[derive(Clone, Copy)]
 pub(crate) struct WordVectors<'a> {
     strings: &'a [u8],
@@ -65,7 +64,6 @@ pub(crate) struct Built {
     pub rows: BTreeMap<Box<str>, Vec<u8>>,
 }
 
-/// `語数 次元`の行に`語 値 値 …`の行が続くテキストから、`keep`が選ぶ語を小さな形にする。
 pub(crate) fn build(text: impl BufRead, keep: impl Fn(&str) -> bool) -> io::Result<Built> {
     let mut lines = text.lines();
     let header = lines.next().transpose()?.unwrap_or_default();

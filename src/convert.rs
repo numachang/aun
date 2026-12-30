@@ -495,7 +495,6 @@ mod tests {
     use crate::dictionary::Sources;
     use crate::dictionary::tests::{EMPTY, NO_VECTORS, open};
 
-    /// 語の並びのテキスト。2語の行と3語の行。
     type Sequences<'a> = (&'a str, &'a str);
 
     fn converter(japanese: &str) -> Converter {

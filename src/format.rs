@@ -84,7 +84,6 @@ pub(crate) fn split(file: &[u8]) -> Result<[Range<usize>; SECTIONS], String> {
     Ok(sections)
 }
 
-/// 区画を、長さ`N`のレコードの並びとして読む。
 pub(crate) fn records<const N: usize>(section: &[u8]) -> Result<&[[u8; N]], String> {
     match section.as_chunks() {
         (records, []) => Ok(records),
@@ -129,7 +128,6 @@ pub(crate) fn push_u32(out: &mut Vec<u8>, number: usize) -> Result<(), String> {
     Ok(())
 }
 
-/// 文字列の区画を作る。同じ文字列は1回だけ持つ。
 #[derive(Default)]
 pub(crate) struct StringsBuilder {
     pub bytes: Vec<u8>,
@@ -165,7 +163,6 @@ pub(crate) fn string_at<'a>(strings: &'a [u8], record: &[u8], at: usize) -> &'a 
         .unwrap_or_default()
 }
 
-/// 先頭の文字列の順に並んだレコードから、`word`のものを探す。
 pub(crate) fn find<const N: usize>(
     records: &[[u8; N]],
     strings: &[u8],

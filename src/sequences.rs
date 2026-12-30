@@ -12,6 +12,9 @@ const ROW_LEN: usize = 3 + 2;
 /// 並びに出る語の番号。表記のバイト順に振る。経路の状態の順が、同じコストのときの結果に出るため。
 pub(crate) type WordId = u32;
 
+/// 並びに出ない語の番号の代わりに書く値。番号は3バイトで書く。
+pub(crate) const NO_WORD_ID: WordId = 0xff_ffff;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct History {
     pub second_last: Option<WordId>,
@@ -110,7 +113,6 @@ pub(crate) struct Built<'a> {
     pub triples: Vec<u8>,
 }
 
-/// 辞書にある語`surfaces`だけの表を作る。最初の語の合計は、辞書にない語との並びも数える。
 pub(crate) fn build<'a>(
     surfaces: &BTreeSet<&'a str>,
     pair_lines: &str,
@@ -144,7 +146,7 @@ pub(crate) fn build<'a>(
         }
         let id = u32::try_from(totals_by_id.len())
             .ok()
-            .filter(|&id| id < 0xff_ffff)
+            .filter(|&id| id < NO_WORD_ID)
             .ok_or("並びに出る語が多すぎる")?;
         ids.insert(surface, id);
         id_of[at] = Some(id);
@@ -211,7 +213,6 @@ pub(crate) fn build<'a>(
     })
 }
 
-/// 鍵の順に並べる。同じ並びが何行もあれば、最後の行の回数を使う。
 fn keep_last<K: Copy + Ord>(rows: &mut Vec<(K, u64)>) {
     rows.sort_by_key(|&(key, _)| key);
     rows.dedup_by(|later, earlier| {
@@ -254,7 +255,6 @@ mod tests {
     use crate::dictionary::tests::{EMPTY, NO_VECTORS, open};
     use crate::dictionary::{Sources, Tables};
 
-    /// 読みが`reading`の語の番号。
     fn id(tables: &Tables, reading: &str) -> Option<WordId> {
         let japanese = tables.japanese;
         let prefix = japanese.extend(&japanese.all(), reading)?;
@@ -288,7 +288,6 @@ mod tests {
         assert_eq!(cost(None, None, "c"), None);
     }
 
-    /// 辞書にない語との並びは表に入れないが、最初の語の合計には数える。
     #[test]
     fn words_outside_the_dictionary_still_count() {
         let words = "a\t0\t0\t0\ta\nb\t0\t0\t0\tb";

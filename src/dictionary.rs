@@ -3,7 +3,7 @@ use std::io::BufRead;
 use std::ops::Range;
 
 use crate::format::{self, SECTIONS, Section, StringsBuilder};
-use crate::sequences::{self, WordId, WordSequences};
+use crate::sequences::{self, NO_WORD_ID, WordId, WordSequences};
 use crate::vectors::{self, WordVectors};
 
 pub(crate) type PosId = u16;
@@ -12,8 +12,6 @@ pub(crate) type PosId = u16;
 const WORD_LEN: usize = 5 + 5 + 2 + 2 + 2 + 3;
 /// 単語（位置と長さ）と段階。
 const ENGLISH_LEN: usize = 5 + 1;
-/// 並びに出ない語の番号の代わりに書く値。
-const NO_WORD_ID: u32 = 0xff_ffff;
 
 pub(crate) struct Word<'a> {
     pub reading: &'a str,
@@ -24,7 +22,7 @@ pub(crate) struct Word<'a> {
     pub id: Option<WordId>,
 }
 
-/// 変換で使う辞書の全部。[`build`](Self::build)が作ったバイト列を、そのまま読む。
+/// [`build`](Self::build)が作ったバイト列を、そのまま読む。
 pub struct Dictionary {
     bytes: Box<dyn AsRef<[u8]> + Send + Sync>,
     sections: [Range<usize>; SECTIONS],
@@ -38,7 +36,6 @@ pub(crate) struct Tables<'a> {
     pub vectors: WordVectors<'a>,
 }
 
-/// 辞書の元になるテキスト。
 #[derive(Clone, Copy)]
 pub struct Sources<'a> {
     /// `読み<Tab>左の品詞<Tab>右の品詞<Tab>コスト<Tab>表記`の行。
@@ -173,7 +170,6 @@ struct SourceWord<'a> {
     surface: &'a str,
 }
 
-/// 読みの順に並べる。同じ読みの語は、元の順のまま。
 fn parse_words(text: &str) -> Result<Vec<SourceWord<'_>>, String> {
     let mut words = text
         .lines()
@@ -208,7 +204,6 @@ fn english_levels(lists: &[(u8, String)]) -> BTreeMap<&str, u8> {
     levels
 }
 
-/// 大文字を含む打ち方は、小文字の単語にも当てはまる。
 fn level_of(levels: &BTreeMap<&str, u8>, word: &str) -> Option<u8> {
     levels
         .get(word)
@@ -238,7 +233,6 @@ fn number<T: std::str::FromStr>(text: &str) -> Result<T, String> {
         .map_err(|_| format!("数値ではない: {text}"))
 }
 
-/// 読みの順に並んだ日本語の語。
 #[derive(Clone, Copy)]
 pub(crate) struct Japanese<'a> {
     strings: &'a [u8],
@@ -315,16 +309,16 @@ impl<'a> Connections<'a> {
 
     /// 表にない品詞の組は0。
     pub(crate) fn cost(&self, right_of_left: PosId, left_of_right: PosId) -> i32 {
-        let at = usize::from(right_of_left)
-            .saturating_mul(self.size)
-            .saturating_add(usize::from(left_of_right));
+        let (row, column) = (usize::from(right_of_left), usize::from(left_of_right));
+        if column >= self.size {
+            return 0;
+        }
         self.costs
-            .get(at)
+            .get(row * self.size + column)
             .map_or(0, |&cost| i16::from_le_bytes(cost).into())
     }
 }
 
-/// 英単語と、よく使われる度合いの段階。
 #[derive(Clone, Copy)]
 pub(crate) struct English<'a> {
     strings: &'a [u8],
@@ -332,7 +326,6 @@ pub(crate) struct English<'a> {
 }
 
 impl English<'_> {
-    /// 大文字を含む打ち方は、小文字の単語にも当てはまる。
     pub(crate) fn level(&self, word: &str) -> Option<u8> {
         let find = |word: &str| format::find(self.words, self.strings, word);
         let at = find(word).or_else(|| find(&word.to_ascii_lowercase()))?;
@@ -344,7 +337,6 @@ impl English<'_> {
 pub(crate) mod tests {
     use super::*;
 
-    /// 接続のコストが全部0で、ほかは空の元データ。
     pub(crate) const EMPTY: Sources<'static> = Sources {
         words: "",
         connections: "0",
@@ -420,6 +412,8 @@ pub(crate) mod tests {
         let connections = dictionary.tables().connections;
         assert_eq!(connections.cost(0, 1), 1);
         assert_eq!(connections.cost(1, 0), 2);
+        assert_eq!(connections.cost(0, 2), 0);
+        assert_eq!(connections.cost(2, 0), 0);
 
         let short = Sources {
             connections: "2\n0\n1\n",

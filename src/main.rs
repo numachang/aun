@@ -302,7 +302,6 @@ fn prepare(data: &Path) -> Result<(), Error> {
     Ok(())
 }
 
-/// 別名で書いてから名前を変える。開いているaunが読んでいる中身は書き換えない。
 fn replace(target: &Path, bytes: &[u8]) -> Result<(), Error> {
     let unfinished = target.with_extension(format!("{}.tmp", process::id()));
     let written = fs::write(&unfinished, bytes)
@@ -316,7 +315,6 @@ fn replace(target: &Path, bytes: &[u8]) -> Result<(), Error> {
             })
         });
     if written.is_err() {
-        // 残っても次の実行のじゃまにはならないので、消せなくても元のエラーを返す。
         let _ = fs::remove_file(&unfinished);
     }
     Ok(written?)
