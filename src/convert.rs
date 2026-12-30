@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use crate::dictionary::{Connections, English, Japanese, PosId, Prefix};
@@ -39,6 +39,8 @@ pub enum Kind {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Segment {
     pub keys: String,
+    /// かなで打った語は読み。英単語や記号は表記と同じ。
+    pub reading: String,
     pub surface: String,
     pub kind: Kind,
 }
@@ -82,6 +84,7 @@ struct Node<'a> {
     right: PosId,
     cost: i32,
     surface: &'a str,
+    reading: &'a str,
     kind: Kind,
     from_dictionary: bool,
     topic_discount: i32,
@@ -99,13 +102,44 @@ struct Step {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-struct State<'a> {
+struct State<'a, T> {
     kind: Kind,
     right: PosId,
     history: History<'a>,
+    text: T,
 }
 
-type Arrivals<'a> = BTreeMap<State<'a>, Arrival>;
+type Arrivals<'a, T> = BTreeMap<State<'a, T>, Arrival>;
+
+trait Spelled: Copy + Default + Ord {
+    fn then(self, surface: &str) -> Self;
+}
+
+impl Spelled for () {
+    fn then(self, _: &str) {}
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct TextHash(u64);
+
+impl Default for TextHash {
+    fn default() -> Self {
+        Self(0xcbf2_9ce4_8422_2325)
+    }
+}
+
+impl Spelled for TextHash {
+    fn then(self, surface: &str) -> Self {
+        Self(surface.bytes().fold(self.0, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+        }))
+    }
+}
+
+struct Paths<T> {
+    steps: Vec<Step>,
+    ends: Vec<(T, Arrival)>,
+}
 
 impl Converter {
     pub fn new(
@@ -126,16 +160,41 @@ impl Converter {
 
     /// `context`は、カーソルの直前にある確定済みの文章。
     pub fn convert(&self, context: &str, keys: &str) -> Result<Conversion, UnsupportedKey> {
+        Ok(self.best(context, keys)?.1)
+    }
+
+    /// 表記の違う変換結果を並べる。先頭は[`convert`](Self::convert)の結果で、残りはコストの安い順。
+    pub fn candidates(&self, context: &str, keys: &str) -> Result<Vec<Conversion>, UnsupportedKey> {
+        let (nodes, best) = self.best(context, keys)?;
+        let best_text = best.text();
+        let mut paths = self.paths::<TextHash>(keys, &nodes);
+        paths.ends.sort_by_key(|(_, arrival)| arrival.cost);
+        let mut seen = BTreeSet::new();
+        let others = paths
+            .ends
+            .iter()
+            .filter(|(text, _)| seen.insert(*text))
+            .map(|&(_, end)| trace(keys, &nodes, &paths.steps, end))
+            .filter(|other| other.text() != best_text);
+        Ok(std::iter::once(best).chain(others).collect())
+    }
+
+    fn best<'a>(
+        &'a self,
+        context: &str,
+        keys: &'a str,
+    ) -> Result<(Vec<Node<'a>>, Conversion), UnsupportedKey> {
         if let Some(key) = keys.chars().find(|c| !matches!(c, ' '..='~')) {
             return Err(UnsupportedKey(key));
         }
         let mut nodes = self.nodes(keys);
         let first = self.shortest_path(keys, &nodes);
-        if self.discount_by_topic(context, keys, &first, &mut nodes) {
-            Ok(self.shortest_path(keys, &nodes))
+        let best = if self.discount_by_topic(context, keys, &first, &mut nodes) {
+            self.shortest_path(keys, &nodes)
         } else {
-            Ok(first)
-        }
+            first
+        };
+        Ok((nodes, best))
     }
 
     fn discount_by_topic(
@@ -209,6 +268,7 @@ impl Converter {
                 right: word.right,
                 cost: word.cost,
                 surface: word.surface,
+                reading: word.reading,
                 kind: Kind::Japanese,
                 from_dictionary: true,
                 topic_discount: 0,
@@ -240,8 +300,18 @@ impl Converter {
     }
 
     fn shortest_path(&self, keys: &str, nodes: &[Node<'_>]) -> Conversion {
+        let paths = self.paths::<()>(keys, nodes);
+        let &(_, end) = paths
+            .ends
+            .iter()
+            .min_by_key(|(_, arrival)| arrival.cost)
+            .expect("どの打鍵も、記号かかなか英字として必ず経路に入る");
+        trace(keys, nodes, &paths.steps, end)
+    }
+
+    fn paths<T: Spelled>(&self, keys: &str, nodes: &[Node<'_>]) -> Paths<T> {
         debug_assert!(nodes.is_sorted_by_key(|node| node.start));
-        let mut arrivals: Vec<Arrivals> = vec![BTreeMap::new(); keys.len() + 1];
+        let mut arrivals: Vec<Arrivals<T>> = vec![BTreeMap::new(); keys.len() + 1];
         let origin = Arrival {
             cost: 0,
             last_step: None,
@@ -250,6 +320,7 @@ impl Converter {
             kind: Kind::Symbol,
             right: SENTENCE_EDGE,
             history: History::default(),
+            text: T::default(),
         };
         arrivals[0].insert(sentence_start, origin);
 
@@ -258,11 +329,12 @@ impl Converter {
         for group in nodes.chunk_by(|a, b| a.start == b.start) {
             let states = cheapest(std::mem::take(&mut arrivals[group[0].start]));
             for node in group {
-                for (history, best) in self.cheapest_extensions(&states, node) {
+                for ((history, text), best) in self.cheapest_extensions(&states, node) {
                     let state = State {
                         kind: node.kind,
                         right: node.right,
                         history,
+                        text,
                     };
                     let known = arrivals[node.end].get(&state);
                     if known.is_none_or(|known| best.cost < known.cost) {
@@ -281,41 +353,26 @@ impl Converter {
             }
         }
 
-        let last = cheapest(std::mem::take(&mut arrivals[keys.len()]))
+        let ends = cheapest(std::mem::take(&mut arrivals[keys.len()]))
             .into_iter()
             .filter_map(|(state, arrival)| {
                 let connection = self.connection(&state, Kind::Symbol, SENTENCE_EDGE)?;
-                Some(Arrival {
+                let end = Arrival {
                     cost: arrival.cost + connection,
                     ..arrival
-                })
+                };
+                Some((state.text, end))
             })
-            .min_by_key(|arrival| arrival.cost)
-            .expect("どの打鍵も、記号かかなか英字として必ず経路に入る");
-        let mut segments = Vec::new();
-        let mut next = last.last_step;
-        while let Some(step) = next {
-            let node = &nodes[steps[step].node];
-            segments.push(Segment {
-                keys: keys[node.start..node.end].to_owned(),
-                surface: node.surface.to_owned(),
-                kind: node.kind,
-            });
-            next = steps[step].previous;
-        }
-        segments.reverse();
-        Conversion {
-            segments,
-            cost: last.cost,
-        }
+            .collect();
+        Paths { steps, ends }
     }
 
-    fn cheapest_extensions<'a>(
+    fn cheapest_extensions<'a, T: Spelled>(
         &self,
-        states: &[(State<'a>, Arrival)],
+        states: &[(State<'a, T>, Arrival)],
         node: &Node<'a>,
-    ) -> Vec<(History<'a>, Arrival)> {
-        let mut extended: Vec<(History, Arrival)> = Vec::new();
+    ) -> Vec<((History<'a>, T), Arrival)> {
+        let mut extended: Vec<((History, T), Arrival)> = Vec::new();
         for &(state, arrival) in states {
             let Some(connection) = self.connection(&state, node.kind, node.left) else {
                 continue;
@@ -332,16 +389,17 @@ impl Converter {
                 cost: arrival.cost + added - node.topic_discount,
                 ..arrival
             };
-            match extended.iter_mut().find(|(known, _)| *known == history) {
+            let key = (history, state.text.then(node.surface));
+            match extended.iter_mut().find(|(known, _)| *known == key) {
                 Some((_, known)) if total.cost < known.cost => *known = total,
                 Some(_) => {}
-                None => extended.push((history, total)),
+                None => extended.push((key, total)),
             }
         }
         extended
     }
 
-    fn connection(&self, previous: &State<'_>, kind: Kind, left: PosId) -> Option<i32> {
+    fn connection<T>(&self, previous: &State<'_, T>, kind: Kind, left: PosId) -> Option<i32> {
         match (previous.kind, kind) {
             (Kind::English, Kind::English) => None,
             (Kind::English, Kind::Space) | (Kind::Space, _) => Some(0),
@@ -351,7 +409,27 @@ impl Converter {
     }
 }
 
-fn cheapest(arrivals: Arrivals<'_>) -> Vec<(State<'_>, Arrival)> {
+fn trace(keys: &str, nodes: &[Node<'_>], steps: &[Step], end: Arrival) -> Conversion {
+    let mut segments = Vec::new();
+    let mut next = end.last_step;
+    while let Some(step) = next {
+        let node = &nodes[steps[step].node];
+        segments.push(Segment {
+            keys: keys[node.start..node.end].to_owned(),
+            reading: node.reading.to_owned(),
+            surface: node.surface.to_owned(),
+            kind: node.kind,
+        });
+        next = steps[step].previous;
+    }
+    segments.reverse();
+    Conversion {
+        segments,
+        cost: end.cost,
+    }
+}
+
+fn cheapest<T>(arrivals: Arrivals<'_, T>) -> Vec<(State<'_, T>, Arrival)> {
     let mut states: Vec<_> = arrivals.into_iter().collect();
     states.sort_by_key(|(_, arrival)| arrival.cost);
     states.truncate(BEAM_WIDTH);
@@ -391,6 +469,7 @@ fn non_letter(keys: &str, start: usize) -> Option<Node<'_>> {
         right: pos,
         cost: 0,
         surface,
+        reading: surface,
         kind,
         from_dictionary: false,
         topic_discount: 0,
@@ -415,6 +494,7 @@ impl<'a> Node<'a> {
             right: NOUN,
             cost,
             surface,
+            reading: surface,
             kind,
             from_dictionary: false,
             topic_discount: 0,
@@ -711,5 +791,49 @@ mod tests {
         );
         let old_context = format!("教授{}", "。".repeat(200));
         assert_eq!(text(&lecture(), &old_context, "kouen"), "公園");
+    }
+
+    fn candidate_texts(converter: &Converter, context: &str, keys: &str) -> Vec<String> {
+        let found = converter.candidates(context, keys).unwrap();
+        found.iter().map(Conversion::text).collect()
+    }
+
+    #[test]
+    fn candidates_differ_in_spelling_and_come_cheapest_first() {
+        let words = "はし 1 1 3000 橋\nはし 1 1 3200 箸\nは 1 1 9000 箸\nし 1 1 0 \nを 1 1 0 を";
+        let found = converter(words).candidates("", "hashiwo").unwrap();
+        assert_eq!(found[0].text(), "橋を");
+        assert_eq!(found[1].text(), "箸を");
+        assert!(found.is_sorted_by_key(|conversion| conversion.cost));
+        let texts: BTreeSet<_> = found.iter().map(Conversion::text).collect();
+        assert_eq!(texts.len(), found.len());
+    }
+
+    #[test]
+    fn the_first_candidate_is_the_conversion() {
+        let with_sequence = with_sequences(HASHI, hashi_sequences());
+        for (converter, context) in [(&with_sequence, ""), (&lecture(), "教授が来た。")] {
+            for keys in ["", "hashidetaberu", "kouen", "made in PR 1.5."] {
+                let found = converter.candidates(context, keys).unwrap();
+                assert_eq!(
+                    found[0],
+                    converter.convert(context, keys).unwrap(),
+                    "{keys}"
+                );
+            }
+        }
+        assert_eq!(candidate_texts(&lecture(), "教授", "kouen")[0], "講演");
+        assert_eq!(
+            converter("").candidates("", "あ"),
+            Err(UnsupportedKey('あ'))
+        );
+    }
+
+    #[test]
+    fn segments_keep_how_each_word_reads() {
+        let words = "きょうは 1 1 0 今日は";
+        let conversion = converter(words).convert("", "kyouhaPR made.").unwrap();
+        let readings: Vec<_> = conversion.segments.iter().map(|s| &*s.reading).collect();
+        assert_eq!(readings, ["きょうは", "PR", " ", "made", "。"]);
     }
 }
