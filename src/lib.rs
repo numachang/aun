@@ -1,6 +1,7 @@
 mod composer;
 mod convert;
 mod dictionary;
+mod form;
 mod format;
 mod gguf;
 mod gpt2;
@@ -17,5 +18,6 @@ pub use composer::{
 };
 pub use convert::{Conversion, Converter, Kind, Segment, UnsupportedKey};
 pub use dictionary::{Dictionary, Sources};
+pub use form::Form;
 pub use meanings::{Entry as MeaningEntry, Meanings};
 pub use rescore::Rescorer;

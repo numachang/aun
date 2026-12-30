@@ -1,4 +1,4 @@
-use aun::Key;
+use aun::{Form, Key};
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 
@@ -107,8 +107,11 @@ fn translate(key: VIRTUAL_KEY, modifiers: Modifiers, character: Option<char>) ->
         (VK_ESCAPE, _) => Key::Escape,
         (VK_BACK, _) => Key::Backspace,
         (VK_DELETE, _) => Key::Delete,
-        (VK_F6, _) => Key::ToKana,
-        (VK_F10, _) => Key::ToLetters,
+        (VK_F6, _) => Key::To(Form::Hiragana),
+        (VK_F7, _) => Key::To(Form::Katakana),
+        (VK_F8, _) => Key::To(Form::HalfKatakana),
+        (VK_F9, _) => Key::To(Form::WideLetters),
+        (VK_F10, _) => Key::To(Form::Letters),
         _ => match character {
             Some(character) if !character.is_control() => Key::Char(character),
             _ => Key::Other,
@@ -172,8 +175,11 @@ mod tests {
             (VK_RIGHT, SHIFT, None, Some(Key::ShiftRight)),
             (VK_UP, NONE, None, Some(Key::Up)),
             (VK_DOWN, NONE, None, Some(Key::Down)),
-            (VK_F6, NONE, None, Some(Key::ToKana)),
-            (VK_F10, NONE, None, Some(Key::ToLetters)),
+            (VK_F6, NONE, None, Some(Key::To(Form::Hiragana))),
+            (VK_F7, NONE, None, Some(Key::To(Form::Katakana))),
+            (VK_F8, NONE, None, Some(Key::To(Form::HalfKatakana))),
+            (VK_F9, NONE, None, Some(Key::To(Form::WideLetters))),
+            (VK_F10, NONE, None, Some(Key::To(Form::Letters))),
             (VK_F5, NONE, None, Some(Key::Other)),
             (VK_TAB, NONE, Some('\t'), Some(Key::Other)),
             (VK_HOME, NONE, None, Some(Key::Other)),

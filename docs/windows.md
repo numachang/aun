@@ -53,7 +53,7 @@ pub enum Key {
     Char(char),
     Space, ShiftSpace, Enter, Escape, Backspace, Delete,
     Left, Right, Up, Down, ShiftLeft, ShiftRight,
-    ToKana, ToLetters, // F6、F10
+    To(Form), // F6〜F10。ひらがな、カタカナ、半角カタカナ、全角英字、半角英字
     Other, // CtrlやAltとの組み合わせを含む、ほかのキー
 }
 

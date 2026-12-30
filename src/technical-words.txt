@@ -43,6 +43,7 @@ html
 http
 https
 ide
+ime
 iphone
 javascript
 jira

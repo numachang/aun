@@ -79,3 +79,4 @@
 {"keys":"ssh nas","context":"","expected":"ssh nas","tags":["mixed"]}
 {"keys":"mottokakkoyokunaranai?","context":"","expected":"もっとかっこよくならない？","tags":["mixed"]}
 {"keys":"really?","context":"","expected":"really?","tags":["mixed"]}
+{"keys":"atarasiiimewotamesu.","context":"","expected":"新しいimeを試す。","tags":["mixed"]}
