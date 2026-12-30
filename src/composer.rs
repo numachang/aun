@@ -1,5 +1,3 @@
-//! 確定前の入力の状態。キーを受け取り、確定する文字列と画面に出すものを返す。
-
 use std::collections::BTreeSet;
 use std::mem;
 use std::ops::Range;
@@ -76,7 +74,6 @@ pub struct CandidatesView<'a> {
 #[derive(Default)]
 pub struct Composer {
     state: State,
-    /// 直近の確定文。アプリから直前の文章を取れないときに使う。
     committed: String,
 }
 
@@ -88,7 +85,6 @@ enum State {
     Choosing(Input, Choice),
 }
 
-/// 空でない入力。
 struct Input {
     keys: String,
     context: String,
@@ -96,7 +92,6 @@ struct Input {
     phrases: Vec<Phrase>,
 }
 
-/// 文節。選んだり直したりする単位。
 struct Phrase {
     keys: Range<usize>,
     words: Vec<Segment>,
@@ -104,7 +99,6 @@ struct Phrase {
 }
 
 impl Phrase {
-    /// 記号と空白だけの文節は、飛ばして選ぶ。
     fn is_selectable(&self) -> bool {
         self.words.iter().any(|word| {
             !matches!(word.kind, Kind::Space | Kind::Symbol)
@@ -116,7 +110,7 @@ impl Phrase {
 struct Choice {
     focus: usize,
     list: Option<List>,
-    /// Escで戻す、選び始める前の固定。
+    /// 選び始める前の固定。Escで戻す。
     restore: Vec<Fixed>,
 }
 
@@ -140,7 +134,7 @@ impl Composer {
         !self.is_empty() || matches!(key, Key::Char(c) if starts_input(c))
     }
 
-    /// `context`は、カーソルの直前にある文章。入力を始めるときにだけ呼ぶ。
+    /// `context`は、カーソルの直前にある文章。入力がないところから始めるときにだけ呼ぶ。
     /// アプリから取れなければ`None`を返すと、直近の確定文を使う。
     pub fn press(
         &mut self,
@@ -301,7 +295,6 @@ fn append(converter: &Converter, mut input: Input, key: char) -> (State, Respons
     (State::Typing(input), USED)
 }
 
-/// 確定して、`key`から次の入力を始める。入力を始めないキーは、アプリに渡す。
 fn commit_and_start(converter: &Converter, input: Input, key: char) -> (State, Response) {
     let text = input.text();
     if !starts_input(key) {
@@ -351,7 +344,6 @@ impl Choice {
         self.list = None;
     }
 
-    /// 一覧を開く。開いていれば、隣の候補を選ぶ。
     fn step(&mut self, converter: &Converter, input: &mut Input, direction: Direction) {
         let Some(list) = &mut self.list else {
             self.list = Some(List {
@@ -398,7 +390,6 @@ impl Input {
         self.previous_focus(self.phrases.len())
     }
 
-    /// `at`より前で、いちばん近い選べる文節。なければ`at`のまま。
     fn previous_focus(&self, at: usize) -> usize {
         let selectable = |&at: &usize| self.phrases[at].is_selectable();
         (0..at)
@@ -406,7 +397,6 @@ impl Input {
             .unwrap_or(at.min(self.phrases.len() - 1))
     }
 
-    /// `at`より後で、いちばん近い選べる文節。なければ`at`のまま。
     fn next_focus(&self, at: Option<usize>) -> usize {
         let selectable = |&at: &usize| self.phrases[at].is_selectable();
         (at.map_or(0, |at| at + 1)..self.phrases.len())
@@ -415,7 +405,6 @@ impl Input {
             .unwrap_or(0)
     }
 
-    /// Spaceが空白になるか。ならなければ、候補を選び始める。
     fn takes_space(&self) -> bool {
         let mut words = self.phrases.iter().flat_map(|phrase| &phrase.words);
         words
@@ -425,7 +414,6 @@ impl Input {
             || words.all(|word| word.kind != Kind::Japanese)
     }
 
-    /// 最後の打鍵を消す。打鍵がなくなれば`false`。
     fn pop(&mut self, converter: &Converter) -> bool {
         self.keys.pop();
         if self.keys.is_empty() {
@@ -436,7 +424,6 @@ impl Input {
         true
     }
 
-    /// 打鍵の範囲を固定して解き直し、その範囲の文節の番号を返す。重なる固定は捨てる。
     fn fix(
         &mut self,
         converter: &Converter,
@@ -453,7 +440,6 @@ impl Input {
             .partition_point(|phrase| phrase.keys.start < start)
     }
 
-    /// 文節を`words`に固定して解き直し、その文節の番号を返す。
     fn rewrite(&mut self, converter: &Converter, at: usize, words: Vec<Segment>) -> usize {
         self.fix(converter, self.phrases[at].keys.clone(), Some(words))
     }
@@ -466,7 +452,6 @@ impl Input {
         self.fix(converter, keys.start..end, None)
     }
 
-    /// 文節を打鍵どおりの英字にした語。
     fn letters(&self, at: usize) -> Segment {
         let keys = &self.keys[self.phrases[at].keys.clone()];
         Segment {
@@ -477,7 +462,6 @@ impl Input {
         }
     }
 
-    /// 文節をひらがなにした語。ローマ字で読めなければ`None`。
     fn kana(&self, at: usize) -> Option<Segment> {
         let reading: String = self.phrases[at]
             .words
@@ -495,7 +479,6 @@ impl Input {
         })
     }
 
-    /// 文節の候補。今の表記、安い順の変換、ひらがな、カタカナ、打鍵どおりの順で、同じ表記は除く。
     fn candidates(&self, converter: &Converter, at: usize) -> Vec<Candidate> {
         let phrase = &self.phrases[at];
         let others_as_shown: Vec<_> = self
@@ -533,7 +516,6 @@ impl Input {
     }
 }
 
-/// `keys`の範囲で始まる語。
 fn within(words: Vec<Segment>, keys: &Range<usize>) -> Vec<Segment> {
     let mut at = 0;
     words
@@ -546,8 +528,6 @@ fn within(words: Vec<Segment>, keys: &Range<usize>) -> Vec<Segment> {
         .collect()
 }
 
-/// 語を文節にまとめる。固定した範囲は1つの文節。
-/// ほかでは、ひらがなで書く日本語の語を、前の日本語の文節に付ける。
 fn group(words: Vec<Segment>, fixed: &[Fixed]) -> Vec<Phrase> {
     let mut phrases: Vec<Phrase> = Vec::new();
     let mut start = 0;
@@ -579,7 +559,6 @@ fn group(words: Vec<Segment>, fixed: &[Fixed]) -> Vec<Phrase> {
     phrases
 }
 
-/// かな1つ分長くした終わり。かなで読めなければ1打鍵分。
 fn longer_end(keys: &str, end: usize) -> usize {
     let rest = &keys[end..];
     if rest.is_empty() {
@@ -588,7 +567,6 @@ fn longer_end(keys: &str, end: usize) -> usize {
     end + first_kana(rest).map_or(1, |kana| kana.key_count)
 }
 
-/// かな1つ分短くした終わり。かなで区切れなければ1打鍵分で、空にはしない。
 fn shorter_end(keys: &str, phrase: &Range<usize>) -> usize {
     let text = &keys[phrase.clone()];
     let mut at = 0;
@@ -650,17 +628,14 @@ mod tests {
         Converter::new(open(sources, vectors))
     }
 
-    /// 「教授」が前にあると、「こうえん」が「講演」になる辞書。
     fn lecture() -> Converter {
-        let words = format!("{WORDS}\nゐ 1 1 0 雨");
         let vectors = "3 3\n教授 1 0 0\n講演 1 0.5 0\n公園 0 1 0\n";
-        converter_with(&words, "", vectors)
+        converter_with(WORDS, "", vectors)
     }
 
     struct Session {
         converter: Converter,
         composer: Composer,
-        /// アプリが返す、カーソルの直前の文章。
         context: Option<String>,
     }
 
@@ -683,7 +658,6 @@ mod tests {
                 .press(&self.converter, || context.clone(), key)
         }
 
-        /// 空白はSpaceキー、ほかは文字のキーとして打つ。
         fn enter(mut self, keys: &str) -> Self {
             for key in keys.chars() {
                 let key = match key {
@@ -702,7 +676,6 @@ mod tests {
             self
         }
 
-        /// 文節を`|`で区切り、選んでいる文節を`[]`で囲む。
         fn shown(&self) -> String {
             let phrases: Vec<_> = (self.composer.view().phrases.iter())
                 .map(|phrase| match phrase.focused {
@@ -720,7 +693,6 @@ mod tests {
             })
         }
 
-        /// 画面に出ているものすべて。
         fn screen(&self) -> (String, Option<(Vec<String>, usize)>) {
             (self.shown(), self.list())
         }
@@ -923,7 +895,6 @@ mod tests {
         assert_eq!(chosen.shown(), "[公園では]|nasu");
     }
 
-    /// `n`だけでも「ん」と読めるが、な行の前では区切りにしない。
     #[test]
     fn resizing_does_not_split_a_syllable_that_starts_with_n() {
         let session = session("watashino").then(&[Key::Left]);
@@ -1139,7 +1110,6 @@ mod tests {
         assert_eq!(session.enter("ouen").shown(), "講演");
     }
 
-    /// xorshift。同じ種から同じ列を作る。
     struct Random(u64);
 
     impl Random {
@@ -1178,7 +1148,6 @@ mod tests {
     #[test]
     fn random_keys_never_lose_input() {
         let chars: Vec<char> = "aaiiuueeooknnnsthmyrwgPR1.,- /".chars().collect();
-        // 確定したり消したりするキーは、たまにだけ打つ。
         let rare = [Key::Enter, Key::Escape, Key::Other, Key::Char('あ')];
         let often = KEYS.into_iter().filter(|key| !rare.contains(key));
         let often: Vec<_> = often.collect();

@@ -73,19 +73,16 @@ pub struct Converter {
     dictionary: Dictionary,
 }
 
-/// 利用者が直した打鍵の範囲。どの経路の語も、この両端をまたがない。
+/// 打鍵の範囲。どの経路の語も、この両端をまたがない。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Fixed {
     pub keys: Range<usize>,
-    /// `None`なら両端の区切りだけが決まっている。`Some`なら、範囲はこの語の並びになる。
+    /// `None`なら区切りだけが決まっている。`Some`なら、範囲をこの語の並びで書く。
     pub words: Option<Vec<Segment>>,
 }
 
-/// [`Fixed`]を並べたものを、ノードに当てはめやすくした形。
 struct Limits<'a> {
-    /// どのノードもまたげない位置。
     walls: BTreeSet<usize>,
-    /// 語が決まっている範囲。打鍵の順。
     words: Vec<(Range<usize>, &'a Segment)>,
 }
 
@@ -141,7 +138,6 @@ struct Node<'a> {
     from_dictionary: bool,
     word: Option<WordId>,
     topic_discount: i32,
-    /// 直した区切りの直後で始まる。
     after_wall: bool,
 }
 
@@ -308,7 +304,7 @@ impl<'a> Tables<'a> {
                     UNKNOWN_KANA_COST,
                 ));
             }
-            // 英字の並びと数字は、直した区切りで終わりにする。そうしないと、区切りまで届くノードがない。
+            // 数字と長い英字の並びは途中で切ったノードを作らないので、区切りで終わりにする。
             let within = &keys[..limits.wall_after(start).unwrap_or(keys.len())];
             self.push_english(within, start, &mut nodes);
             nodes.extend(non_letter(within, start));
@@ -448,7 +444,6 @@ impl<'a> Tables<'a> {
         let mut extended: Vec<((History, T), Arrival)> = Vec::new();
         for &(state, arrival) in states {
             let connection = self.connection(&state, node.kind, node.left);
-            // 直した区切りでは、英語の直後に英語が来てよい。
             let Some(connection) = connection.or(node.after_wall.then_some(0)) else {
                 continue;
             };
@@ -481,7 +476,6 @@ impl<'a> Tables<'a> {
     }
 }
 
-/// 直した区切りをまたぐノードと、決まった語と違うノードを除き、ない語は足す。
 fn apply<'a>(limits: &Limits<'a>, nodes: &mut Vec<Node<'a>>) {
     nodes.retain(|node| limits.allows(node));
     let missing: Vec<_> = limits
@@ -527,7 +521,6 @@ fn trace(keys: &str, nodes: &[Node<'_>], steps: &[Step], end: Arrival) -> Conver
     }
 }
 
-/// 日本語がなく英語がある入力では、`.`と`,`を打ったまま書く。
 fn keep_ascii_punctuation(segments: &mut [Segment]) {
     let has = |kind| segments.iter().any(|segment| segment.kind == kind);
     if has(Kind::Japanese) || !has(Kind::English) {
@@ -1009,7 +1002,6 @@ mod tests {
         }
     }
 
-    /// 語の両端の打鍵位置。
     fn boundaries(conversion: &Conversion) -> BTreeSet<usize> {
         let mut at = 0;
         let ends = conversion.segments.iter().map(|segment| {

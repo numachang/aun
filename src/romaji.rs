@@ -80,7 +80,6 @@ pub(crate) fn kana_at(keys: &str, at: usize) -> Vec<Kana> {
     found
 }
 
-/// 普通に読むときの先頭のかな。長いものを選ぶが、母音かyの前の`nn`は、1打鍵を「ん」にする。
 pub(crate) fn first_kana(keys: &str) -> Option<Kana> {
     let n_starts_a_syllable = keys
         .strip_prefix("nn")
@@ -93,7 +92,6 @@ pub(crate) fn first_kana(keys: &str) -> Option<Kana> {
     }
 }
 
-/// 打鍵列を普通のひらがなで読む。ローマ字でない部分があれば`None`。
 pub(crate) fn read(mut keys: &str) -> Option<String> {
     let mut text = String::new();
     while !keys.is_empty() {
