@@ -124,19 +124,19 @@ cargo test
 
 [Windows版の入力部分](windows.md)は、`windows/`にあります。Windowsだけでビルドできます。
 
-1. DLL（`target/release/aun_windows.dll`）を作る
+1. 本体のDLL（`aun_windows.dll`）と、Windowsに登録する入口のDLL（`aun_entry.dll`）を、`target/release/`に作る
 
    ```sh
-   cargo build --release -p aun-windows
+   cargo build --release -p aun-windows -p aun-entry
    ```
 
 2. テストする。DLLを登録せずに、画面に出ない専用のデスクトップで、本物のTSFの文書に打つ。PCの設定、画面、フォーカスには触れない
 
    ```sh
-   cargo test -p aun-windows
+   cargo test -p aun-windows -p aun-entry
    ```
 
-DLLは、同じフォルダーの`aun.dict`を読みます。なければ、すべてのキーをアプリに渡します。
+本体のDLLは、同じフォルダーの`aun.dict`を読みます。なければ、すべてのキーをアプリに渡します。
 
 Visual C++のランタイムが入っていないPCでも読み込めるように、ランタイムをDLLに含めます（[.cargo/config.toml](../.cargo/config.toml)の`crt-static`）。環境変数`RUSTFLAGS`を使うとこの設定が無視され、DLLのビルドが止まります。
 

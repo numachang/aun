@@ -4,6 +4,7 @@ aunをWindowsのIMEとして登録する、解除する、残りがないか確�
 
 .DESCRIPTION
 register   DLLと辞書をC:\Program Files\aunに置き、IMEとして登録する。登録してあれば、新しい版に入れ替える。PCの設定を変える。
+           開いているアプリも、次に前面に来たときに新しい版になる。入口のDLLが変わったときだけは、開き直しが要る。
 unregister 登録を解除し、置いたファイルを消す。PCの設定を変える。
 check      登録とファイルが残っていないか調べる。何も変えない。
 
@@ -24,6 +25,10 @@ $ClassKey = "HKLM:\SOFTWARE\Classes\CLSID\$Service\InprocServer32"
 $UserKey = "HKCU:\Software\Microsoft\CTF\TIP\$Service"
 $Installed = Join-Path $env:ProgramFiles 'aun'
 $Source = Join-Path $PSScriptRoot 'aun'
+$EntryName = 'aun_entry.dll'
+$ServiceName = 'aun_windows.dll'
+# 入口のDLLが読む、使う版のフォルダー名。
+$Current = Join-Path $Installed 'current.txt'
 
 function Assert-Administrator {
     $user = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
@@ -80,15 +85,22 @@ function Get-InstalledFiles {
     }
 }
 
-function Register-Aun {
-    $versions = @(Get-ChildItem -LiteralPath $Source -Directory)
-    if ($versions.Count -ne 1) {
-        throw "$Source に、版のフォルダーが1つだけ要ります。"
+function Get-RegisteredDll {
+    if (Test-Path -LiteralPath $ClassKey) {
+        (Get-Item -LiteralPath $ClassKey).GetValue('')
     }
-    $target = Join-Path $Installed $versions[0].Name
-    $dll = Join-Path $target 'aun_windows.dll'
+}
+
+# 指定したDLLが入ったフォルダーを、同じ名前で置き、置いた場所を返す。
+function Install-Folder([string]$Dll) {
+    $folders = @(Get-ChildItem -LiteralPath $Source -Directory |
+        Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName $Dll) })
+    if ($folders.Count -ne 1) {
+        throw "$Source に、$Dll の入ったフォルダーが1つだけ要ります。"
+    }
+    $target = Join-Path $Installed $folders[0].Name
     New-Item -ItemType Directory -Force -Path $target | Out-Null
-    foreach ($file in Get-ChildItem -LiteralPath $versions[0].FullName -File) {
+    foreach ($file in Get-ChildItem -LiteralPath $folders[0].FullName -File) {
         $copy = Join-Path $target $file.Name
         $isSame = (Test-Path -LiteralPath $copy) -and
             (Get-FileHash -LiteralPath $copy).Hash -eq (Get-FileHash -LiteralPath $file.FullName).Hash
@@ -96,22 +108,51 @@ function Register-Aun {
             Copy-Item -LiteralPath $file.FullName -Destination $copy
         }
     }
-    $code = Invoke-Regsvr32 '/s', "`"$dll`""
-    if ($code -ne 0) {
-        try { Unregister-Aun } catch { Write-Warning $_ }
-        throw "登録に失敗しました（regsvr32の終了コード: $code）。checkで、残りがないか確かめてください。"
+    $target
+}
+
+# 開いているアプリがいつ読んでも、前の版か新しい版のどちらかが書いてあるようにする。
+function Set-CurrentVersion([string]$Version) {
+    if (Test-Path -LiteralPath $Current) {
+        $new = "$Current.new"
+        [IO.File]::WriteAllText($new, $Version)
+        [IO.File]::Replace($new, $Current, [NullString]::Value)
+    } else {
+        [IO.File]::WriteAllText($Current, $Version)
     }
-    if (-not (Set-InputTip)) {
-        Write-Warning '入力方式の一覧に加えられませんでした。設定の「時刻と言語」の「言語と地域」で、日本語にaunを加えてください。'
+}
+
+function Register-Aun {
+    $service = Install-Folder $ServiceName
+    # 入口のフォルダー名は中身で決まる。同じなら、登録してあるものを使い続ける。
+    $registered = Get-RegisteredDll
+    $folder = Install-Folder $EntryName
+    $entry = Join-Path $folder $EntryName
+    Set-CurrentVersion (Split-Path -Leaf $service)
+    if ($registered -eq $entry) {
+        "新しい版に入れ替えました: $service"
+        '開いているアプリも、次に前面に来たときに新しい版になります。'
+    } else {
+        $code = Invoke-Regsvr32 '/s', "`"$entry`""
+        if ($code -ne 0) {
+            try { Unregister-Aun } catch { Write-Warning $_ }
+            throw "登録に失敗しました（regsvr32の終了コード: $code）。checkで、残りがないか確かめてください。"
+        }
+        if (-not (Set-InputTip)) {
+            Write-Warning '入力方式の一覧に加えられませんでした。設定の「時刻と言語」の「言語と地域」で、日本語にaunを加えてください。'
+        }
+        "登録しました: $service"
+        if ($registered) {
+            '入口のDLLが変わりました。開いているアプリは、開き直すと新しい版になります。'
+        }
     }
-    Remove-Files (Get-ChildItem -LiteralPath $Installed -Directory | Where-Object FullName -ne $target)
-    "登録しました: $dll"
+    Remove-Files (Get-ChildItem -LiteralPath $Installed -Directory | Where-Object FullName -notin $service, $folder)
 }
 
 # 使用中のDLLと辞書は消せずに残る。次の登録か解除で消す。
 function Remove-Files([IO.DirectoryInfo[]]$Folders) {
     foreach ($folder in $Folders) {
-        foreach ($name in 'aun_windows.dll', 'aun.dict') {
+        foreach ($name in $EntryName, $ServiceName, 'aun.dict') {
             $file = Join-Path $folder.FullName $name
             Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue
         }
@@ -126,11 +167,9 @@ function Unregister-Aun {
         Write-Warning '入力方式の一覧から外せませんでした。'
     }
     $dlls = @()
-    if (Test-Path -LiteralPath $ClassKey) {
-        $dlls += (Get-Item -LiteralPath $ClassKey).GetValue('')
-    }
+    $dlls += Get-RegisteredDll
     if (Test-Path -LiteralPath $Installed) {
-        $dlls += Get-ChildItem -LiteralPath $Installed -Recurse -Filter aun_windows.dll | ForEach-Object FullName
+        $dlls += Get-ChildItem -LiteralPath $Installed -Recurse -Filter $EntryName | ForEach-Object FullName
     }
     $dll = $dlls | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
     if ($dll) {
@@ -145,6 +184,7 @@ function Unregister-Aun {
         Remove-Item -LiteralPath $UserKey -Recurse
     }
     if (Test-Path -LiteralPath $Installed) {
+        Remove-Item -LiteralPath $Current -ErrorAction SilentlyContinue
         Remove-Files (Get-ChildItem -LiteralPath $Installed -Directory)
         if (-not (Get-ChildItem -LiteralPath $Installed -Force)) {
             Remove-Item -LiteralPath $Installed

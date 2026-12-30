@@ -28,7 +28,7 @@ function Invoke-Step([string]$Title, [scriptblock]$Run) {
 
 # 決めた場所だけでなく、レジストリの全体を探す。時間がかかるので、同時に走らせる。
 function Find-Everywhere {
-    $searches = foreach ($word in $service, 'aun_windows') {
+    $searches = foreach ($word in $service, 'aun_entry') {
         foreach ($hive in 'HKLM\SOFTWARE', 'HKCU', 'HKU\.DEFAULT') {
             Start-Job -ArgumentList $hive, $word {
                 param($hive, $word)
@@ -57,7 +57,7 @@ function Test-Load {
 `$type = [Type]::GetTypeFromCLSID('$service')
 `$object = [Activator]::CreateInstance(`$type)
 '作れました: ' + `$object.GetType().FullName
-(Get-Process -Id `$PID).Modules | Where-Object ModuleName -eq 'aun_windows.dll' | ForEach-Object FileName
+(Get-Process -Id `$PID).Modules | Where-Object ModuleName -eq 'aun_entry.dll' | ForEach-Object FileName
 "@ 2>&1 | ForEach-Object { "$_" }
 }
 

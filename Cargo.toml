@@ -1,5 +1,5 @@
 [workspace]
-members = ["windows"]
+members = ["windows", "windows/entry"]
 # WindowsのDLLは、Macではビルドできない。
 default-members = ["."]
 

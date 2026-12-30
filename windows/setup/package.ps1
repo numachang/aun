@@ -25,9 +25,12 @@ function Invoke-Checked([string]$Program, [string[]]$Arguments) {
 Push-Location $root
 try {
     $metadata = Invoke-Checked cargo 'metadata', '--no-deps', '--format-version', '1' | ConvertFrom-Json
-    $features = if ($Trace) { '--features', 'trace' } else { @() }
-    Invoke-Checked cargo (@('build', '--release', '-p', 'aun-windows') + $features)
+    $features = if ($Trace) { '--features', 'aun-windows/trace' } else { @() }
+    Invoke-Checked cargo (@('build', '--release', '-p', 'aun-windows', '-p', 'aun-entry') + $features)
     $commit = Invoke-Checked git 'rev-parse', '--short', 'HEAD'
+    # ビルドのたびにDLLの中身は少し変わるので、ソースで名前を決める。
+    $entrySources = Invoke-Checked git 'rev-parse', 'HEAD:windows/entry/src', 'HEAD:windows/src/guard.rs'
+    $entrySource = ($entrySources | ForEach-Object { $_.Substring(0, 7) }) -join '-'
 } finally {
     Pop-Location
 }
@@ -36,12 +39,15 @@ $version = ($metadata.packages | Where-Object name -eq 'aun-windows').version
 $trial = Join-Path $metadata.target_directory 'aun-trial'
 $package = Join-Path $trial 'package'
 $files = Join-Path $package "aun\$version-$commit$(if ($Trace) { '-trace' })"
+$entry = Join-Path $package "aun\entry-$entrySource"
 $log = Join-Path $trial 'log'
 New-Item -ItemType Directory -Force -Path $package, $log | Out-Null
 # このフォルダーを開いているPowerShellがあると、フォルダー自体は消せない。
 Get-ChildItem -LiteralPath $package | Remove-Item -Recurse
-New-Item -ItemType Directory -Path $files | Out-Null
-Copy-Item -LiteralPath (Join-Path $metadata.target_directory 'release\aun_windows.dll'), $dictionary -Destination $files
+New-Item -ItemType Directory -Path $files, $entry | Out-Null
+$release = Join-Path $metadata.target_directory 'release'
+Copy-Item -LiteralPath (Join-Path $release 'aun_windows.dll'), $dictionary -Destination $files
+Copy-Item -LiteralPath (Join-Path $release 'aun_entry.dll') -Destination $entry
 foreach ($name in 'setup.ps1', 'trial.ps1', 'trace.ps1', 'fields.ps1', 'fields.html') {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination $package
 }

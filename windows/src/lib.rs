@@ -1,4 +1,4 @@
-//! WindowsのTSF（Text Services Framework）から使う、aunのDLL。
+//! WindowsのTSF（Text Services Framework）から使う、aunの本体のDLL。入口のDLL（`aun_entry.dll`）が読み込む。
 //!
 //! # `unsafe`の前提
 //!
@@ -11,7 +11,6 @@ mod document;
 pub mod guard;
 mod keys;
 pub mod popup;
-mod register;
 pub mod service;
 pub mod theme;
 mod trace;
@@ -37,14 +36,14 @@ use windows_core::{
     BOOL, Error, GUID, HRESULT, IUnknown, Interface, PCWSTR, Ref, Result, implement,
 };
 
-pub use register::TEXT_SERVICE;
-
 use guard::catch;
 use service::TextService;
 
 #[cfg(not(target_feature = "crt-static"))]
 compile_error!("Visual C++のランタイムがないPCでも読み込めるように、crt-staticを付けてビルドする");
 
+/// 入口のDLL（`aun_entry.dll`）が、同じ値で本体を探す。
+pub const TEXT_SERVICE: GUID = GUID::from_u128(0x3e3c8ae6_dd5d_4203_8d95_453a4c290ea2);
 const DICTIONARY_FILE: &str = "aun.dict";
 const MAX_PATH_UNITS: usize = 32_768;
 
@@ -76,22 +75,6 @@ pub unsafe extern "system" fn DllGetClassObject(
 #[unsafe(no_mangle)]
 pub extern "system" fn DllCanUnloadNow() -> HRESULT {
     S_FALSE
-}
-
-/// PCの設定を変える。`regsvr32`が、管理者の権限で呼ぶ。
-#[unsafe(no_mangle)]
-pub extern "system" fn DllRegisterServer() -> HRESULT {
-    catch(E_FAIL, || {
-        module_path()
-            .and_then(|path| register::register(&path))
-            .into()
-    })
-}
-
-/// PCの設定を変える。`regsvr32 /u`が、管理者の権限で呼ぶ。
-#[unsafe(no_mangle)]
-pub extern "system" fn DllUnregisterServer() -> HRESULT {
-    catch(E_FAIL, || register::unregister().into())
 }
 
 #[implement(IClassFactory)]
