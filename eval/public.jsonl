@@ -67,3 +67,8 @@
 {"keys":"honyadehonwokau.","context":"","expected":"本屋で本を買う。","tags":["n-reading"]}
 {"keys":"shinyouwoushinau.","context":"","expected":"信用を失う。","tags":["n-reading"]}
 {"keys":"kesaprwomergeshita.","context":"","expected":"今朝prをmergeした。","tags":["mixed"]}
+{"keys":"python main.py","context":"","expected":"python main.py","tags":["mixed"]}
+{"keys":"ls -la","context":"","expected":"ls -la","tags":["mixed"]}
+{"keys":"cargo build --release","context":"","expected":"cargo build --release","tags":["mixed"]}
+{"keys":"main.pywohiraku.","context":"","expected":"main.pyを開く。","tags":["mixed"]}
+{"keys":"API nosekkeiwominaosu.","context":"","expected":"API の設計を見直す。","tags":["mixed"]}
