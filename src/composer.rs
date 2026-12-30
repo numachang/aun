@@ -569,21 +569,20 @@ fn longer_end(keys: &str, end: usize) -> usize {
 
 fn shorter_end(keys: &str, phrase: &Range<usize>) -> usize {
     let text = &keys[phrase.clone()];
+    let one_key_shorter = phrase.start + (text.len() - 1).max(1);
     let mut at = 0;
     let mut last_kana_at = 0;
     while at < text.len() {
         let Some(kana) = first_kana(&text[at..]) else {
-            last_kana_at = 0;
-            break;
+            return one_key_shorter;
         };
         last_kana_at = at;
         at += kana.key_count;
     }
-    let len = match last_kana_at {
-        0 => (text.len() - 1).max(1),
-        len => len,
-    };
-    phrase.start + len
+    match last_kana_at {
+        0 => phrase.end,
+        len => phrase.start + len,
+    }
 }
 
 #[cfg(test)]
@@ -1182,5 +1181,14 @@ mod tests {
         assert_eq!(session.shown(), "公園を|話す|、|[私は]|。");
         let only_symbols = Session::new().enter(".").then(&[Key::Left, Key::Right]);
         assert_eq!(only_symbols.shown(), "[。]");
+    }
+
+    #[test]
+    fn a_phrase_of_one_kana_does_not_get_shorter() {
+        for keys in ["ka", "kya", "a"] {
+            let session = session(keys).then(&[Key::Left]);
+            let shown = session.shown();
+            assert_eq!(session.then(&[Key::ShiftLeft]).shown(), shown, "{keys}");
+        }
     }
 }
