@@ -4,6 +4,7 @@ use std::ops::Range;
 pub(crate) type PosId = u16;
 
 pub(crate) struct Word<'a> {
+    pub reading: &'a str,
     pub left: PosId,
     pub right: PosId,
     pub cost: i32,
@@ -90,6 +91,7 @@ impl Japanese {
             .iter()
             .take_while(move |entry| entry.reading.len() == len)
             .map(|entry| Word {
+                reading: slice(&self.text, &entry.reading),
                 left: entry.left,
                 right: entry.right,
                 cost: entry.cost,
