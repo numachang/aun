@@ -103,6 +103,16 @@ struct Phrase {
     text: String,
 }
 
+impl Phrase {
+    /// 記号と空白だけの文節は、飛ばして選ぶ。
+    fn is_selectable(&self) -> bool {
+        self.words.iter().any(|word| {
+            !matches!(word.kind, Kind::Space | Kind::Symbol)
+                || word.keys.starts_with(|key: char| key.is_ascii_digit())
+        })
+    }
+}
+
 struct Choice {
     focus: usize,
     list: Option<List>,
@@ -205,22 +215,22 @@ fn typing(converter: &Converter, mut input: Input, key: Key) -> (State, Response
         Key::Char(c @ ' '..='~') => return append(converter, input, c),
         Key::Space if input.takes_space() => return append(converter, input, ' '),
         Key::Space | Key::ShiftSpace | Key::Up | Key::Down => {
-            let mut choice = Choice::new(&input, 0);
+            let mut choice = Choice::new(&input, input.next_focus(None));
             choice.step(converter, &mut input, Direction::Next);
             return (State::Choosing(input, choice), USED);
         }
         Key::Left => {
-            let choice = Choice::new(&input, input.phrases.len() - 1);
+            let choice = Choice::new(&input, input.last_focus());
             return (State::Choosing(input, choice), USED);
         }
         Key::ToKana => {
-            let last = input.phrases.len() - 1;
+            let last = input.last_focus();
             if let Some(word) = input.kana(last) {
                 input.rewrite(converter, last, vec![word]);
             }
         }
         Key::ToLetters => {
-            let last = input.phrases.len() - 1;
+            let last = input.last_focus();
             input.rewrite(converter, last, vec![input.letters(last)]);
         }
         Key::Backspace => {
@@ -249,8 +259,8 @@ fn choosing(
     match key {
         Key::Space | Key::Down => choice.step(converter, &mut input, Direction::Next),
         Key::ShiftSpace | Key::Up => choice.step(converter, &mut input, Direction::Previous),
-        Key::Left => choice.focus_on(choice.focus.saturating_sub(1)),
-        Key::Right => choice.focus_on((choice.focus + 1).min(input.phrases.len() - 1)),
+        Key::Left => choice.focus_on(input.previous_focus(choice.focus)),
+        Key::Right => choice.focus_on(input.next_focus(Some(choice.focus))),
         Key::ShiftLeft => {
             let end = shorter_end(&input.keys, &input.phrases[choice.focus].keys);
             choice.focus_on(input.resize(converter, choice.focus, end));
@@ -382,6 +392,27 @@ impl Input {
 
     fn text(&self) -> String {
         self.phrases.iter().map(|p| p.text.as_str()).collect()
+    }
+
+    fn last_focus(&self) -> usize {
+        self.previous_focus(self.phrases.len())
+    }
+
+    /// `at`より前で、いちばん近い選べる文節。なければ`at`のまま。
+    fn previous_focus(&self, at: usize) -> usize {
+        let selectable = |&at: &usize| self.phrases[at].is_selectable();
+        (0..at)
+            .rfind(selectable)
+            .unwrap_or(at.min(self.phrases.len() - 1))
+    }
+
+    /// `at`より後で、いちばん近い選べる文節。なければ`at`のまま。
+    fn next_focus(&self, at: Option<usize>) -> usize {
+        let selectable = |&at: &usize| self.phrases[at].is_selectable();
+        (at.map_or(0, |at| at + 1)..self.phrases.len())
+            .find(selectable)
+            .or(at)
+            .unwrap_or(0)
     }
 
     /// Spaceが空白になるか。ならなければ、候補を選び始める。
@@ -1169,5 +1200,18 @@ mod tests {
             }
         }
         assert!(longest > 30, "{longest}");
+    }
+
+    #[test]
+    fn symbols_and_spaces_are_skipped_when_choosing_a_phrase() {
+        assert_eq!(session("make.").then(&[Key::ToLetters]).shown(), "make|.");
+        let mut session = session("kouenwohanasu,watashiha.").then(&[Key::Left]);
+        assert_eq!(session.shown(), "公園を|話す|、|[私は]|。");
+        session = session.then(&[Key::Right, Key::Left]);
+        assert_eq!(session.shown(), "公園を|[話す]|、|私は|。");
+        session = session.then(&[Key::Right]);
+        assert_eq!(session.shown(), "公園を|話す|、|[私は]|。");
+        let only_symbols = Session::new().enter(".").then(&[Key::Left, Key::Right]);
+        assert_eq!(only_symbols.shown(), "[。]");
     }
 }
