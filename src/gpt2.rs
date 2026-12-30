@@ -1,17 +1,13 @@
-//! zenzが使うGPT-2の推論。
-
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::gguf::Gguf;
 use crate::kernel::{Activation, Linear, Pool, dot, exp, ln};
 
-// ハイパーパラメーターの上限。壊れたファイルの値で、大きな確保や計算をしないため。
 const MAX_WIDTH: usize = 4096;
 const MAX_FEED_FORWARD: usize = 4 * MAX_WIDTH;
 const MAX_BLOCKS: usize = 64;
 const MAX_CONTEXT: usize = 8192;
-/// 語彙全体の確率を、まとめて計算する位置の数。使うメモリーを抑える。
 const LOGIT_BATCH: usize = 64;
 
 pub(crate) struct Gpt2 {
@@ -41,7 +37,6 @@ struct Norm {
     bias: Vec<f32>,
 }
 
-/// 全系列のトークンをまとめた木の、1トークン。
 struct Node {
     token: u32,
     parent: Option<usize>,
@@ -80,14 +75,8 @@ impl Gpt2 {
                 })
             })
             .collect::<Result<_, String>>()?;
-        // 出力の重みがなければ、トークンの埋め込みと同じものを使う。
-        let tied = !gguf.has_tensor("output.weight");
         let token_embeddings = gguf.take("token_embd.weight", &[width, vocabulary])?;
-        let head = if tied {
-            token_embeddings.clone()
-        } else {
-            gguf.take("output.weight", &[width, vocabulary])?
-        };
+        let head = gguf.take("output.weight", &[width, vocabulary])?;
         Ok(Self {
             pool: Pool::new(threads),
             width,
@@ -102,19 +91,13 @@ impl Gpt2 {
         })
     }
 
-    /// 1度に読めるトークンの数。
     pub fn context_length(&self) -> usize {
         self.context_length
     }
 
-    /// 系列ごとに、`scored_from`番目以降のトークンが続く対数尤度の和を返す。
-    ///
-    /// `scored_from`は1以上。系列は[`context_length`](Self::context_length)以下の長さで、
-    /// トークンは語彙の範囲内。先頭が同じ系列は、その部分を1回だけ計算する。
     pub fn log_likelihoods(&self, sequences: &[(Vec<u32>, usize)]) -> Vec<f64> {
         let mut nodes: Vec<Node> = Vec::new();
         let mut known = HashMap::new();
-        // 系列ごとの、(直前のトークンの節, 当てるトークン)。
         let targets: Vec<Vec<(usize, u32)>> = sequences
             .iter()
             .map(|(tokens, scored_from)| {
@@ -182,7 +165,6 @@ impl Gpt2 {
         self.token_embeddings.len() / self.width
     }
 
-    /// 節ごとの、最後の層の出力。
     fn forward(&self, nodes: &[Node]) -> Vec<f32> {
         let width = self.width;
         let mut x: Vec<f32> = nodes
@@ -214,7 +196,6 @@ impl Gpt2 {
         x
     }
 
-    /// 各節が、自分と祖先だけに注意を向ける。
     fn attend(&self, nodes: &[Node], qkv: &[f32]) -> Vec<f32> {
         let (width, head_width) = (self.width, self.width / self.heads);
         let scale = 1.0 / (head_width as f32).sqrt();
@@ -292,7 +273,6 @@ fn linear(
     Ok(Arc::new(Linear::new(inputs, weights, bias)))
 }
 
-/// テスト用の、小さなモデルのファイル。
 #[cfg(test)]
 pub(crate) mod build {
     use crate::gguf::build::Builder;
@@ -305,7 +285,6 @@ pub(crate) mod build {
         pub vocabulary: usize,
     }
 
-    /// `values`はテンソルの名前と値の数から、中身を返す。
     pub fn model(
         builder: Builder,
         shape: &Shape,
@@ -396,7 +375,6 @@ mod tests {
     #[test]
     fn scores_are_log_likelihoods() {
         let gpt = load(&random(), 2).unwrap();
-        // ある位置の、すべてのトークンの確率を足すと1になる。
         let next: Vec<_> = (0..SHAPE.vocabulary as u32)
             .map(|token| (vec![1, 2, token], 2))
             .collect();

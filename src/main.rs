@@ -7,7 +7,6 @@ use std::{env, fs, thread};
 
 use aun::{
     Connections, Conversion, Converter, English, Japanese, Rescorer, WordSequences, WordVectors,
-    is_close_call,
 };
 use serde::Deserialize;
 
@@ -60,7 +59,6 @@ fn main() -> ExitCode {
     }
 }
 
-/// 打鍵やファイル名より前に書くオプション。
 #[derive(Default)]
 struct Options<'a> {
     context: Option<&'a str>,
@@ -143,7 +141,11 @@ fn convert(context: &str, model: Option<&Path>, inputs: &[&str]) -> Result<(), E
     for keys in inputs {
         let conversion = match &rescorer {
             None => converter.convert(context, keys)?,
-            Some(rescorer) => rescorer.choose(context, converter.candidates(context, keys)?),
+            Some(rescorer) => {
+                let mut candidates = converter.candidates(context, keys)?;
+                let chosen = rescorer.choose(context, &candidates).unwrap_or(0);
+                candidates.swap_remove(chosen)
+            }
         };
         println!("{}", conversion.text());
         for segment in &conversion.segments {
@@ -162,11 +164,9 @@ enum Mistakes {
     Hide,
 }
 
-/// モデルを使うときの、文ごとの記録。
 #[derive(Default)]
 struct ModelTimes {
     candidates: Vec<Duration>,
-    /// モデルを呼んだ文の分だけ。
     scoring: Vec<Duration>,
 }
 
@@ -242,15 +242,14 @@ fn rescore(
     times: &mut ModelTimes,
 ) -> Result<Conversion, Error> {
     let started = Instant::now();
-    let candidates = converter.candidates(&case.context, &case.keys)?;
+    let mut candidates = converter.candidates(&case.context, &case.keys)?;
     times.candidates.push(started.elapsed());
-    let calls_model = is_close_call(&candidates);
     let started = Instant::now();
-    let conversion = rescorer.choose(&case.context, candidates);
-    if calls_model {
+    let chosen = rescorer.choose(&case.context, &candidates);
+    if chosen.is_some() {
         times.scoring.push(started.elapsed());
     }
-    Ok(conversion)
+    Ok(candidates.swap_remove(chosen.unwrap_or(0)))
 }
 
 fn print_spread(label: &str, mut times: Vec<Duration>) {

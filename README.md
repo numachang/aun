@@ -33,13 +33,13 @@ flowchart TD
 
 詳しい仕様は[docs/spec.md](docs/spec.md)にあります。
 
-変換コアは自作します。辞書と単語のコストは[Mozc](https://github.com/google/mozc)のデータを、小型AIモデルはzenz系を利用する予定です。
+変換コアは自作します。辞書と単語のコストは[Mozc](https://github.com/google/mozc)のデータを、小型AIモデルは[zenz-v3.1](https://huggingface.co/Miwa-Keita/zenz-v3.1-small-gguf)を利用します。
 
 ## ロードマップ
 
 - [x] [評価用の文例](eval/README.md)を集める（同音異義語と日英混在を含む100〜200文）
 - [ ] コマンドラインで動く変換コアを試作する
-- [ ] 小型AIモデルの有無で、正解率と速度を比べる
+- [x] 小型AIモデルの有無で、正解率と速度を比べる
 - [ ] 既存のIMEと同じ文例で比べる
 - [ ] Mac版
 - [ ] Windows版

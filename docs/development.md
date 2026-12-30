@@ -65,9 +65,9 @@ mise install
 
 ## 変換コアの試作
 
-打鍵列を渡すと変換結果を表示するコマンドです。[仕様](spec.md)のうち、日英の区切りとかな漢字変換をまとめて解く部分だけが動きます。学習と小型AIモデルはまだ使いません。
+打鍵列を渡すと変換結果を表示するコマンドです。[仕様](spec.md)のうち、日英の区切りとかな漢字変換をまとめて解く部分だけが動きます。学習はまだ使いません。小型AIモデルは、`--model`を付けたときだけ使います。
 
-1. 辞書、語の並び、単語ベクトルを取得する。約740MBをダウンロードして、`data/`に約2.4GBを置く。展開に`xz`を使う（Git Bashには入っている。Macでは`brew install xz`）。WindowsではGit Bashで実行する
+1. 辞書、語の並び、単語ベクトル、小型AIモデルを取得する。約830MBをダウンロードして、`data/`に約2.5GBを置く。展開に`xz`を使う（Git Bashには入っている。Macでは`brew install xz`）。WindowsではGit Bashで実行する
 
    ```sh
    sh scripts/fetch-data.sh
@@ -92,6 +92,12 @@ mise install
    cargo run --release -- eval eval/public.jsonl
    ```
 
+   `--model`を付けると、僅差の候補を小型AIモデルで選び直す。`convert`でも使える。モデルは、小さい`xsmall`と大きい`small`の2つがある
+
+   ```sh
+   cargo run --release -- eval --model data/zenz/zenz-v3.1-xsmall-Q5_K_M.gguf eval/public.jsonl
+   ```
+
    変更の仕上げには、`--summary`を付けて`eval/holdout.jsonl`を測る。間違えた文は表示されない
 
    ```sh
@@ -111,3 +117,5 @@ cargo test
 語の並びの頻度は、[日本語ウェブコーパス2010](https://www.s-yata.jp/corpus/nwc2010/ngrams/)の形態素N-gramのうち、頻度1000以上の2語と3語の並びです。利用の条件はなく、二次配布も自由です。
 
 単語ベクトルは、[chiVe](https://github.com/WorksApplications/chiVe) 1.3 mc90（Apache-2.0）です。Mozcの辞書か英単語の一覧にある語だけを、長さを1に揃えて8ビット整数にします。
+
+小型AIモデルは、[zenz-v3.1](https://huggingface.co/Miwa-Keita/zenz-v3.1-small-gguf)のxsmallとsmall（CC BY-SA 4.0）です。

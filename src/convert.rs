@@ -111,17 +111,14 @@ struct State<'a, T> {
 
 type Arrivals<'a, T> = BTreeMap<State<'a, T>, Arrival>;
 
-/// 経路の見分け方のうち、ここまでの表記の部分。
 trait Spelled: Copy + Default + Ord {
     fn then(self, surface: &str) -> Self;
 }
 
-/// 表記を区別しない。最も安い経路だけを探すときに使う。
 impl Spelled for () {
     fn then(self, _: &str) {}
 }
 
-/// ここまでの表記のFNV-1aハッシュ。区切り方が違っても、表記が同じなら同じ値になる。
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct TextHash(u64);
 
@@ -139,7 +136,6 @@ impl Spelled for TextHash {
     }
 }
 
-/// 打鍵列の終わりまで届いた経路。
 struct Paths<T> {
     steps: Vec<Step>,
     ends: Vec<(T, Arrival)>,
@@ -183,7 +179,6 @@ impl Converter {
         Ok(std::iter::once(best).chain(others).collect())
     }
 
-    /// 最も安い変換結果と、それを選んだときの語の候補。
     fn best<'a>(
         &'a self,
         context: &str,

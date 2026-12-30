@@ -11,6 +11,6 @@ mod vectors;
 
 pub use convert::{Conversion, Converter, Kind, Segment, UnsupportedKey};
 pub use dictionary::{Connections, English, Japanese};
-pub use rescore::{Rescorer, is_close_call};
+pub use rescore::Rescorer;
 pub use sequences::WordSequences;
 pub use vectors::WordVectors;

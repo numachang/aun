@@ -7,7 +7,6 @@ scowl=https://downloads.sourceforge.net/wordlist/scowl-2020.12.07.tar.gz
 nwc=https://s3-ap-northeast-1.amazonaws.com/nwc2010-ngrams/word/over999
 chive=chive-1.3-mc90
 chive_url=https://sudachi.s3-ap-northeast-1.amazonaws.com/chive/$chive.tar.gz
-# zenz-v3.1（CC BY-SA 4.0）
 zenz=https://huggingface.co/Miwa-Keita/zenz-v3.1
 zenz_xsmall=$zenz-xsmall-gguf/resolve/5c0c4db8c8cc66a6ef01520475bebd56b41f6236/ggml-model-Q5_K_M.gguf
 zenz_small=$zenz-small-gguf/resolve/ddf6e44b2e05ab7ea9a3e31559c5e7948761365c/ggml-model-Q5_K_M.gguf

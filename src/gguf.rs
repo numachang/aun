@@ -1,18 +1,14 @@
-//! GGUF（llama.cppのモデル形式）を読む。外から来るファイルなので、壊れていたら`Err`を返す。
-
 use std::collections::HashMap;
 
 const MAGIC: &[u8] = b"GGUF";
 const DEFAULT_ALIGNMENT: u64 = 32;
 const MAX_DIMENSIONS: u32 = 4;
 
-// 値の型の番号。
 const U32: u32 = 4;
 const F32: u32 = 6;
 const STRING: u32 = 8;
 const ARRAY: u32 = 9;
 
-// テンソルの型の番号。
 const TENSOR_F32: u32 = 0;
 const TENSOR_Q5_K: u32 = 13;
 const TENSOR_Q6_K: u32 = 14;
@@ -26,9 +22,7 @@ pub(crate) struct Gguf<'a> {
     values: HashMap<&'a str, Value<'a>>,
     tensors: HashMap<&'a str, Info>,
     data: &'a [u8],
-    /// まだ読んでいないデータの量。テンソル同士がデータを共有して、
-    /// ファイルより大きなメモリーを使わせるのを防ぐ。
-    unread: usize,
+    unclaimed: usize,
 }
 
 enum Value<'a> {
@@ -57,7 +51,6 @@ impl<'a> Gguf<'a> {
         let tensor_count = reader.u64()?;
         let value_count = reader.u64()?;
 
-        // 件数はファイルに書かれた値なので、先に場所を確保しない。
         let mut values = HashMap::new();
         for _ in 0..value_count {
             let key = reader.str()?;
@@ -97,7 +90,7 @@ impl<'a> Gguf<'a> {
             values,
             tensors,
             data,
-            unread: data.len(),
+            unclaimed: data.len(),
         })
     }
 
@@ -122,12 +115,7 @@ impl<'a> Gguf<'a> {
         }
     }
 
-    pub fn has_tensor(&self, name: &str) -> bool {
-        self.tensors.contains_key(name)
-    }
-
-    /// テンソルを`f32`にして取り出す。`shape`はGGUFの順で、先頭が1行の長さ。
-    /// 同じテンソルは1回だけ取り出せる。
+    /// `shape`はGGUFの順で、先頭が1行の長さ。
     pub fn take(&mut self, name: &str, shape: &[usize]) -> Result<Vec<f32>, String> {
         let info = self
             .tensors
@@ -163,7 +151,7 @@ impl<'a> Gguf<'a> {
             .and_then(|start| self.data.get(start..))
             .and_then(|rest| rest.get(..length))
             .ok_or_else(truncated)?;
-        self.unread = self.unread.checked_sub(length).ok_or_else(truncated)?;
+        self.unclaimed = self.unclaimed.checked_sub(length).ok_or_else(truncated)?;
 
         let mut values = Vec::with_capacity(count);
         match info.kind {
@@ -189,8 +177,8 @@ impl<'a> Gguf<'a> {
 /// llama.cppの`block_q5_K`。順に、全体の倍率と下限（f16）、32個ずつの8組の倍率と下限
 /// （6ビットずつ12バイト）、値の5ビット目（32バイト）、値の下位4ビット（128バイト）。
 fn decode_q5_k(block: &[u8; Q5_K_BYTES], out: &mut Vec<f32>) {
-    let scale = half(u16::from_le_bytes([block[0], block[1]]));
-    let minimum = half(u16::from_le_bytes([block[2], block[3]]));
+    let scale = f16_to_f32(u16::from_le_bytes([block[0], block[1]]));
+    let minimum = f16_to_f32(u16::from_le_bytes([block[2], block[3]]));
     let (packed, high, low) = (&block[4..16], &block[16..48], &block[48..]);
     for group in 0..8 {
         let (group_scale, group_minimum) = if group < 4 {
@@ -215,7 +203,7 @@ fn decode_q5_k(block: &[u8; Q5_K_BYTES], out: &mut Vec<f32>) {
 /// llama.cppの`block_q6_K`。順に、値の下位4ビット（128バイト）、値の上位2ビット
 /// （64バイト）、16個ずつの16組の倍率（i8）、全体の倍率（f16）。
 fn decode_q6_k(block: &[u8; Q6_K_BYTES], out: &mut Vec<f32>) {
-    let scale = half(u16::from_le_bytes([block[208], block[209]]));
+    let scale = f16_to_f32(u16::from_le_bytes([block[208], block[209]]));
     for group in 0..8 {
         let (half_block, quarter) = (group / 4, group % 4);
         for i in 0..32 {
@@ -228,8 +216,7 @@ fn decode_q6_k(block: &[u8; Q6_K_BYTES], out: &mut Vec<f32>) {
     }
 }
 
-/// IEEE 754の半精度の数。
-fn half(bits: u16) -> f32 {
+fn f16_to_f32(bits: u16) -> f32 {
     let sign = u32::from(bits >> 15) << 31;
     let exponent = u32::from(bits >> 10 & 31);
     let mantissa = u32::from(bits & 1023);
@@ -297,21 +284,22 @@ impl<'a> Reader<'a> {
                     }
                     Value::Strings(strings)
                 } else {
-                    let length = count.checked_mul(width(kind)?).ok_or_else(truncated)?;
+                    let length = count
+                        .checked_mul(value_bytes(kind)?)
+                        .ok_or_else(truncated)?;
                     self.take(length)?;
                     Value::Other
                 }
             }
             kind => {
-                self.take(width(kind)?)?;
+                self.take(value_bytes(kind)?)?;
                 Value::Other
             }
         })
     }
 }
 
-/// 長さの決まった値の型の、バイト数。
-fn width(kind: u32) -> Result<usize, String> {
+fn value_bytes(kind: u32) -> Result<usize, String> {
     match kind {
         0 | 1 | 7 => Ok(1),
         2 | 3 => Ok(2),
@@ -321,7 +309,6 @@ fn width(kind: u32) -> Result<usize, String> {
     }
 }
 
-/// テスト用に、GGUFのファイルを組み立てる。
 #[cfg(test)]
 pub(crate) mod build {
     use super::*;
@@ -439,7 +426,6 @@ mod tests {
     #[test]
     fn rejects_truncated_files() {
         let bytes = sample();
-        // 最後のテンソルの後ろは、位置をそろえるための余白。
         let end = bytes.len() - 8;
         for length in 0..end {
             assert!(take(&bytes[..length], "w", &[3, 2]).is_err(), "{length}");
@@ -483,7 +469,6 @@ mod tests {
             .tensor("a", &[8], &[1.0; 8])
             .tensor("b", &[8], &[2.0; 8])
             .bytes();
-        // bの位置を0にして、aと同じデータを指させる。
         let offset = bytes
             .windows(8)
             .rposition(|window| window == 32u64.to_le_bytes())
@@ -495,7 +480,6 @@ mod tests {
         assert!(gguf.take("b", &[8]).is_err());
     }
 
-    /// 1.0と0.5の半精度の表現。
     const ONE: [u8; 2] = 0x3c00u16.to_le_bytes();
     const HALF: [u8; 2] = 0x3800u16.to_le_bytes();
 
@@ -506,7 +490,6 @@ mod tests {
 
     #[test]
     fn decodes_q5_k() {
-        // 組ごとに違う6ビットの倍率と下限と、5ビットの値。
         let scales: Vec<u8> = (0..8).map(|g| 8 * g + 1).collect();
         let minimums: Vec<u8> = (0..8).map(|g| 7 * g + 2).collect();
         let mut block = [0; Q5_K_BYTES];
@@ -563,7 +546,7 @@ mod tests {
             (0x0001, 1.0 / 16_777_216.0),
             (0x8200, -1.0 / 32768.0),
         ] {
-            assert_eq!(half(bits), value, "{bits:#06x}");
+            assert_eq!(f16_to_f32(bits), value, "{bits:#06x}");
         }
     }
 }

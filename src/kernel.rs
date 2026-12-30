@@ -8,7 +8,6 @@ use std::sync::mpsc::{Sender, channel};
 use std::thread;
 
 const LANES: usize = 16;
-/// まとめて掛ける入力の行の数。
 const ROWS: usize = 4;
 
 #[inline(always)]
@@ -34,7 +33,6 @@ pub(crate) fn dot<const N: usize>(weights: &[f32], inputs: [&[f32]; N]) -> [f32;
     totals
 }
 
-/// eのx乗。xは、結果が正規化数になる範囲に丸める。
 #[inline(always)]
 pub(crate) fn exp(x: f32) -> f32 {
     // ln 2を、丸め誤差の出ない大きい部分と、残りに分けて引く。
@@ -49,8 +47,8 @@ pub(crate) fn exp(x: f32) -> f32 {
     series * f32::from_bits(((k as i32 + 127) as u32) << 23)
 }
 
-/// 自然対数。xは正の正規化数。
 pub(crate) fn ln(x: f32) -> f32 {
+    debug_assert!(x.is_normal() && x > 0.0);
     let bits = x.to_bits();
     let mut exponent = (bits >> 23) as i32 - 127;
     let mut mantissa = f32::from_bits(bits & 0x007f_ffff | 1.0f32.to_bits());
@@ -79,12 +77,9 @@ pub(crate) enum Activation {
     Gelu,
 }
 
-/// 全結合の層。
 pub(crate) struct Linear {
     inputs: usize,
-    /// 出力ごとに`inputs`個。
     weights: Vec<f32>,
-    /// 出力ごとに1個。
     bias: Vec<f32>,
 }
 
@@ -102,7 +97,6 @@ impl Linear {
         self.bias.len()
     }
 
-    /// `first`番目からの出力を計算し、出力ごとに入力の行の順で`out`に書く。
     #[inline(always)]
     fn apply_rows(&self, x: &[f32], first: usize, activation: Activation, out: &mut [f32]) {
         let inputs: Vec<&[f32]> = x.chunks_exact(self.inputs).collect();
@@ -146,13 +140,11 @@ impl Linear {
 
 type Job = Box<dyn FnOnce() + Send>;
 
-/// 行列の掛け算を、出力で分けて受け持つスレッド。
 pub(crate) struct Pool {
     workers: Vec<Sender<Job>>,
 }
 
 impl Pool {
-    /// `threads`は、呼び出し元のスレッドを含めた数。
     pub fn new(threads: usize) -> Self {
         let workers = (1..threads)
             .map(|_| {
@@ -164,7 +156,6 @@ impl Pool {
         Self { workers }
     }
 
-    /// `x`は行ごとに`inputs`個の値。行ごとに出力の数だけの値を返す。
     pub fn apply(&self, layer: &Arc<Linear>, x: Vec<f32>, activation: Activation) -> Vec<f32> {
         let count = x.len() / layer.inputs;
         let outputs = layer.outputs();
@@ -179,7 +170,6 @@ impl Pool {
             let (layer, x, sender) = (Arc::clone(layer), Arc::clone(&x), sender.clone());
             let job = Box::new(move || {
                 let rows = layer.rows(&x, first, share.min(outputs - first), activation);
-                // 受け取る側は、すべての結果を待つので、なくなることはない。
                 let _ = sender.send((first, rows));
             });
             worker.send(job).expect(STOPPED);
@@ -207,7 +197,6 @@ const STOPPED: &str = "推論のスレッドが異常終了した";
 pub(crate) mod tests {
     use super::*;
 
-    /// 毎回同じ、ばらばらな値。
     pub(crate) fn noise(seed: u32, count: usize) -> Vec<f32> {
         let mut state = seed.wrapping_mul(2_654_435_761) | 1;
         (0..count)
@@ -250,7 +239,6 @@ pub(crate) mod tests {
             for activation in [Activation::Identity, Activation::Gelu] {
                 let mut portable = vec![0.0; outputs * count];
                 layer.apply_rows(&x, 0, activation, &mut portable);
-                // このCPUにAVX2があれば、AVX2を使う経路になる。
                 let widest = layer.rows(&x, 0, outputs, activation);
                 assert_eq!(bits(&widest), bits(&portable));
                 let expected = Pool::new(1).apply(&layer, x.clone(), activation);

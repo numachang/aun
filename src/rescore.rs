@@ -1,5 +1,3 @@
-//! コストが僅差の変換結果を、言語モデル（zenz）で採点して選び直す。
-
 use std::collections::HashMap;
 use std::thread;
 
@@ -7,14 +5,10 @@ use crate::convert::Conversion;
 use crate::gguf::Gguf;
 use crate::gpt2::Gpt2;
 
-/// 1位とのコストの差がこれ以内の変換結果を、採点する。
-const MARGIN: i32 = 1000;
+const MAX_COST_GAP: i32 = 1000;
 const MAX_SCORED: usize = 5;
-/// 対数尤度1の差を、コストのこれだけの差と同じに扱う。
 const COST_PER_LOG_LIKELIHOOD: f64 = 1000.0;
-/// モデルに渡す直前の文章の長さ。
 const CONTEXT_CHARS: usize = 40;
-/// 入力中にCPUを使い切らないように抑える。
 const MAX_THREADS: usize = 4;
 
 // zenzのプロンプトの区切り。
@@ -38,44 +32,39 @@ impl Rescorer {
         let mut gguf = Gguf::parse(bytes)?;
         let tokens = gguf.strings("tokenizer.ggml.tokens")?;
         let vocabulary = tokens.len();
-        let tokenizer = Tokenizer::new(tokens)?;
+        let tokenizer = Tokenizer::new(tokens, gguf.strings("tokenizer.ggml.merges")?)?;
         let model = Gpt2::load(&mut gguf, vocabulary, threads.min(MAX_THREADS))?;
         Ok(Self { model, tokenizer })
     }
 
-    /// [`Converter::candidates`](crate::Converter::candidates)の結果から1つを選ぶ。
-    /// 僅差のものがなければ、モデルを呼ばずに先頭を返す。
-    ///
-    /// # Panics
-    ///
-    /// `candidates`が空のとき。
-    pub fn choose(&self, context: &str, candidates: Vec<Conversion>) -> Conversion {
-        let mut close = close(candidates);
-        let mut best = 0;
-        if close.len() > 1 {
-            let sequences: Vec<_> = close
-                .iter()
-                .map(|conversion| self.sequence(context, conversion))
-                .collect();
-            // 長すぎてモデルが読めない入力は、コストのまま選ぶ。
-            if sequences
-                .iter()
-                .all(|(tokens, _)| tokens.len() <= self.model.context_length())
-            {
-                let scores = self.model.log_likelihoods(&sequences);
-                // どの環境でも同じものを選ぶように、整数にしてから比べる。同点なら先頭に近い方。
-                best = (0..close.len())
-                    .min_by_key(|&at| {
-                        let likelihood = (scores[at] * COST_PER_LOG_LIKELIHOOD).round() as i64;
-                        i64::from(close[at].cost).saturating_sub(likelihood)
-                    })
-                    .unwrap_or(0);
-            }
+    /// [`Converter::candidates`](crate::Converter::candidates)の結果から選んだものの番号を返す。
+    /// 僅差のものがないか、長すぎて読めなければ、モデルを呼ばずに`None`を返す。
+    pub fn choose(&self, context: &str, candidates: &[Conversion]) -> Option<usize> {
+        let first = candidates.first()?;
+        let close: Vec<usize> = (0..candidates.len())
+            .filter(|&at| candidates[at].cost.saturating_sub(first.cost) <= MAX_COST_GAP)
+            .take(MAX_SCORED)
+            .collect();
+        let sequences: Vec<_> = close
+            .iter()
+            .map(|&at| self.sequence(context, &candidates[at]))
+            .collect();
+        let readable =
+            |(tokens, _): &(Vec<u32>, usize)| tokens.len() <= self.model.context_length();
+        if close.len() < 2 || !sequences.iter().all(readable) {
+            return None;
         }
-        close.swap_remove(best)
+        let scores = self.model.log_likelihoods(&sequences);
+        close
+            .into_iter()
+            .zip(scores)
+            .min_by_key(|&(at, score)| {
+                let likelihood = (score * COST_PER_LOG_LIKELIHOOD).round() as i64;
+                i64::from(candidates[at].cost).saturating_sub(likelihood)
+            })
+            .map(|(at, _)| at)
     }
 
-    /// プロンプトと候補の表記をつないだトークンと、候補の表記が始まる位置。
     fn sequence(&self, context: &str, conversion: &Conversion) -> (Vec<u32>, usize) {
         let mut tokens = self.tokenizer.tokens(&prompt(context, conversion));
         let surface_at = tokens.len();
@@ -83,30 +72,6 @@ impl Rescorer {
         tokens.push(END_ID);
         (tokens, surface_at)
     }
-}
-
-/// [`Rescorer::choose`]がモデルで比べる変換結果があるか。
-pub fn is_close_call(candidates: &[Conversion]) -> bool {
-    candidates
-        .iter()
-        .filter(|other| is_close(&candidates[0], other))
-        .nth(1)
-        .is_some()
-}
-
-fn is_close(first: &Conversion, other: &Conversion) -> bool {
-    other.cost.saturating_sub(first.cost) <= MARGIN
-}
-
-fn close(mut candidates: Vec<Conversion>) -> Vec<Conversion> {
-    let others = candidates.split_off(1);
-    let near: Vec<_> = others
-        .into_iter()
-        .filter(|other| is_close(&candidates[0], other))
-        .take(MAX_SCORED - 1)
-        .collect();
-    candidates.extend(near);
-    candidates
 }
 
 fn prompt(context: &str, conversion: &Conversion) -> String {
@@ -135,14 +100,14 @@ fn fullwidth_spaces(text: &str) -> String {
     text.replace(' ', "\u{3000}")
 }
 
-/// 1文字を1トークンにする。語彙にない文字は、UTF-8のバイトに分ける。
 struct Tokenizer {
     ids: HashMap<Box<[u8]>, u32>,
-    bytes: [u32; 256],
+    /// `左 右`の形の、つなげる組の優先順位。小さいほど先。
+    ranks: HashMap<Box<[u8]>, usize>,
 }
 
 impl Tokenizer {
-    fn new(tokens: &[&[u8]]) -> Result<Self, String> {
+    fn new(tokens: &[&[u8]], merges: &[&[u8]]) -> Result<Self, String> {
         let ids: HashMap<Box<[u8]>, u32> = tokens
             .iter()
             .map(|&token| Box::from(token))
@@ -151,40 +116,45 @@ impl Tokenizer {
         if ids.get(END) != Some(&END_ID) {
             return Err("語彙の3番が</s>ではない".to_owned());
         }
-        let mut bytes = [0; 256];
-        for (byte, id) in (0..=u8::MAX).zip(&mut bytes) {
-            let mut utf8 = [0; 4];
-            let symbol = byte_symbol(byte).encode_utf8(&mut utf8).as_bytes();
-            *id = ids.get(symbol).copied().unwrap_or(UNKNOWN_ID);
-        }
-        Ok(Self { ids, bytes })
+        let ranks = merges
+            .iter()
+            .map(|&pair| Box::from(pair))
+            .zip(0..)
+            .collect();
+        Ok(Self { ids, ranks })
     }
 
+    /// zenzの語彙には2文字以上にまたがるトークンがないので、1文字ずつ分ける。
     fn tokens(&self, text: &str) -> Vec<u32> {
-        let mut tokens = Vec::new();
-        for c in text.chars() {
-            let mut utf8 = [0; 4];
-            let bytes = c.encode_utf8(&mut utf8).as_bytes();
-            // 文字全体、なければ先頭の2バイトが、1つのトークンのことがある。
-            let found = [bytes.len(), 2].into_iter().find_map(|length| {
-                let head: String = bytes
-                    .get(..length)?
-                    .iter()
-                    .copied()
-                    .map(byte_symbol)
-                    .collect();
-                Some((*self.ids.get(head.as_bytes())?, length))
-            });
-            let rest = match found {
-                Some((id, length)) => {
-                    tokens.push(id);
-                    &bytes[length..]
-                }
-                None => bytes,
-            };
-            tokens.extend(rest.iter().map(|&byte| self.bytes[usize::from(byte)]));
+        text.chars().flat_map(|c| self.character(c)).collect()
+    }
+
+    fn character(&self, c: char) -> Vec<u32> {
+        let mut utf8 = [0; 4];
+        let mut pieces: Vec<String> = c
+            .encode_utf8(&mut utf8)
+            .bytes()
+            .map(|byte| byte_symbol(byte).to_string())
+            .collect();
+        let rank = |pair: &[String]| self.ranks.get(pair.join(" ").as_bytes());
+        while let Some((_, at)) = pieces
+            .windows(2)
+            .enumerate()
+            .filter_map(|(at, pair)| Some((rank(pair)?, at)))
+            .min()
+        {
+            let right = pieces.remove(at + 1);
+            pieces[at] += &right;
         }
-        tokens
+        pieces
+            .iter()
+            .map(|piece| {
+                self.ids
+                    .get(piece.as_bytes())
+                    .copied()
+                    .unwrap_or(UNKNOWN_ID)
+            })
+            .collect()
     }
 }
 
@@ -206,7 +176,6 @@ mod tests {
     use crate::gguf::build::Builder;
     use crate::gpt2::build::{Shape, model};
 
-    /// 語彙の先頭。この後ろに、256個のバイトと`words`が続く。
     const SPECIALS: [&str; 4] = ["[UNK]", "[PAD]", "<s>", "</s>"];
 
     fn vocabulary(words: &[&str]) -> Vec<String> {
@@ -219,7 +188,21 @@ mod tests {
             .collect()
     }
 
-    /// 前の文字に関係なく、`likes`の文字ほど続きやすいと答えるモデル。
+    fn merges(words: &[&str]) -> Vec<String> {
+        words
+            .iter()
+            .flat_map(|word| {
+                let symbols: Vec<String> = word
+                    .bytes()
+                    .map(|byte| byte_symbol(byte).to_string())
+                    .collect();
+                (1..symbols.len())
+                    .map(|at| format!("{} {}", symbols[..at].concat(), symbols[at]))
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
     fn unigram(likes: &[(&str, f32)]) -> Vec<u8> {
         let words: Vec<&str> = likes.iter().map(|&(word, _)| word).collect();
         let tokens = vocabulary(&words);
@@ -231,10 +214,13 @@ mod tests {
             context: 64,
             vocabulary: tokens.len(),
         };
-        let builder = Builder::default().strings("tokenizer.ggml.tokens", &tokens);
+        let merges = merges(&words);
+        let merges: Vec<&[u8]> = merges.iter().map(String::as_bytes).collect();
+        let builder = Builder::default()
+            .strings("tokenizer.ggml.tokens", &tokens)
+            .strings("tokenizer.ggml.merges", &merges);
         model(builder, &shape, |name, count| {
             let mut values = vec![0.0; count];
-            // 最後の正規化の結果を常に(1, 0)にして、出力の重みの1列目をそのまま点にする。
             match name {
                 "output_norm.bias" => values[0] = 1.0,
                 "output.weight" => {
@@ -265,17 +251,18 @@ mod tests {
     }
 
     fn chosen(rescorer: &Rescorer, candidates: &[(&str, i32)]) -> String {
-        let candidates = candidates
+        let conversions: Vec<_> = candidates
             .iter()
             .map(|&(surface, cost)| conversion(surface, cost))
             .collect();
-        rescorer.choose("川に", candidates).text()
+        candidates[rescorer.choose("川に", &conversions).unwrap()]
+            .0
+            .to_owned()
     }
 
     #[test]
     fn a_likely_candidate_beats_a_slightly_cheaper_one() {
         let rescorer = rescorer(&[("橋", 1.0), ("箸", 3.0)]);
-        // 尤度の差は2、コストに直すと2000。
         assert_eq!(chosen(&rescorer, &[("橋", 3000), ("箸", 4000)]), "箸");
         let weak = self::rescorer(&[("橋", 1.0), ("箸", 1.5)]);
         assert_eq!(chosen(&weak, &[("橋", 3000), ("箸", 3400)]), "箸");
@@ -285,13 +272,14 @@ mod tests {
     #[test]
     fn only_close_candidates_are_compared() {
         let rescorer = rescorer(&[("橋", 0.0), ("箸", 9.0)]);
-        let far = [("橋", 3000), ("箸", 4001)];
-        assert_eq!(chosen(&rescorer, &far), "橋");
-        assert!(!is_close_call(&far.map(|(s, c)| conversion(s, c))));
-        assert!(is_close_call(
-            &[("橋", 3000), ("箸", 4000)].map(|(s, c)| conversion(s, c))
-        ));
-        assert!(!is_close_call(&[conversion("橋", 3000)]));
+        let far = [("橋", 3000), ("箸", 4001)].map(|(s, c)| conversion(s, c));
+        assert_eq!(rescorer.choose("川に", &far), None);
+        assert_eq!(rescorer.choose("川に", &far[..1]), None);
+        assert_eq!(rescorer.choose("川に", &[]), None);
+        assert_eq!(
+            chosen(&rescorer, &[("橋", 3000), ("端", 4001), ("箸", 4000)]),
+            "箸"
+        );
         let sixth = [
             ("橋", 0),
             ("端", 1),
@@ -311,12 +299,12 @@ mod tests {
     }
 
     #[test]
-    fn input_too_long_for_the_model_keeps_the_cheapest() {
+    fn input_too_long_for_the_model_is_not_scored() {
         let rescorer = rescorer(&[("橋", 0.0), ("箸", 9.0)]);
         let long = |last: &str| format!("{}{last}", "川".repeat(40));
         let candidates = [(long("橋"), 0), (long("箸"), 0)];
         let candidates = candidates.map(|(surface, cost)| conversion(&surface, cost));
-        assert_eq!(rescorer.choose("", candidates.into()).text(), long("橋"));
+        assert_eq!(rescorer.choose("", &candidates), None);
     }
 
     #[test]
@@ -324,8 +312,8 @@ mod tests {
         let tokens = vocabulary(&[]);
         let mut tokens: Vec<&[u8]> = tokens.iter().map(String::as_bytes).collect();
         tokens[3] = b"";
-        assert!(Tokenizer::new(&tokens).is_err());
-        assert!(Tokenizer::new(&[]).is_err());
+        assert!(Tokenizer::new(&tokens, &[]).is_err());
+        assert!(Tokenizer::new(&[], &[]).is_err());
         assert!(Rescorer::parse(b"GGUF").is_err());
     }
 
@@ -334,7 +322,7 @@ mod tests {
         let tokens = vocabulary(&[]);
         let mut tokens: Vec<&[u8]> = tokens.iter().map(String::as_bytes).collect();
         tokens[SPECIALS.len() + usize::from(b'a')] = b"";
-        let tokenizer = Tokenizer::new(&tokens).unwrap();
+        let tokenizer = Tokenizer::new(&tokens, &[]).unwrap();
         assert_eq!(tokenizer.tokens("a"), [UNKNOWN_ID]);
     }
 
@@ -359,18 +347,26 @@ mod tests {
     }
 
     #[test]
-    fn splits_characters_that_are_not_in_the_vocabulary() {
-        let mut tokens = vocabulary(&["橋"]);
-        // 「箸」の先頭の2バイトを、1つのトークンにする。
-        tokens.push("箸".bytes().take(2).map(byte_symbol).collect());
+    fn joins_the_bytes_of_a_character_in_the_order_of_the_merges() {
+        let symbols: Vec<String> = "🚀".bytes().map(|b| byte_symbol(b).to_string()).collect();
+        let [a, b, c, d] = &symbols[..] else {
+            unreachable!()
+        };
+        let mut tokens = vocabulary(&[]);
+        tokens.extend([format!("{a}{b}"), format!("{b}{c}"), format!("{b}{c}{d}")]);
         let tokens: Vec<&[u8]> = tokens.iter().map(String::as_bytes).collect();
-        let tokenizer = Tokenizer::new(&tokens).unwrap();
+        let merges = [
+            format!("{b} {c}"),
+            format!("{a} {b}"),
+            format!("{b}{c} {d}"),
+        ];
+        let merges: Vec<&[u8]> = merges.iter().map(String::as_bytes).collect();
         let byte = |b: u8| SPECIALS.len() as u32 + u32::from(b);
-        assert_eq!(tokenizer.tokens("橋a"), [260, byte(b'a')]);
-        assert_eq!(tokenizer.tokens("箸"), [261, byte("箸".as_bytes()[2])]);
-        assert_eq!(
-            tokenizer.tokens("端"),
-            "端".bytes().map(byte).collect::<Vec<_>>()
-        );
+
+        let tokenizer = Tokenizer::new(&tokens, &merges).unwrap();
+        assert_eq!(tokenizer.tokens("🚀a"), [byte(0xf0), 262, byte(b'a')]);
+        let tokenizer = Tokenizer::new(&tokens, &[]).unwrap();
+        let bytes: Vec<_> = "🚀".bytes().map(byte).collect();
+        assert_eq!(tokenizer.tokens("🚀"), bytes);
     }
 }
