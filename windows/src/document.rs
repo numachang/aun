@@ -224,13 +224,19 @@ impl Document {
         Ok(focused)
     }
 
+    /// 書き込めなくても、入力は終える。
     pub fn commit(&self, composition: &ITfComposition, text: &str) -> Result<()> {
+        let written = self.replace(composition, text);
+        self.end(composition)?;
+        written
+    }
+
+    fn replace(&self, composition: &ITfComposition, text: &str) -> Result<()> {
         unsafe {
             let range = composition.GetRange()?;
             range.SetText(self.cookie, 0, &to_units(text))?;
-            self.put_caret_after(&range)?;
+            self.put_caret_after(&range)
         }
-        self.end(composition)
     }
 
     /// 表示中の文字を残して、入力を終える。

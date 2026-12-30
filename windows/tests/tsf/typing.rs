@@ -386,6 +386,23 @@ fn a_key_passes_without_a_trace_when_the_app_refuses_the_edit() {
 }
 
 #[test]
+fn the_input_ends_when_the_app_refuses_the_last_write() {
+    for key in [VK_RETURN, VK_ESCAPE] {
+        run(move |app| {
+            app.enter("kouen");
+            // 1回目で編集の許可をくれて、文字を書くときに断る。
+            app.field.owner.checks_left.set(Some(1));
+            assert!(!app.press(key));
+            app.field.owner.checks_left.set(None);
+            app.field.owner.is_read_only.set(false);
+            assert_eq!(app.field.composing(), None, "{key:?}");
+            app.enter("make");
+            assert_eq!(app.shown(), "公園<負け>", "{key:?}");
+        });
+    }
+}
+
+#[test]
 fn a_key_goes_to_the_app_when_the_app_refuses_to_show_the_input() {
     run(|app| {
         app.field.owner.refuses_composition.set(true);

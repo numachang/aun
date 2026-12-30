@@ -542,6 +542,8 @@ pub struct Owner {
     pub scope: Cell<ScopeAnswer>,
     pub position: Cell<Option<RECT>>,
     pub window: Cell<HWND>,
+    /// この回数だけ書けるか聞かれたら、書けなくなる。
+    pub checks_left: Cell<Option<u32>>,
     pub on_update: RefCell<Option<Box<dyn Fn()>>>,
 }
 
@@ -567,6 +569,10 @@ impl ITfContextOwner_Impl for OwnerSink_Impl {
     }
 
     fn GetStatus(&self) -> Result<TS_STATUS> {
+        match self.0.checks_left.get() {
+            Some(0) => self.0.is_read_only.set(true),
+            left => self.0.checks_left.set(left.map(|left| left - 1)),
+        }
         Ok(TS_STATUS {
             dwDynamicFlags: if self.0.is_read_only.get() {
                 TS_SD_READONLY
