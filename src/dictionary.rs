@@ -59,6 +59,12 @@ impl Japanese {
         Ok(Self { text, entries })
     }
 
+    pub fn surfaces(&self) -> impl Iterator<Item = &str> {
+        self.entries
+            .iter()
+            .map(|entry| slice(&self.text, &entry.surface))
+    }
+
     pub(crate) fn all(&self) -> Prefix {
         Prefix {
             entries: 0..self.entries.len(),
@@ -148,6 +154,11 @@ impl English {
             let known = self.levels.entry(word.to_owned()).or_insert(level);
             *known = level.min(*known);
         }
+    }
+
+    /// 大文字を含む打ち方は、小文字の単語にも当てはまる。
+    pub fn contains(&self, word: &str) -> bool {
+        self.level(word).is_some()
     }
 
     pub(crate) fn level(&self, word: &str) -> Option<u8> {
