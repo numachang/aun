@@ -131,21 +131,20 @@ impl Converter {
         }
         let mut nodes = self.nodes(keys);
         let first = self.shortest_path(keys, &nodes);
-        self.narrow_to_topic(context, keys, &first, &mut nodes);
-        if nodes.iter().any(|node| node.topic_discount > 0) {
+        if self.discount_by_topic(context, keys, &first, &mut nodes) {
             Ok(self.shortest_path(keys, &nodes))
         } else {
             Ok(first)
         }
     }
 
-    fn narrow_to_topic(
+    fn discount_by_topic(
         &self,
         context: &str,
         keys: &str,
         first: &Conversion,
-        nodes: &mut Vec<Node<'_>>,
-    ) {
+        nodes: &mut [Node<'_>],
+    ) -> bool {
         let mut end = 0;
         let chosen: Vec<_> = first
             .segments
@@ -160,12 +159,14 @@ impl Converter {
             })
             .collect();
         let topic = Topic::new(&self.vectors, context, keys, &chosen);
-        nodes.retain(|node| topic.keeps_first_pass(node.start..node.end, node.surface));
+        let mut discounted = false;
         for node in nodes {
             if node.from_dictionary || node.kind == Kind::English {
                 node.topic_discount = topic.discount(node.start..node.end, node.surface);
+                discounted |= node.topic_discount > 0;
             }
         }
+        discounted
     }
 
     fn nodes<'a>(&'a self, keys: &'a str) -> Vec<Node<'a>> {
@@ -656,13 +657,13 @@ mod tests {
     }
 
     #[test]
-    fn the_topic_does_not_merge_words() {
+    fn the_topic_joins_a_word_split_by_the_first_pass() {
         let converter = with_vectors(
-            "あさ 1 1 1000 朝\nひ 1 1 1000 日\nあさひ 1 1 3000 旭",
-            &[("光", [1.0, 0.0, 0.0]), ("旭", [1.0, 0.0, 0.0])],
+            "して 1 1 1000 して\nき 1 1 1000 き\nしてき 1 1 3000 指摘",
+            &[("矛盾", [1.0, 0.0, 0.0]), ("指摘", [1.0, 0.0, 0.0])],
         );
-        assert_eq!(text(&converter, "", "asahi"), "朝日");
-        assert_eq!(text(&converter, "光", "asahi"), "朝日");
+        assert_eq!(text(&converter, "", "shiteki"), "してき");
+        assert_eq!(text(&converter, "矛盾", "shiteki"), "指摘");
     }
 
     #[test]
