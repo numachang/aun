@@ -46,7 +46,6 @@ $configuration = @"
 <Configuration>
   <Networking>Disable</Networking>
   <AudioInput>Disable</AudioInput>
-  <ClipboardRedirection>Disable</ClipboardRedirection>
   <MappedFolders>
     <MappedFolder>
       <HostFolder>$($escape::Escape($package))</HostFolder>

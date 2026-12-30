@@ -44,7 +44,7 @@ Enable-WindowsOptionalFeature -FeatureName "Containers-DisposableClientVM" -All 
 4. [確かめること](#確かめること)を試す。
 5. サンドボックスを閉じる。
 
-手順2の結果は、`aun.wsb`の隣の`log`フォルダーに書き出されます。打った文字は記録しません。サンドボックスからは、このフォルダーのほかには書き込めず、ネットワークにもつながりません。
+手順2の結果は、`aun.wsb`の隣の`log`フォルダーに書き出されます。打った文字は記録しません。サンドボックスからは、このフォルダーのほかには書き込めず、ネットワークにもつながりません。クリップボードだけは、PCと共有します。
 
 Windows 11 24H2以降のサンドボックスには、[メモ帳とターミナルが入っていません](https://learn.microsoft.com/en-us/windows/security/application-security/application-isolation/windows-sandbox/windows-sandbox-install)。この2つは、ふだんのPCで確かめます。
 

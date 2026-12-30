@@ -21,6 +21,7 @@ $ErrorActionPreference = 'Stop'
 $Service = '{3E3C8AE6-DD5D-4203-8D95-453A4C290EA2}'
 $InputTip = "0x0411:$Service{0820F844-5803-4C97-B824-DDB49D7F77C4}"
 $ClassKey = "HKLM:\SOFTWARE\Classes\CLSID\$Service\InprocServer32"
+$UserKey = "HKCU:\Software\Microsoft\CTF\TIP\$Service"
 $Installed = Join-Path $env:ProgramFiles 'aun'
 $Source = Join-Path $PSScriptRoot 'aun'
 
@@ -128,6 +129,10 @@ function Unregister-Aun {
             throw "解除に失敗しました（regsvr32の終了コード: $code）。ファイルは残してあります。"
         }
     }
+    # TSFの解除では、サインインしている人の分が残る。
+    if (Test-Path -LiteralPath $UserKey) {
+        Remove-Item -LiteralPath $UserKey -Recurse
+    }
     foreach ($name in 'aun_windows.dll', 'aun.dict') {
         if (Test-Path -LiteralPath $Installed) {
             Get-ChildItem -LiteralPath $Installed -Recurse -File -Filter $name |
@@ -160,7 +165,7 @@ $remains = @(Get-RegisteredKeys) + @(Get-InstalledFiles)
 if ($remains) {
     '見つかったもの:'
     $remains
-    if ($Action -eq 'unregister') {
+    if ($Action -eq 'unregister' -and (Get-InstalledFiles)) {
         Write-Warning '使用中のファイルは消せません。サインアウトしてから、もう一度unregisterを実行してください。'
     }
 } else {
