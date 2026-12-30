@@ -195,7 +195,21 @@ impl Document {
         }
     }
 
+    /// 文字を書けなかったときだけ失敗する。下線やカーソルが付かなくても、キーは使った。
     pub fn show(
+        &self,
+        whole: &ITfRange,
+        phrases: &[(String, bool)],
+        attributes: Attributes,
+    ) -> Result<Option<ITfRange>> {
+        let text: String = phrases.iter().map(|(text, _)| text.as_str()).collect();
+        unsafe { whole.SetText(self.cookie, 0, &to_units(&text))? };
+        let focused = self.underline(whole, phrases, attributes);
+        let _ = self.put_caret_after(whole);
+        Ok(focused.unwrap_or_default())
+    }
+
+    fn underline(
         &self,
         whole: &ITfRange,
         phrases: &[(String, bool)],
@@ -203,8 +217,6 @@ impl Document {
     ) -> Result<Option<ITfRange>> {
         let mut focused = None;
         unsafe {
-            let text: String = phrases.iter().map(|(text, _)| text.as_str()).collect();
-            whole.SetText(self.cookie, 0, &to_units(&text))?;
             let property = self.context.GetProperty(&GUID_PROP_ATTRIBUTE)?;
             let rest = whole.Clone()?;
             rest.Collapse(self.cookie, TF_ANCHOR_START)?;
@@ -219,24 +231,21 @@ impl Document {
                 }
                 rest.Collapse(self.cookie, TF_ANCHOR_END)?;
             }
-            self.put_caret_after(whole)?;
         }
         Ok(focused)
     }
 
-    /// 書き込めなくても、入力は終える。
+    /// 文字を書けなかったときだけ失敗する。そのときも、入力は終える。
     pub fn commit(&self, composition: &ITfComposition, text: &str) -> Result<()> {
-        let written = self.replace(composition, text);
-        self.end(composition)?;
+        let written = unsafe {
+            composition.GetRange().and_then(|range| {
+                range.SetText(self.cookie, 0, &to_units(text))?;
+                let _ = self.put_caret_after(&range);
+                Ok(())
+            })
+        };
+        let _ = self.end(composition);
         written
-    }
-
-    fn replace(&self, composition: &ITfComposition, text: &str) -> Result<()> {
-        unsafe {
-            let range = composition.GetRange()?;
-            range.SetText(self.cookie, 0, &to_units(text))?;
-            self.put_caret_after(&range)
-        }
     }
 
     /// 表示中の文字を残して、入力を終える。

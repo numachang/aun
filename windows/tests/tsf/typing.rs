@@ -484,3 +484,17 @@ fn the_app_can_list_both_underlines() {
         assert!(provider.GetDisplayAttributeInfo(&GUID::zeroed()).is_err());
     });
 }
+
+#[test]
+fn a_key_is_used_once_its_text_is_written() {
+    for (typed, key) in [("koue", VK_N), ("kouen", VK_RETURN)] {
+        run(move |app| {
+            app.enter(typed);
+            let field = app.field.clone();
+            let close = Box::new(move || field.close());
+            app.field.owner.on_update.replace(Some(close));
+            assert!(app.press(key), "{key:?}");
+            assert!(app.field.owner.on_update.borrow().is_none());
+        });
+    }
+}

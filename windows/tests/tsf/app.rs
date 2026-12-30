@@ -427,6 +427,10 @@ impl Field {
         })
     }
 
+    pub fn close(&self) {
+        unsafe { self.document.Pop(TF_POPF_ALL) }.unwrap();
+    }
+
     pub fn terminate_composition(&self) {
         let services: ITfContextOwnerCompositionServices = self.context.cast().unwrap();
         unsafe { services.TerminateComposition(&composition(&self.context).unwrap()) }.unwrap();
