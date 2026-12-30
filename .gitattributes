@@ -1,0 +1,2 @@
+# WindowsでもMacでも、改行をLFに揃える
+* text=auto eol=lf
