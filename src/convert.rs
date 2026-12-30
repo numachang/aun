@@ -520,9 +520,27 @@ fn trace(keys: &str, nodes: &[Node<'_>], steps: &[Step], end: Arrival) -> Conver
         next = steps[step].previous;
     }
     segments.reverse();
+    keep_ascii_punctuation(&mut segments);
     Conversion {
         segments,
         cost: end.cost,
+    }
+}
+
+/// 日本語がなく英語がある入力では、`.`と`,`を打ったまま書く。
+fn keep_ascii_punctuation(segments: &mut [Segment]) {
+    let has = |kind| segments.iter().any(|segment| segment.kind == kind);
+    if has(Kind::Japanese) || !has(Kind::English) {
+        return;
+    }
+    for segment in segments {
+        if matches!(
+            (segment.keys.as_str(), segment.surface.as_str()),
+            (".", "。") | (",", "、")
+        ) {
+            segment.surface.clone_from(&segment.keys);
+            segment.reading.clone_from(&segment.keys);
+        }
     }
 }
 
@@ -731,6 +749,27 @@ mod tests {
     #[test]
     fn keeps_decimal_points() {
         assert_eq!(convert("", "1.5."), "1.5。");
+    }
+
+    #[test]
+    fn english_only_input_keeps_ascii_punctuation() {
+        let words = "です 1 1 0 です";
+        assert_eq!(convert(words, "made."), "made.");
+        assert_eq!(convert(words, "in, go."), "in, go.");
+        assert_eq!(convert(words, "cd .."), "cd ..");
+        assert_eq!(convert(words, "."), "。");
+        assert_eq!(convert(words, "1,.5"), "1、。5");
+        assert_eq!(convert(words, "made.desu"), "made。です");
+        let converter = converter(words);
+        let readings = |keys: &str| -> Vec<String> {
+            let found = converter.convert("", keys).unwrap();
+            found.segments.into_iter().map(|s| s.reading).collect()
+        };
+        assert_eq!(readings("go."), ["go", "."]);
+        for found in converter.candidates("", "made.").unwrap() {
+            let japanese = found.segments.iter().any(|s| s.kind == Kind::Japanese);
+            assert_eq!(found.text().ends_with('.'), !japanese, "{}", found.text());
+        }
     }
 
     #[test]
