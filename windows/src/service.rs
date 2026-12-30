@@ -35,6 +35,8 @@ struct Service {
     timer: RefCell<Option<Timer>>,
     activation: RefCell<Option<Rc<Activation>>>,
     composer: RefCell<Composer>,
+    /// 最後に打った欄が、打ったものを覚えない欄だった。
+    is_private: Cell<bool>,
     /// 文書に出ている入力。`composer`が空でない間だけある。
     shown: RefCell<Option<Shown>>,
     focus: RefCell<Option<ITfRange>>,
@@ -234,6 +236,7 @@ impl Service {
             Some(Action::Switch(switch)) => return self.switch(&activation, switch).is_ok(),
             Some(Action::Press(key, kind)) => (key, kind),
         };
+        self.is_private.set(kind == FieldKind::Private);
         if self.composer.borrow().waits_for_answer(key) {
             self.wait_for_answer(converter);
         }
@@ -246,13 +249,23 @@ impl Service {
             TF_ES_READWRITE,
             move |document| service.press(&document, converter, attributes, key),
         );
-        if kind == FieldKind::Private {
-            self.composer.borrow_mut().forget();
-        }
+        self.forget_if_private();
         self.show_popup(&activation, context);
         self.asked.take();
         self.wake_after(PAUSE);
         is_used.unwrap_or(false)
+    }
+
+    fn forget_if_private(&self) {
+        if self.is_private.get() {
+            self.composer.borrow_mut().forget();
+        }
+    }
+
+    /// 表示中の文字を、確定したことにする。
+    fn terminated(&self) {
+        self.composer.borrow_mut().terminated();
+        self.forget_if_private();
     }
 
     fn wake_after(self: &Rc<Self>, after: Duration) {
@@ -296,6 +309,7 @@ impl Service {
         };
         let service = Rc::downgrade(self);
         let attributes = activation.attributes;
+        let composition = shown.composition;
         // 断られたら、次のキーで直る。
         let _ = edit(
             &self.guard,
@@ -303,9 +317,13 @@ impl Service {
             &shown.context,
             TF_ES_ASYNCDONTCARE | TF_ES_READWRITE,
             move |document| {
-                if let Some(service) = Weak::upgrade(&service)
-                    && service.shown.borrow().is_some()
-                {
+                let Some(service) = Weak::upgrade(&service) else {
+                    return;
+                };
+                // 許しが遅れて来る間に、別の入力が始まっていることがある。
+                let is_same = (service.shown.borrow().as_ref())
+                    .is_some_and(|shown| shown.composition == composition);
+                if is_same {
                     let is_shown = service.show(&document, None, attributes);
                     if !is_shown {
                         service.popup.take();
@@ -410,7 +428,7 @@ impl Service {
     }
 
     fn end_input(&self) {
-        self.composer.borrow_mut().terminated();
+        self.terminated();
         self.focus.take();
         self.popup.take();
         let shown = self.shown.take();
@@ -571,6 +589,7 @@ impl TextService {
                 timer: RefCell::default(),
                 activation: RefCell::default(),
                 composer: RefCell::default(),
+                is_private: Cell::default(),
                 shown: RefCell::default(),
                 focus: RefCell::default(),
                 popup: RefCell::default(),
@@ -723,7 +742,7 @@ impl ITfCompositionSink_Impl for TextService_Impl {
             if !is_ours {
                 return;
             }
-            service.composer.borrow_mut().terminated();
+            service.terminated();
             service.focus.take();
             if let Some(shown) = service.shown.take()
                 && let Ok(range) = unsafe { shown.composition.GetRange() }

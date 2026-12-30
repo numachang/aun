@@ -2,7 +2,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::TextServices::*;
 use windows_core::{GUID, Interface};
 
-use crate::app::{ScopeAnswer, run, run_without_dictionary};
+use crate::app::{App, ScopeAnswer, run, run_without_dictionary};
 
 #[test]
 fn typing_shows_underlined_text_with_the_caret_after_it() {
@@ -426,6 +426,34 @@ fn a_private_or_unknown_field_converts_but_nothing_is_remembered() {
             app.field.clear();
             app.enter("kouen");
             assert_eq!(app.shown(), second, "{answer:?}");
+        });
+    }
+}
+
+#[test]
+fn a_private_input_is_forgotten_however_it_ends() {
+    let ends: [fn(&App); 3] = [
+        |app| {
+            app.press(VK_RETURN);
+        },
+        |app| {
+            app.press(VK_NONCONVERT);
+            app.press(VK_CONVERT);
+        },
+        |app| app.field.terminate_composition(),
+    ];
+    for end in ends {
+        run(move |app| {
+            app.field.owner.is_transitory.set(true);
+            app.field.owner.scope.set(ScopeAnswer::Scope(IS_PRIVATE));
+            app.enter("kyouju");
+            end(app);
+            app.settle();
+            assert_eq!(app.shown(), "教授");
+            app.field.owner.scope.set(ScopeAnswer::Nothing);
+            app.field.clear();
+            app.enter("kouen");
+            assert_eq!(app.shown(), "<公園>");
         });
     }
 }
