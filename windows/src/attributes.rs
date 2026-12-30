@@ -98,7 +98,6 @@ impl ITfDisplayAttributeInfo_Impl for AttributeInfo_Impl {
     }
 }
 
-/// 次に返すものの番号。
 #[implement(IEnumTfDisplayAttributeInfo, Agile = false)]
 struct AttributeInfos(Bound<Cell<usize>>);
 

@@ -1,6 +1,4 @@
 //! WindowsへのIMEの登録と解除。管理者の権限が要り、PCの設定を変える。
-//!
-//! 登録しないと確かめられないので、テストからは呼ばない。
 
 use std::path::Path;
 
@@ -16,7 +14,6 @@ const PROFILE: GUID = GUID::from_u128(0x0820f844_5803_4c97_b824_ddb49d7f77c4);
 const JAPANESE: u16 = 0x0411;
 const NAME: &str = "aun";
 
-/// サインインの画面で使う`GUID_TFCAT_TIPCAP_SECUREMODE`は、入れない。
 const CATEGORIES: [GUID; 6] = [
     GUID_TFCAT_TIP_KEYBOARD,
     GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER,
@@ -26,7 +23,6 @@ const CATEGORIES: [GUID; 6] = [
     GUID_TFCAT_TIPCAP_INPUTMODECOMPARTMENT,
 ];
 
-/// 途中で失敗したら、そこまでの登録を取り消す。
 pub fn register(dll: &Path) -> Result<()> {
     register_all(dll).inspect_err(|_| {
         let _ = unregister();
@@ -57,13 +53,22 @@ fn register_all(dll: &Path) -> Result<()> {
     Ok(())
 }
 
-/// 残っているものをすべて消す。もうないものは、消せたことにする。
 pub fn unregister() -> Result<()> {
+    let profile = unregister_profile();
+    let class = unsafe { RegDeleteTreeW(HKEY_LOCAL_MACHINE, &HSTRING::from(class_key())) };
+    profile?;
+    match class {
+        ERROR_FILE_NOT_FOUND => Ok(()),
+        result => result.ok(),
+    }
+}
+
+fn unregister_profile() -> Result<()> {
     let categories = categories()?;
     let profiles = profiles()?;
     let mut profile = TF_INPUTPROCESSORPROFILE::default();
     // もうないのか消せなかったのかは、結果からは分からない。プロファイルが残っていないかで確かめる。
-    let removed = unsafe {
+    unsafe {
         for category in &CATEGORIES {
             let _ = categories.UnregisterCategory(&TEXT_SERVICE, category, &TEXT_SERVICE);
         }
@@ -80,13 +85,6 @@ pub fn unregister() -> Result<()> {
             )
             .is_ok();
         if is_left { removed } else { Ok(()) }
-    };
-    // 消せないものがあっても、残りは消す。
-    let class = unsafe { RegDeleteTreeW(HKEY_LOCAL_MACHINE, &HSTRING::from(class_key())) };
-    removed?;
-    match class {
-        ERROR_FILE_NOT_FOUND => Ok(()),
-        result => result.ok(),
     }
 }
 

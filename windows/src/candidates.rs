@@ -1,5 +1,3 @@
-//! 候補の一覧。アプリが自分で描くなら中身だけを渡し、描かないなら窓を出す。
-
 use std::cell::{Cell, RefCell};
 use std::ops::Range;
 use std::ptr;
@@ -40,7 +38,6 @@ impl List {
     }
 }
 
-/// 開いている一覧。捨てると閉じる。
 pub struct Candidates {
     contents: Rc<Contents>,
     manager: ITfUIElementMgr,
@@ -82,7 +79,6 @@ impl Candidates {
         let _ = unsafe { self.manager.UpdateUIElement(self.id) };
     }
 
-    /// 選んでいる文節の位置に合わせる。位置が分からなければ、窓を隠す。
     pub fn place(&self, anchor: Option<Anchor>) {
         self.contents.anchor.set(anchor);
         self.contents.refresh();
@@ -101,9 +97,7 @@ impl Drop for Candidates {
 
 #[derive(Clone, Copy)]
 pub struct Anchor {
-    /// 選んでいる文節の、画面での位置。
     pub phrase: RECT,
-    /// 文書を表示している窓。
     pub owner: Option<HWND>,
 }
 
@@ -113,7 +107,6 @@ struct Contents {
     list: RefCell<List>,
     anchor: Cell<Option<Anchor>>,
     is_drawn_by_us: Cell<bool>,
-    /// 窓が壊されたら`None`に戻る。
     window: Cell<Option<HWND>>,
     dpi: Cell<u32>,
 }
@@ -121,7 +114,6 @@ struct Contents {
 impl Contents {
     fn refresh(self: &Rc<Self>) {
         match self.anchor.get().filter(|_| self.is_drawn_by_us.get()) {
-            // 窓を出せなくても、変換は続けられる。
             Some(anchor) => drop(self.show(anchor)),
             None => self.hide(),
         }
@@ -286,7 +278,6 @@ fn work_area(near: RECT) -> Result<RECT> {
     Ok(info.rcWork)
 }
 
-/// 文節の下に置く。入らなければ上に置く。
 fn position(phrase: RECT, size: SIZE, work: RECT) -> POINT {
     let above = phrase.top - size.cy;
     let y = if phrase.bottom + size.cy > work.bottom && above >= work.top {
@@ -300,7 +291,6 @@ fn position(phrase: RECT, size: SIZE, work: RECT) -> POINT {
     }
 }
 
-/// 一覧を描く。画面と同じ文字の大きさを使う。
 pub struct Painter {
     dc: HDC,
     font: HFONT,
@@ -349,7 +339,6 @@ impl Painter {
         self.scale(8)
     }
 
-    /// 番号の列の幅。
     fn text_start(&self) -> i32 {
         2 * self.padding() + self.number_width
     }
@@ -442,7 +431,6 @@ impl Drop for Painter {
     }
 }
 
-/// アプリから見える一覧。
 #[implement(ITfCandidateListUIElement, Agile = false)]
 struct CandidateElement(Bound<Rc<Contents>>);
 
@@ -529,7 +517,6 @@ impl ITfCandidateListUIElement_Impl for CandidateElement_Impl {
         })
     }
 
-    /// 1ページの行数は変えられない。
     fn SetPageIndex(&self, _: *const u32, _: u32) -> Result<()> {
         Err(E_NOTIMPL.into())
     }

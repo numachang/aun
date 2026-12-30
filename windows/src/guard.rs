@@ -1,5 +1,3 @@
-//! パニックと、別のスレッドからの呼び出しから、アプリを守る。
-
 use std::cell::Cell;
 use std::mem::ManuallyDrop;
 use std::ops::Deref;
@@ -9,20 +7,16 @@ use std::thread::{self, ThreadId};
 #[cfg(not(panic = "unwind"))]
 compile_error!("アプリを落とさないように、パニックを巻き戻して受け止める");
 
-/// パニックしたら`fallback`を返す。Windowsから呼ばれる入り口は、すべてここを通る。
 pub fn catch<R>(fallback: R, run: impl FnOnce() -> R) -> R {
-    // `run`が途中で壊した状態は、`Guard`が捨てる。
     catch_unwind(AssertUnwindSafe(run)).unwrap_or(fallback)
 }
 
-/// 1つの入力サービスの入り口。一度パニックしたら、その入力をやめ、止まったままになる。
 pub struct Guard {
     stopped: Cell<bool>,
     abandon: Box<dyn Fn()>,
 }
 
 impl Guard {
-    /// `abandon`は、パニックしたときに入力を捨てる。
     pub fn new(abandon: impl Fn() + 'static) -> Self {
         Self {
             stopped: Cell::new(false),
@@ -46,7 +40,6 @@ impl Guard {
     }
 }
 
-/// 作ったスレッドだけで使える値。ほかのスレッドから使うとパニックする。
 pub struct Bound<T> {
     thread: ThreadId,
     value: ManuallyDrop<T>,

@@ -203,7 +203,6 @@ fn the_app_can_end_the_input_at_any_time() {
         assert_eq!(app.shown(), "教授");
         assert_eq!(app.field.composing(), None);
         assert!(!app.press(VK_RETURN));
-        // 打ち切られた文字も、直前の確定文になる。
         app.field.clear();
         app.enter("kouen");
         assert_eq!(app.shown(), "<講演>");

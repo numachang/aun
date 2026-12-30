@@ -13,7 +13,6 @@ use windows_core::*;
 
 use crate::app::{App, run};
 
-/// 候補の一覧を、自分で描くアプリか、aunに描かせるアプリ。
 #[derive(Default)]
 struct Screen {
     draws: Cell<bool>,
@@ -68,7 +67,6 @@ fn texts(element: &ITfCandidateListUIElement) -> Vec<String> {
     }
 }
 
-/// aunの候補の窓。
 fn window() -> Option<HWND> {
     unsafe extern "system" fn find(window: HWND, found: LPARAM) -> BOOL {
         let mut name = [0; 32];
@@ -311,8 +309,7 @@ fn the_window_paints_the_selected_row_in_the_highlight_colour() {
         let old = SelectObject(dc, bitmap.into());
         PrintWindow(window, dc, PW_CLIENTONLY).unwrap();
         let highlight = COLORREF(GetSysColor(COLOR_HIGHLIGHT));
-        // 候補が9行と、ページの行。
-        let rows = 10;
+        let rows = aun::CANDIDATES_PER_PAGE as i32 + 1;
         let marked: Vec<_> = (0..rows)
             .filter(|row| GetPixel(dc, 3, (row * 2 + 1) * size.bottom / (rows * 2)) == highlight)
             .collect();

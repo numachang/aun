@@ -1,5 +1,3 @@
-//! 本物のTSFの文書を持つ、試験用のアプリ。
-//!
 //! 画面に出ない専用のデスクトップで動かすので、使っている人の画面とフォーカスには触れない。
 //! aunをIMEとして登録せず、フォーカスも取らないので、キーと入力欄の切り替えはTSFから届かない。
 //! その2つの入り口は、直接呼ぶ。
@@ -27,10 +25,8 @@ const WORDS: &str = "こうえん 1 1 3000 公園\nこうえん 1 1 3200 講演\
                      まけ 1 1 3000 負け\nわたし 1 1 3000 私\nきょうじゅ 1 1 3000 教授\n\
                      で 1 1 0 で\nの 1 1 0 の\nを 1 1 0 を\nは 1 1 0 は\nゐ 1 1 0 雨";
 const ENGLISH: &str = "make\ngit\nstatus\nmerge\nPR\ncd";
-/// 「教授」が前にあると、「こうえん」が「講演」になる。
 const VECTORS: &str = "3 3\n教授 1 0 0\n講演 1 0.5 0\n公園 0 1 0\n";
 
-/// 読もうとするとパニックさせられる辞書。
 struct Bytes {
     bytes: Vec<u8>,
     is_broken: Arc<AtomicBool>,
@@ -57,7 +53,6 @@ fn converter(is_broken: Arc<AtomicBool>) -> &'static Converter {
     Box::leak(Box::new(Converter::new(dictionary)))
 }
 
-/// 専用のデスクトップの、新しいSTAのスレッドで動かす。
 pub fn run(test: impl FnOnce(&mut App) + Send + 'static) {
     run_with(|is_broken| Some(converter(is_broken)), test);
 }
@@ -112,7 +107,6 @@ pub struct App {
     is_broken: Arc<AtomicBool>,
 }
 
-/// 入力欄。
 #[derive(Clone)]
 pub struct Field {
     client: u32,
@@ -127,7 +121,6 @@ impl App {
             let manager: ITfThreadMgr =
                 CoCreateInstance(&CLSID_TF_ThreadMgr, None, CLSCTX_INPROC_SERVER).unwrap();
             let mut client = 0;
-            // このPCで使っているIMEは読み込まない。
             (manager.cast::<ITfThreadMgrEx>().unwrap())
                 .ActivateEx(&mut client, TF_TMAE_NOACTIVATETIP)
                 .unwrap();
@@ -159,18 +152,15 @@ impl App {
         Field::new(&self.manager, self.client)
     }
 
-    /// ほかの入力欄に移る。
     pub fn focus(&mut self, field: &Field) {
         let from = std::mem::replace(&mut self.field, field.clone());
         let sink: ITfThreadMgrEventSink = self.service.cast().unwrap();
         unsafe {
             self.manager.SetFocus(&field.document).unwrap();
-            // このスレッドにはキーボードのフォーカスがないので、TSFは知らせない。代わりに知らせる。
             sink.OnSetFocus(&field.document, &from.document).unwrap();
         }
     }
 
-    /// 次にキーを変換すると、パニックする。
     pub fn break_converter(&self) {
         self.is_broken.store(true, Ordering::Relaxed);
     }
@@ -195,7 +185,7 @@ impl App {
         })
     }
 
-    /// aunがキーを使ったら`true`。アプリと同じ順に、2つの入り口を呼ぶ。
+    /// アプリと同じ順に、2つの入り口を呼ぶ。
     pub fn press_with(&self, key: VIRTUAL_KEY, held: &[VIRTUAL_KEY]) -> bool {
         let (wparam, lparam) = self.hold(key, held);
         unsafe {
@@ -212,7 +202,6 @@ impl App {
         }
     }
 
-    /// キーを使うかを聞くだけ。
     pub fn test_key(&self, key: VIRTUAL_KEY) -> bool {
         let (wparam, lparam) = self.hold(key, &[]);
         let context = &self.field.context;
@@ -238,7 +227,6 @@ impl App {
         }
     }
 
-    /// 文字のキーを順に打つ。どれもaunが使う。
     pub fn enter(&self, text: &str) {
         for character in text.chars() {
             assert!(self.press_character(character), "{character}");
@@ -255,7 +243,6 @@ impl App {
         }
     }
 
-    /// 溜まったメッセージを処理する。
     pub fn settle(&self) {
         let mut message = MSG::default();
         unsafe {
@@ -331,7 +318,6 @@ impl Field {
         }
     }
 
-    /// アプリとして文書を読み書きする。
     pub fn edit<R: 'static>(&self, action: impl FnOnce(&ITfContext, u32) -> R + 'static) -> R {
         let result = Rc::new(Cell::new(None));
         let slot = result.clone();
@@ -362,7 +348,6 @@ impl Field {
         });
     }
 
-    /// カーソルの直前の`count`文字を選ぶ。
     pub fn select_back(&self, count: i32) {
         self.edit(move |context, cookie| unsafe {
             let range = selection(context, cookie);
@@ -373,7 +358,6 @@ impl Field {
         });
     }
 
-    /// カーソルの前と後ろの文章。
     pub fn around_caret(&self) -> (String, String) {
         self.edit(|context, cookie| unsafe {
             let caret = selection(context, cookie);
@@ -389,7 +373,6 @@ impl Field {
         })
     }
 
-    /// 文章をすべて消す。
     pub fn clear(&self) {
         self.edit(|context, cookie| unsafe {
             let all = context.GetStart(cookie).unwrap();
@@ -398,14 +381,12 @@ impl Field {
         });
     }
 
-    /// アプリが、文字の画面での位置を変えた。
     pub fn move_to(&self, position: Option<RECT>) {
         self.owner.position.set(position);
         let services: ITfContextOwnerServices = self.context.cast().unwrap();
         unsafe { services.OnLayoutChange().unwrap() };
     }
 
-    /// 文字と、下線の種類。
     fn characters(&self) -> Vec<(char, Option<GUID>)> {
         self.edit(|context, cookie| unsafe {
             let categories: ITfCategoryMgr =
@@ -440,7 +421,6 @@ impl Field {
         })
     }
 
-    /// 入力中の範囲の文字。なければ`None`。
     pub fn composing(&self) -> Option<String> {
         self.edit(|context, cookie| unsafe {
             composition(context).map(|view| read(&view.GetRange().unwrap(), cookie))
@@ -467,7 +447,6 @@ fn set_compartment(owner: &impl Interface, client: u32, id: &GUID, value: i32) {
 }
 
 impl App {
-    /// アプリが入力を止める、動かす。
     pub fn set_open(&self, is_open: bool) {
         set_compartment(
             &self.manager,
@@ -542,17 +521,14 @@ impl ITfEditSession_Impl for Session_Impl {
     }
 }
 
-/// 入力欄についてTSFが聞くことへの、アプリの答え。
 #[derive(Default)]
 pub struct Owner {
     pub is_read_only: Cell<bool>,
     pub refuses_composition: Cell<bool>,
-    /// TSFに対応していないアプリの、文章が見えない入力欄。
     pub is_transitory: Cell<bool>,
     pub scope: Cell<Option<InputScope>>,
     pub position: Cell<Option<RECT>>,
     pub window: Cell<HWND>,
-    /// 入力が変わるたびに呼ばれる。
     pub on_update: RefCell<Option<Box<dyn Fn()>>>,
 }
 

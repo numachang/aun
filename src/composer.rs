@@ -368,7 +368,6 @@ impl Choice {
         self.select(converter, input, at);
     }
 
-    /// 開いている一覧の、今のページで`key`の番号が付いた候補。
     fn numbered(&self, key: char) -> Option<usize> {
         let list = self.list.as_ref()?;
         let row = key.to_digit(10)?.checked_sub(1)? as usize;

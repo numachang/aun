@@ -1,5 +1,3 @@
-//! 起動と終了、キーの受け取り。入力の状態は`Composer`が持ち、ここは文書と候補の一覧に映すだけ。
-//!
 //! TSFを呼ぶと、その途中でどの入り口も呼ばれることがある。`RefCell`を借りたまま、TSFを呼ばない。
 
 use std::cell::{Cell, RefCell};
@@ -20,22 +18,18 @@ use crate::keys::{is_toggle, pressed};
 
 struct Service {
     guard: Rc<Guard>,
-    /// 辞書を開けなければ`None`で、すべてのキーをアプリに渡す。
     converter: Option<&'static Converter>,
     activation: RefCell<Option<Rc<Activation>>>,
     composer: RefCell<Composer>,
     /// 文書に出ている入力。`composer`が空でない間だけある。
     shown: RefCell<Option<Shown>>,
-    /// 選んでいる文節の範囲。
     focus: RefCell<Option<ITfRange>>,
     list: RefCell<Option<Rc<OpenList>>>,
-    /// アプリが前面にあるか。ない間は、候補の窓を隠す。
-    has_focus: Cell<bool>,
+    is_in_front: Cell<bool>,
 }
 
 enum Action {
     Press(Key),
-    /// 半角/全角キー。
     Toggle,
     /// 入力の途中でアプリが入力を断った。確定してから、キーを渡す。
     Leave,
@@ -61,7 +55,6 @@ struct OpenList {
     _layout: Option<Sink>,
 }
 
-/// 通知の登録。捨てると解除する。
 struct Sink {
     source: ITfSource,
     cookie: u32,
@@ -84,7 +77,7 @@ impl Drop for Sink {
 impl Service {
     fn activate(self: &Rc<Self>, manager: &ITfThreadMgr, client: u32) -> Result<()> {
         self.deactivate();
-        self.has_focus.set(true);
+        self.is_in_front.set(true);
         let object = TextService(Bound::new(self.clone()));
         let sinks: ITfThreadMgrEventSink = object.into();
         let open_close = compartment(manager, &GUID_COMPARTMENT_KEYBOARD_OPENCLOSE)?;
@@ -100,14 +93,18 @@ impl Service {
             ],
             open_close,
         };
-        // 登録していないIMEは断られる。キーが来ないだけなので、ほかは動かす。
-        let _ = unsafe {
+        let advised = unsafe {
             manager.cast::<ITfKeystrokeMgr>()?.AdviseKeyEventSink(
                 client,
                 &sinks.cast::<ITfKeyEventSink>()?,
                 true,
             )
         };
+        // 登録していないIMEは、`E_INVALIDARG`で断られる。登録しないテストのために、ほかは動かす。
+        advised.or_else(|error| match error.code() {
+            E_INVALIDARG => Ok(()),
+            _ => Err(error),
+        })?;
         self.activation.replace(Some(Rc::new(activation)));
         Ok(())
     }
@@ -122,7 +119,6 @@ impl Service {
         }
     }
 
-    /// 動いていれば、使うものを返す。
     fn active(&self) -> Option<(Rc<Activation>, &'static Converter)> {
         if self.guard.is_stopped() {
             return None;
@@ -130,7 +126,6 @@ impl Service {
         Some((self.activation.borrow().clone()?, self.converter?))
     }
 
-    /// このキーですること。アプリに渡すなら`None`。何も変えない。
     fn action(&self, context: &ITfContext, wparam: WPARAM, lparam: LPARAM) -> Option<Action> {
         let (activation, _) = self.active()?;
         let is_composing = self.shown.borrow().is_some();
@@ -199,7 +194,6 @@ impl Service {
         unsafe { activation.open_close.SetValue(activation.client, &value) }
     }
 
-    /// キーを使ったら`true`。
     fn press(
         self: &Rc<Self>,
         document: &Document,
@@ -213,7 +207,6 @@ impl Service {
         match self.write(document, response.commit, attributes) {
             Ok(()) => !response.pass_key,
             Err(_) => {
-                // 文書に出せない入力を、続けない。
                 self.composer.take();
                 self.focus.take();
                 if let Some(shown) = self.shown.take() {
@@ -224,7 +217,6 @@ impl Service {
         }
     }
 
-    /// 確定した文字を書いてから、残りの入力を表示する。
     fn write(
         self: &Rc<Self>,
         document: &Document,
@@ -258,7 +250,6 @@ impl Service {
         Ok(())
     }
 
-    /// 文書に出ている入力。なければ始める。
     fn composition(self: &Rc<Self>, document: &Document) -> Result<ITfComposition> {
         if let Some(shown) = &*self.shown.borrow() {
             return Ok(shown.composition.clone());
@@ -272,7 +263,6 @@ impl Service {
         Ok(composition)
     }
 
-    /// 表示中の文字を確定して、入力を終える。
     fn end_input(&self) {
         self.composer.borrow_mut().terminated();
         self.focus.take();
@@ -280,7 +270,6 @@ impl Service {
         let shown = self.shown.take();
         let activation = self.activation.borrow().clone();
         if let (Some(shown), Some(activation)) = (shown, activation) {
-            // 入力欄がもうなければ、終えるものもない。
             let _ = edit(
                 &self.guard,
                 activation.client,
@@ -293,13 +282,11 @@ impl Service {
         }
     }
 
-    /// 入力を終え、打ったものを忘れる。次の入力欄に持ち越さない。
     fn leave_document(&self) {
         self.end_input();
         self.composer.take();
     }
 
-    /// 候補の一覧を、`composer`に合わせて開閉する。
     fn show_list(self: &Rc<Self>, activation: &Activation, context: &ITfContext) {
         let current = |service: &Self| {
             let composer = service.composer.borrow();
@@ -317,7 +304,6 @@ impl Service {
             Some(open) => open.candidates.update(list),
             None => match self.open_list(activation, context, list) {
                 Ok(open) => drop(self.list.replace(Some(Rc::new(open)))),
-                // 一覧を出せなくても、変換は続けられる。
                 Err(_) => return,
             },
         }
@@ -349,20 +335,19 @@ impl Service {
         })
     }
 
-    fn focus_changed(self: &Rc<Self>, has_focus: bool) {
-        self.has_focus.set(has_focus);
+    fn focus_changed(self: &Rc<Self>, is_in_front: bool) {
+        self.is_in_front.set(is_in_front);
         let activation = self.activation.borrow().clone();
         if let Some(activation) = activation {
             self.place_list(activation.client);
         }
     }
 
-    /// 一覧を、選んでいる文節の位置に置く。アプリが位置を決めていなければ、決まったときに呼ばれる。
     fn place_list(self: &Rc<Self>, client: u32) {
         let Some(open) = self.list.borrow().clone() else {
             return;
         };
-        if !self.has_focus.get() {
+        if !self.is_in_front.get() {
             open.candidates.place(None);
             return;
         }
@@ -382,7 +367,7 @@ impl Service {
                 };
                 let phrase = focus.and_then(|focus| document.position(&focus));
                 let owner = document.window();
-                let phrase = phrase.filter(|_| service.has_focus.get());
+                let phrase = phrase.filter(|_| service.is_in_front.get());
                 open.candidates
                     .place(phrase.map(|phrase| Anchor { phrase, owner }));
             },
@@ -393,7 +378,6 @@ impl Service {
     }
 }
 
-/// 同じ入力を、TSFに複数のオブジェクトとして渡すことがある。
 #[implement(
     ITfTextInputProcessorEx,
     ITfKeyEventSink,
@@ -408,7 +392,6 @@ impl Service {
 pub struct TextService(Bound<Rc<Service>>);
 
 impl TextService {
-    /// `converter`がなければ、すべてのキーをアプリに渡す。
     pub fn new(converter: Option<&'static Converter>) -> Self {
         Self(Bound::new(Rc::new_cyclic(|service: &Weak<Service>| {
             let service = service.clone();
@@ -424,7 +407,7 @@ impl TextService {
                 shown: RefCell::default(),
                 focus: RefCell::default(),
                 list: RefCell::default(),
-                has_focus: Cell::new(true),
+                is_in_front: Cell::new(true),
             }
         })))
     }
@@ -438,7 +421,6 @@ impl TextService_Impl {
         })
     }
 
-    /// 後始末や通知。失敗しても、アプリに伝えることはない。
     fn notified(&self, run: impl FnOnce(&Rc<Service>)) -> Result<()> {
         self.enter(|| (), run);
         Ok(())

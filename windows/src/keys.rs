@@ -1,5 +1,3 @@
-//! Windowsのキーを、共通コアのキーに直す。
-
 use aun::Key;
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -10,7 +8,6 @@ const KEEP_KEYBOARD_STATE: u32 = 1 << 2;
 #[derive(Clone, Copy, Default)]
 struct Modifiers {
     shift: bool,
-    /// Ctrl、Alt、Winのどれか。
     command: bool,
 }
 
@@ -19,7 +16,6 @@ pub fn is_toggle(key: VIRTUAL_KEY) -> bool {
     matches!(key, VK_KANJI | VK_DBE_SBCSCHAR | VK_DBE_DBCSCHAR)
 }
 
-/// 押されたキー。修飾キーだけなら`None`。
 pub fn pressed(wparam: WPARAM, lparam: LPARAM) -> Option<Key> {
     let key = VIRTUAL_KEY(wparam.0 as u16);
     let mut state = [0; 256];

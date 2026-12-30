@@ -1,5 +1,3 @@
-//! 文書の読み書き。TSFの編集の許可（エディットセッション）の中で行う。
-
 use std::cell::Cell;
 use std::mem::ManuallyDrop;
 use std::ptr;
@@ -16,7 +14,7 @@ use crate::guard::{Bound, Guard, catch};
 
 const PRECEDING_UNITS: usize = 200;
 
-/// 編集の許可を求め、もらえたら`action`を実行する。`flags`に`TF_ES_SYNC`がなければ、後で実行されることもある。
+/// `flags`に`TF_ES_SYNC`がなければ、`action`は後で実行されることもある。
 pub fn edit(
     guard: &Rc<Guard>,
     client: u32,
@@ -36,7 +34,6 @@ pub fn edit(
     unsafe { context.RequestEditSession(client, &session, flags)?.ok() }
 }
 
-/// 編集の許可をその場でもらい、`action`の結果を返す。断られたら`None`。
 pub fn edit_now<R: 'static>(
     guard: &Rc<Guard>,
     client: u32,
@@ -84,7 +81,6 @@ impl ITfEditSession_Impl for EditSession_Impl {
     }
 }
 
-/// 編集の許可をもらった文書。
 pub struct Document {
     context: ITfContext,
     cookie: u32,
@@ -100,7 +96,6 @@ impl Document {
         &self.context
     }
 
-    /// 選択範囲の前にある文章。読めなければ`None`。
     pub fn preceding_text(&self) -> Option<String> {
         let text = self.read_before_selection().ok()?;
         let is_transitory = || {
@@ -147,7 +142,6 @@ impl Document {
         ManuallyDrop::into_inner(selection.range).ok_or_else(|| TF_E_NOSELECTION.into())
     }
 
-    /// パスワードかPINの入力欄か。
     pub fn is_secret(&self) -> bool {
         self.input_scopes().is_ok_and(|scopes| {
             scopes.iter().any(|&scope| {
@@ -184,7 +178,6 @@ impl Document {
         }
     }
 
-    /// 選択範囲を置き換える入力を始める。
     pub fn start(&self, sink: &ITfCompositionSink) -> Result<ITfComposition> {
         let insert: ITfInsertAtSelection = self.context.cast()?;
         let compositions: ITfContextComposition = self.context.cast()?;
@@ -194,7 +187,6 @@ impl Document {
         }
     }
 
-    /// 入力中の範囲に、文節ごとの下線を付けて表示する。選んでいる文節の範囲を返す。
     pub fn show(
         &self,
         whole: &ITfRange,
@@ -224,7 +216,6 @@ impl Document {
         Ok(focused)
     }
 
-    /// 入力中の文字を`text`にして、入力を終える。
     pub fn commit(&self, composition: &ITfComposition, text: &str) -> Result<()> {
         unsafe {
             let range = composition.GetRange()?;
@@ -242,7 +233,6 @@ impl Document {
         unsafe { composition.EndComposition(self.cookie) }
     }
 
-    /// 下線を消す。表示だけのことなので、失敗しても続ける。
     pub fn clear_attributes(&self, range: &ITfRange) {
         let _ = unsafe {
             (self.context.GetProperty(&GUID_PROP_ATTRIBUTE))
@@ -279,14 +269,12 @@ impl Document {
         Some(rect)
     }
 
-    /// 文書を表示している窓。
     pub fn window(&self) -> Option<HWND> {
         let window = unsafe { self.context.GetActiveView().ok()?.GetWnd() };
         window.ok().filter(|window| !window.is_invalid())
     }
 }
 
-/// パスワード欄のように、アプリが入力を断っているか。
 pub fn is_disabled(context: &ITfContext) -> bool {
     [
         GUID_COMPARTMENT_KEYBOARD_DISABLED,

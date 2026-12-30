@@ -41,7 +41,6 @@ use guard::catch;
 use service::TextService;
 
 const DICTIONARY_FILE: &str = "aun.dict";
-/// Windowsのパスの、いちばん長い長さ。
 const MAX_PATH_UNITS: usize = 32_768;
 
 /// # Safety
@@ -120,7 +119,6 @@ impl IClassFactory_Impl for Factory_Impl {
     }
 }
 
-/// DLLと同じフォルダーの辞書を使う。プロセスに1つだけ開き、開けなければ`None`のまま。
 fn installed_converter() -> Option<&'static Converter> {
     static CONVERTER: OnceLock<Option<Converter>> = OnceLock::new();
     CONVERTER
@@ -143,7 +141,6 @@ fn module_path() -> Result<PathBuf> {
     Ok(OsString::from_wide(&units[..length]).into())
 }
 
-/// このDLL。
 fn module() -> Result<HMODULE> {
     let mut module = HMODULE::default();
     // SAFETY: アドレスは、このDLLの中を指していればよい。
