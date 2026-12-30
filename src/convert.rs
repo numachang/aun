@@ -19,7 +19,7 @@ const COMMA: PosId = 2658;
 const ENGLISH_BASE_COST: i32 = 4500;
 const ENGLISH_COST_PER_LEVEL: i32 = 50;
 const UNKNOWN_ENGLISH_BASE_COST: i32 = 5000;
-const UNKNOWN_ENGLISH_COST_PER_KEY: i32 = 1400;
+const UNKNOWN_ENGLISH_COST_PER_KEY: i32 = 1700;
 const UNKNOWN_ENGLISH_COST_PER_CASE_CHANGE: i32 = 3000;
 /// これより長い英単語は、英字の並びの終わりまで続くものだけを候補にする。
 const MAX_ENGLISH_LEN: usize = 40;
