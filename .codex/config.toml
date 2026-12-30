@@ -1,0 +1,6 @@
+[marketplaces.aun]
+source_type = "local"
+source = "."
+
+[plugins."pstack@aun"]
+enabled = true

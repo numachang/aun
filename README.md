@@ -41,3 +41,7 @@ flowchart TD
 - [ ] 既存のIMEと同じ文例で比べる
 - [ ] Mac版
 - [ ] Windows版
+
+## 開発
+
+開発環境の準備は[開発手順](docs/development.md)を参照してください。

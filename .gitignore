@@ -1,0 +1,3 @@
+# 個人やマシンごとの設定
+/.claude/settings.local.json
+/.claude/worktrees/
