@@ -1,0 +1,455 @@
+//! zenzが使うGPT-2の推論。
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use crate::gguf::Gguf;
+use crate::kernel::{Activation, Linear, Pool, dot, exp, ln};
+
+// ハイパーパラメーターの上限。壊れたファイルの値で、大きな確保や計算をしないため。
+const MAX_WIDTH: usize = 4096;
+const MAX_FEED_FORWARD: usize = 4 * MAX_WIDTH;
+const MAX_BLOCKS: usize = 64;
+const MAX_CONTEXT: usize = 8192;
+/// 語彙全体の確率を、まとめて計算する位置の数。使うメモリーを抑える。
+const LOGIT_BATCH: usize = 64;
+
+pub(crate) struct Gpt2 {
+    pool: Pool,
+    width: usize,
+    heads: usize,
+    epsilon: f32,
+    context_length: usize,
+    token_embeddings: Vec<f32>,
+    position_embeddings: Vec<f32>,
+    blocks: Vec<Block>,
+    final_norm: Norm,
+    head: Arc<Linear>,
+}
+
+struct Block {
+    attention_norm: Norm,
+    qkv: Arc<Linear>,
+    attention_out: Arc<Linear>,
+    feed_forward_norm: Norm,
+    expand: Arc<Linear>,
+    contract: Arc<Linear>,
+}
+
+struct Norm {
+    gain: Vec<f32>,
+    bias: Vec<f32>,
+}
+
+/// 全系列のトークンをまとめた木の、1トークン。
+struct Node {
+    token: u32,
+    parent: Option<usize>,
+    position: usize,
+}
+
+impl Gpt2 {
+    pub fn load(gguf: &mut Gguf, vocabulary: usize, threads: usize) -> Result<Self, String> {
+        let limited = |key: &str, max: usize| match gguf.uint(key)? {
+            value if (1..=max).contains(&value) => Ok(value),
+            value => Err(format!("{key}が範囲外: {value}")),
+        };
+        let width = limited("gpt2.embedding_length", MAX_WIDTH)?;
+        let feed_forward = limited("gpt2.feed_forward_length", MAX_FEED_FORWARD)?;
+        let block_count = limited("gpt2.block_count", MAX_BLOCKS)?;
+        let context_length = limited("gpt2.context_length", MAX_CONTEXT)?;
+        let heads = limited("gpt2.attention.head_count", width)?;
+        if !width.is_multiple_of(heads) {
+            return Err("埋め込みの長さがヘッドの数で割り切れない".to_owned());
+        }
+        let epsilon = gguf.float("gpt2.attention.layer_norm_epsilon")?;
+        if !(epsilon > 0.0 && epsilon.is_finite()) {
+            return Err("layer_norm_epsilonが正しくない".to_owned());
+        }
+
+        let blocks = (0..block_count)
+            .map(|index| {
+                let name = |part: &str| format!("blk.{index}.{part}");
+                Ok(Block {
+                    attention_norm: norm(gguf, &name("attn_norm"), width)?,
+                    qkv: linear(gguf, &name("attn_qkv"), width, 3 * width)?,
+                    attention_out: linear(gguf, &name("attn_output"), width, width)?,
+                    feed_forward_norm: norm(gguf, &name("ffn_norm"), width)?,
+                    expand: linear(gguf, &name("ffn_up"), width, feed_forward)?,
+                    contract: linear(gguf, &name("ffn_down"), feed_forward, width)?,
+                })
+            })
+            .collect::<Result<_, String>>()?;
+        // 出力の重みがなければ、トークンの埋め込みと同じものを使う。
+        let tied = !gguf.has_tensor("output.weight");
+        let token_embeddings = gguf.take("token_embd.weight", &[width, vocabulary])?;
+        let head = if tied {
+            token_embeddings.clone()
+        } else {
+            gguf.take("output.weight", &[width, vocabulary])?
+        };
+        Ok(Self {
+            pool: Pool::new(threads),
+            width,
+            heads,
+            epsilon,
+            context_length,
+            token_embeddings,
+            position_embeddings: gguf.take("position_embd.weight", &[width, context_length])?,
+            blocks,
+            final_norm: norm(gguf, "output_norm", width)?,
+            head: Arc::new(Linear::new(width, head, vec![0.0; vocabulary])),
+        })
+    }
+
+    /// 1度に読めるトークンの数。
+    pub fn context_length(&self) -> usize {
+        self.context_length
+    }
+
+    /// 系列ごとに、`scored_from`番目以降のトークンが続く対数尤度の和を返す。
+    ///
+    /// `scored_from`は1以上。系列は[`context_length`](Self::context_length)以下の長さで、
+    /// トークンは語彙の範囲内。先頭が同じ系列は、その部分を1回だけ計算する。
+    pub fn log_likelihoods(&self, sequences: &[(Vec<u32>, usize)]) -> Vec<f64> {
+        let mut nodes: Vec<Node> = Vec::new();
+        let mut known = HashMap::new();
+        // 系列ごとの、(直前のトークンの節, 当てるトークン)。
+        let targets: Vec<Vec<(usize, u32)>> = sequences
+            .iter()
+            .map(|(tokens, scored_from)| {
+                let mut parent = None;
+                let mut targets = Vec::new();
+                for (position, pair) in tokens.windows(2).enumerate() {
+                    let token = pair[0];
+                    let node = *known.entry((parent, token)).or_insert_with(|| {
+                        nodes.push(Node {
+                            token,
+                            parent,
+                            position,
+                        });
+                        nodes.len() - 1
+                    });
+                    parent = Some(node);
+                    if position + 1 >= *scored_from {
+                        targets.push((node, pair[1]));
+                    }
+                }
+                targets
+            })
+            .collect();
+
+        let states = self.forward(&nodes);
+        let mut needed: Vec<usize> = targets.iter().flatten().map(|&(node, _)| node).collect();
+        needed.sort_unstable();
+        needed.dedup();
+
+        let mut log_probabilities = HashMap::new();
+        for batch in needed.chunks(LOGIT_BATCH) {
+            let selected: Vec<f32> = batch
+                .iter()
+                .flat_map(|&node| &states[node * self.width..][..self.width])
+                .copied()
+                .collect();
+            let logits = self.pool.apply(
+                &self.head,
+                self.normalize(&selected, &self.final_norm),
+                Activation::Identity,
+            );
+            for (&node, logits) in batch.iter().zip(logits.chunks_exact(self.head_size())) {
+                let max = logits.iter().copied().fold(f32::MIN, f32::max);
+                let sum: f32 = logits.iter().map(|&logit| exp(logit - max)).sum();
+                let total = max + ln(sum);
+                for &(at, token) in targets.iter().flatten() {
+                    if at == node {
+                        log_probabilities.insert((node, token), logits[token as usize] - total);
+                    }
+                }
+            }
+        }
+        targets
+            .iter()
+            .map(|targets| {
+                targets
+                    .iter()
+                    .map(|target| f64::from(log_probabilities[target]))
+                    .sum()
+            })
+            .collect()
+    }
+
+    fn head_size(&self) -> usize {
+        self.token_embeddings.len() / self.width
+    }
+
+    /// 節ごとの、最後の層の出力。
+    fn forward(&self, nodes: &[Node]) -> Vec<f32> {
+        let width = self.width;
+        let mut x: Vec<f32> = nodes
+            .iter()
+            .flat_map(|node| {
+                let token = &self.token_embeddings[node.token as usize * width..][..width];
+                let position = &self.position_embeddings[node.position * width..][..width];
+                token.iter().zip(position).map(|(a, b)| a + b)
+            })
+            .collect();
+        for block in &self.blocks {
+            let normalized = self.normalize(&x, &block.attention_norm);
+            let qkv = self
+                .pool
+                .apply(&block.qkv, normalized, Activation::Identity);
+            let attended = self.attend(nodes, &qkv);
+            let out = self
+                .pool
+                .apply(&block.attention_out, attended, Activation::Identity);
+            add(&mut x, &out);
+
+            let normalized = self.normalize(&x, &block.feed_forward_norm);
+            let expanded = self.pool.apply(&block.expand, normalized, Activation::Gelu);
+            let out = self
+                .pool
+                .apply(&block.contract, expanded, Activation::Identity);
+            add(&mut x, &out);
+        }
+        x
+    }
+
+    /// 各節が、自分と祖先だけに注意を向ける。
+    fn attend(&self, nodes: &[Node], qkv: &[f32]) -> Vec<f32> {
+        let (width, head_width) = (self.width, self.width / self.heads);
+        let scale = 1.0 / (head_width as f32).sqrt();
+        let row = |node: usize| &qkv[node * 3 * width..][..3 * width];
+        let mut out = vec![0.0; nodes.len() * width];
+        let mut visible = Vec::new();
+        let mut weights = Vec::new();
+        for (node, out) in out.chunks_exact_mut(width).enumerate() {
+            visible.clear();
+            visible.extend(std::iter::successors(Some(node), |&at| nodes[at].parent));
+            for (head, out) in out.chunks_exact_mut(head_width).enumerate() {
+                let at = head * head_width;
+                let query = &row(node)[at..][..head_width];
+                weights.clear();
+                weights.extend(visible.iter().map(|&other| {
+                    let key = &row(other)[width + at..][..head_width];
+                    let [similarity] = dot(query, [key]);
+                    similarity * scale
+                }));
+                let max = weights.iter().copied().fold(f32::MIN, f32::max);
+                let mut sum = 0.0;
+                for weight in &mut weights {
+                    *weight = exp(*weight - max);
+                    sum += *weight;
+                }
+                for (&other, &weight) in visible.iter().zip(&weights) {
+                    let value = &row(other)[2 * width + at..][..head_width];
+                    let share = weight / sum;
+                    for (out, value) in out.iter_mut().zip(value) {
+                        *out += share * value;
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn normalize(&self, x: &[f32], norm: &Norm) -> Vec<f32> {
+        let width = self.width as f32;
+        x.chunks_exact(self.width)
+            .flat_map(|row| {
+                let mean = row.iter().sum::<f32>() / width;
+                let variance = row.iter().map(|v| (v - mean) * (v - mean)).sum::<f32>() / width;
+                let scale = 1.0 / (variance + self.epsilon).sqrt();
+                row.iter()
+                    .zip(&norm.gain)
+                    .zip(&norm.bias)
+                    .map(move |((v, gain), bias)| (v - mean) * scale * gain + bias)
+            })
+            .collect()
+    }
+}
+
+fn add(x: &mut [f32], y: &[f32]) {
+    for (x, y) in x.iter_mut().zip(y) {
+        *x += y;
+    }
+}
+
+fn norm(gguf: &mut Gguf, name: &str, width: usize) -> Result<Norm, String> {
+    Ok(Norm {
+        gain: gguf.take(&format!("{name}.weight"), &[width])?,
+        bias: gguf.take(&format!("{name}.bias"), &[width])?,
+    })
+}
+
+fn linear(
+    gguf: &mut Gguf,
+    name: &str,
+    inputs: usize,
+    outputs: usize,
+) -> Result<Arc<Linear>, String> {
+    let weights = gguf.take(&format!("{name}.weight"), &[inputs, outputs])?;
+    let bias = gguf.take(&format!("{name}.bias"), &[outputs])?;
+    Ok(Arc::new(Linear::new(inputs, weights, bias)))
+}
+
+/// テスト用の、小さなモデルのファイル。
+#[cfg(test)]
+pub(crate) mod build {
+    use crate::gguf::build::Builder;
+
+    pub struct Shape {
+        pub width: usize,
+        pub heads: usize,
+        pub blocks: usize,
+        pub context: usize,
+        pub vocabulary: usize,
+    }
+
+    /// `values`はテンソルの名前と値の数から、中身を返す。
+    pub fn model(
+        builder: Builder,
+        shape: &Shape,
+        mut values: impl FnMut(&str, usize) -> Vec<f32>,
+    ) -> Vec<u8> {
+        let Shape {
+            width,
+            heads,
+            blocks,
+            context,
+            vocabulary,
+        } = *shape;
+        let mut builder = builder
+            .uint("gpt2.embedding_length", width as u32)
+            .uint("gpt2.feed_forward_length", 2 * width as u32)
+            .uint("gpt2.block_count", blocks as u32)
+            .uint("gpt2.context_length", context as u32)
+            .uint("gpt2.attention.head_count", heads as u32)
+            .float("gpt2.attention.layer_norm_epsilon", 1e-5);
+        let mut add = |name: String, shape: &[usize]| {
+            let count = shape.iter().product();
+            builder = std::mem::take(&mut builder).tensor(&name, shape, &values(&name, count));
+        };
+        add("token_embd.weight".to_owned(), &[width, vocabulary]);
+        add("position_embd.weight".to_owned(), &[width, context]);
+        for index in 0..blocks {
+            for (part, inputs, outputs) in [
+                ("attn_qkv", width, 3 * width),
+                ("attn_output", width, width),
+                ("ffn_up", width, 2 * width),
+                ("ffn_down", 2 * width, width),
+            ] {
+                add(format!("blk.{index}.{part}.weight"), &[inputs, outputs]);
+                add(format!("blk.{index}.{part}.bias"), &[outputs]);
+            }
+            for part in ["attn_norm", "ffn_norm"] {
+                add(format!("blk.{index}.{part}.weight"), &[width]);
+                add(format!("blk.{index}.{part}.bias"), &[width]);
+            }
+        }
+        add("output_norm.weight".to_owned(), &[width]);
+        add("output_norm.bias".to_owned(), &[width]);
+        add("output.weight".to_owned(), &[width, vocabulary]);
+        builder.bytes()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::build::{Shape, model};
+    use super::*;
+    use crate::gguf::build::Builder;
+    use crate::kernel::tests::noise;
+
+    const SHAPE: Shape = Shape {
+        width: 24,
+        heads: 3,
+        blocks: 2,
+        context: 16,
+        vocabulary: 11,
+    };
+
+    fn random() -> Vec<u8> {
+        let mut seed = 0;
+        model(Builder::default(), &SHAPE, |_, count| {
+            seed += 1;
+            noise(seed, count)
+        })
+    }
+
+    fn load(bytes: &[u8], threads: usize) -> Result<Gpt2, String> {
+        Gpt2::load(&mut Gguf::parse(bytes)?, SHAPE.vocabulary, threads)
+    }
+
+    fn sequences() -> Vec<(Vec<u32>, usize)> {
+        vec![
+            (vec![1, 2, 3, 4, 5, 6], 3),
+            (vec![1, 2, 3, 7, 8], 3),
+            (vec![1, 2, 3, 4, 5, 10], 3),
+            (vec![9, 2], 1),
+        ]
+    }
+
+    fn bits(values: &[f64]) -> Vec<u64> {
+        values.iter().map(|value| value.to_bits()).collect()
+    }
+
+    #[test]
+    fn scores_are_log_likelihoods() {
+        let gpt = load(&random(), 2).unwrap();
+        // ある位置の、すべてのトークンの確率を足すと1になる。
+        let next: Vec<_> = (0..SHAPE.vocabulary as u32)
+            .map(|token| (vec![1, 2, token], 2))
+            .collect();
+        let total: f64 = gpt.log_likelihoods(&next).iter().map(|l| l.exp()).sum();
+        assert!((total - 1.0).abs() < 1e-5, "{total}");
+    }
+
+    #[test]
+    fn neither_threads_nor_other_sequences_change_a_score() {
+        let bytes = random();
+        let together = load(&bytes, 1).unwrap().log_likelihoods(&sequences());
+        for threads in [2, 4, 8] {
+            let gpt = load(&bytes, threads).unwrap();
+            assert_eq!(bits(&gpt.log_likelihoods(&sequences())), bits(&together));
+        }
+        let gpt = load(&bytes, 4).unwrap();
+        for (sequence, &score) in sequences().into_iter().zip(&together) {
+            assert_eq!(bits(&gpt.log_likelihoods(&[sequence])), bits(&[score]));
+        }
+    }
+
+    #[test]
+    fn earlier_tokens_change_the_score() {
+        let gpt = load(&random(), 1).unwrap();
+        let scores = gpt.log_likelihoods(&[(vec![1, 2, 5], 2), (vec![3, 2, 5], 2)]);
+        assert_ne!(scores[0], scores[1]);
+    }
+
+    #[test]
+    fn rejects_a_broken_model() {
+        let bytes = random();
+        for length in (0..bytes.len() - 32).step_by(7) {
+            assert!(load(&bytes[..length], 1).is_err(), "{length}");
+        }
+        for key in [
+            "embedding_length",
+            "feed_forward_length",
+            "block_count",
+            "context_length",
+            "attention.head_count",
+        ] {
+            let name = format!("gpt2.{key}");
+            let at = bytes
+                .windows(name.len())
+                .position(|window| window == name.as_bytes())
+                .unwrap()
+                + name.len()
+                + 4;
+            for value in [0, 5, u32::MAX] {
+                let mut broken = bytes.clone();
+                broken[at..at + 4].copy_from_slice(&value.to_le_bytes());
+                assert!(load(&broken, 1).is_err(), "{key} {value}");
+            }
+        }
+    }
+}

@@ -5,16 +5,21 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 use std::{env, fs, thread};
 
-use aun::{Connections, Converter, English, Japanese, WordSequences, WordVectors};
+use aun::{
+    Connections, Conversion, Converter, English, Japanese, Rescorer, WordSequences, WordVectors,
+    is_close_call,
+};
 use serde::Deserialize;
 
 const USAGE: &str = "使い方:
-  aun convert [--context <直前の文章>] <打鍵>...
+  aun convert [--context <直前の文章>] [--model <モデル>] <打鍵>...
                            変換して、結果と区切りを表示する
   aun prepare              単語ベクトルを、変換で使う小さなファイルにする
-  aun eval [--summary] <文例.jsonl>
+  aun eval [--summary] [--model <モデル>] <文例.jsonl>
                            文例を変換して、正解率と時間を表示する
                            --summaryを付けると、間違えた文を表示しない
+
+--modelにzenz-v3のGGUFファイルを指定すると、コストが僅差の候補をモデルで選び直す。
 
 辞書は、カレントディレクトリのdata/から読む。先にscripts/fetch-data.shで取得し、
 aun prepareを1回実行する。";
@@ -46,19 +51,7 @@ struct Case {
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let result = match args[..] {
-        ["convert", "--context", context, ref keys @ ..] if !keys.is_empty() => {
-            convert(context, keys)
-        }
-        ["convert", ref keys @ ..] if keys.first().is_some_and(|&key| key != "--context") => {
-            convert("", keys)
-        }
-        ["prepare"] => prepare(Path::new("data")),
-        ["eval", "--summary", file] => eval(Path::new(file), Mistakes::Hide),
-        ["eval", file] => eval(Path::new(file), Mistakes::Show),
-        _ => Err(USAGE.into()),
-    };
-    match result {
+    match run(&args) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("{error}");
@@ -67,10 +60,91 @@ fn main() -> ExitCode {
     }
 }
 
-fn convert(context: &str, inputs: &[&str]) -> Result<(), Error> {
+/// 打鍵やファイル名より前に書くオプション。
+#[derive(Default)]
+struct Options<'a> {
+    context: Option<&'a str>,
+    model: Option<&'a str>,
+    summary: bool,
+}
+
+fn options<'a, 'b>(mut args: &'b [&'a str]) -> (Options<'a>, &'b [&'a str]) {
+    let mut options = Options::default();
+    loop {
+        match *args {
+            ["--context", context, ..] if options.context.is_none() => {
+                options.context = Some(context);
+                args = &args[2..];
+            }
+            ["--model", model, ..] if options.model.is_none() => {
+                options.model = Some(model);
+                args = &args[2..];
+            }
+            ["--summary", ..] if !options.summary => {
+                options.summary = true;
+                args = &args[1..];
+            }
+            _ => return (options, args),
+        }
+    }
+}
+
+fn run(args: &[&str]) -> Result<(), Error> {
+    let [command, rest @ ..] = args else {
+        return Err(USAGE.into());
+    };
+    let (options, rest) = options(rest);
+    let is_option = |arg: &&str| matches!(*arg, "--context" | "--model" | "--summary");
+    if rest.first().is_some_and(is_option) {
+        return Err(USAGE.into());
+    }
+    match (*command, options, rest) {
+        (
+            "convert",
+            Options {
+                context,
+                model,
+                summary: false,
+            },
+            keys @ [_, ..],
+        ) => convert(context.unwrap_or_default(), model.map(Path::new), keys),
+        (
+            "eval",
+            Options {
+                context: None,
+                model,
+                summary,
+            },
+            [file],
+        ) => {
+            let mistakes = if summary {
+                Mistakes::Hide
+            } else {
+                Mistakes::Show
+            };
+            eval(Path::new(file), model.map(Path::new), mistakes)
+        }
+        (
+            "prepare",
+            Options {
+                context: None,
+                model: None,
+                summary: false,
+            },
+            [],
+        ) => prepare(Path::new("data")),
+        _ => Err(USAGE.into()),
+    }
+}
+
+fn convert(context: &str, model: Option<&Path>, inputs: &[&str]) -> Result<(), Error> {
+    let rescorer = model.map(load_model).transpose()?;
     let converter = load(Path::new("data"))?;
     for keys in inputs {
-        let conversion = converter.convert(context, keys)?;
+        let conversion = match &rescorer {
+            None => converter.convert(context, keys)?,
+            Some(rescorer) => rescorer.choose(context, converter.candidates(context, keys)?),
+        };
         println!("{}", conversion.text());
         for segment in &conversion.segments {
             println!(
@@ -88,7 +162,15 @@ enum Mistakes {
     Hide,
 }
 
-fn eval(file: &Path, mistakes: Mistakes) -> Result<(), Error> {
+/// モデルを使うときの、文ごとの記録。
+#[derive(Default)]
+struct ModelTimes {
+    candidates: Vec<Duration>,
+    /// モデルを呼んだ文の分だけ。
+    scoring: Vec<Duration>,
+}
+
+fn eval(file: &Path, model: Option<&Path>, mistakes: Mistakes) -> Result<(), Error> {
     let cases = read(file)?
         .lines()
         .enumerate()
@@ -101,12 +183,22 @@ fn eval(file: &Path, mistakes: Mistakes) -> Result<(), Error> {
     let started = Instant::now();
     let converter = load(Path::new("data"))?;
     println!("辞書の読み込み: {}", millis(&started.elapsed()));
+    let started = Instant::now();
+    let rescorer = model.map(load_model).transpose()?;
+    if rescorer.is_some() {
+        println!("モデルの読み込み: {}", millis(&started.elapsed()));
+    }
 
     let mut scores: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
     let mut times = Vec::new();
+    let mut model_times = ModelTimes::default();
     for case in &cases {
         let started = Instant::now();
-        let actual = converter.convert(&case.context, &case.keys)?.text();
+        let conversion = match &rescorer {
+            None => converter.convert(&case.context, &case.keys)?,
+            Some(rescorer) => rescore(&converter, rescorer, case, &mut model_times)?,
+        };
+        let actual = conversion.text();
         times.push(started.elapsed());
 
         let correct = actual == case.expected;
@@ -131,7 +223,46 @@ fn eval(file: &Path, mistakes: Mistakes) -> Result<(), Error> {
     if let (Some(median), Some(max)) = (times.get(times.len() / 2), times.last()) {
         println!("1文の変換: 中央値 {}、最大 {}", millis(median), millis(max));
     }
+    if rescorer.is_some() {
+        println!(
+            "モデルを呼んだ文: {}/{}",
+            model_times.scoring.len(),
+            cases.len()
+        );
+        print_spread("候補の生成", model_times.candidates);
+        print_spread("採点", model_times.scoring);
+    }
     Ok(())
+}
+
+fn rescore(
+    converter: &Converter,
+    rescorer: &Rescorer,
+    case: &Case,
+    times: &mut ModelTimes,
+) -> Result<Conversion, Error> {
+    let started = Instant::now();
+    let candidates = converter.candidates(&case.context, &case.keys)?;
+    times.candidates.push(started.elapsed());
+    let calls_model = is_close_call(&candidates);
+    let started = Instant::now();
+    let conversion = rescorer.choose(&case.context, candidates);
+    if calls_model {
+        times.scoring.push(started.elapsed());
+    }
+    Ok(conversion)
+}
+
+fn print_spread(label: &str, mut times: Vec<Duration>) {
+    times.sort();
+    if let Some(max) = times.last() {
+        println!(
+            "{label}: 中央値 {}、95% {}、最大 {}",
+            millis(&times[times.len() / 2]),
+            millis(&times[times.len() * 95 / 100]),
+            millis(max)
+        );
+    }
 }
 
 fn bracket(context: &str) -> String {
@@ -179,6 +310,11 @@ fn load_vectors(data: &Path) -> Result<WordVectors, Error> {
         fs::read(&file).map_err(|error| format!("{}。{prepare}", missing(&file, &error)))?;
     WordVectors::parse(bytes)
         .map_err(|error| format!("{}: {error}。{prepare}", file.display()).into())
+}
+
+fn load_model(file: &Path) -> Result<Rescorer, Error> {
+    let bytes = fs::read(file).map_err(|error| missing(file, &error))?;
+    Rescorer::parse(&bytes).map_err(|error| format!("{}: {error}", file.display()).into())
 }
 
 fn load(data: &Path) -> Result<Converter, Error> {
