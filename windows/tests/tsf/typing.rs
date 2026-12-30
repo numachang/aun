@@ -350,6 +350,18 @@ fn a_password_field_gets_every_key() {
 }
 
 #[test]
+fn the_input_ends_when_the_field_becomes_a_password_field() {
+    run(|app| {
+        app.enter("kyouju");
+        app.field.owner.scope.set(ScopeAnswer::Scope(IS_PASSWORD));
+        assert!(!app.press(VK_K));
+        assert_eq!(app.field.composing(), None);
+        assert_eq!(app.shown(), "教授");
+        assert!(!app.press(VK_RETURN));
+    });
+}
+
+#[test]
 fn a_field_of_an_unreadable_kind_gets_every_key() {
     run(|app| {
         for answer in [
@@ -386,19 +398,19 @@ fn a_key_passes_without_a_trace_when_the_app_refuses_the_edit() {
 }
 
 #[test]
-fn the_input_ends_when_the_app_refuses_the_last_write() {
+fn no_input_is_left_behind_wherever_the_app_starts_refusing() {
     for key in [VK_RETURN, VK_ESCAPE] {
-        run(move |app| {
-            app.enter("kouen");
-            // 1回目で編集の許可をくれて、文字を書くときに断る。
-            app.field.owner.checks_left.set(Some(1));
-            assert!(!app.press(key));
-            app.field.owner.checks_left.set(None);
-            app.field.owner.is_read_only.set(false);
-            assert_eq!(app.field.composing(), None, "{key:?}");
-            app.enter("make");
-            assert_eq!(app.shown(), "公園<負け>", "{key:?}");
-        });
+        for checks in 0..8 {
+            run(move |app| {
+                app.enter("kouen");
+                app.field.owner.checks_left.set(Some(checks));
+                app.press(key);
+                app.field.owner.checks_left.set(None);
+                app.field.owner.is_read_only.set(false);
+                app.press(VK_RETURN);
+                assert_eq!(app.field.composing(), None, "{key:?} {checks}");
+            });
+        }
     }
 }
 

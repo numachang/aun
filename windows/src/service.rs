@@ -31,7 +31,7 @@ struct Service {
 enum Action {
     Press(Key),
     Toggle,
-    /// 入力の途中でアプリが入力を断った。確定してから、キーを渡す。
+    /// 入力の途中で、入力を受けない欄に変わった。確定してから、キーを渡す。
     Leave,
 }
 
@@ -143,17 +143,18 @@ impl Service {
         } else {
             return None;
         };
-        let is_secret = || {
-            edit_now(
-                &self.guard,
-                activation.client,
-                context,
-                TF_ES_READ,
-                |document| document.is_secret(),
-            )
-            .unwrap_or(true)
-        };
-        (is_composing || !is_secret()).then_some(action)
+        // 許可をもらえなければ、キーを渡し、入力はそのまま残す。
+        let is_secret = edit_now(
+            &self.guard,
+            activation.client,
+            context,
+            TF_ES_READ,
+            |document| document.is_secret(),
+        )?;
+        if is_secret {
+            return is_composing.then_some(Action::Leave);
+        }
+        Some(action)
     }
 
     /// キーを使ったら`true`。
