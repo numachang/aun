@@ -3,6 +3,7 @@ use std::fmt;
 use std::ops::Range;
 
 use crate::dictionary::{Dictionary, PosId, Prefix, Tables};
+use crate::meanings::Meanings;
 use crate::romaji::{Kana, kana_at};
 use crate::sequences::{History, WordId};
 use crate::topic::{FirstPassWord, Topic};
@@ -85,6 +86,7 @@ impl std::error::Error for UnsupportedKey {}
 
 pub struct Converter {
     dictionary: Dictionary,
+    meanings: Option<Meanings>,
 }
 
 /// 打鍵の範囲。どの経路の語も、この両端をまたがない。
@@ -208,7 +210,29 @@ struct Paths<T> {
 
 impl Converter {
     pub fn new(dictionary: Dictionary) -> Self {
-        Self { dictionary }
+        Self {
+            dictionary,
+            meanings: None,
+        }
+    }
+
+    pub fn with_meanings(self, meanings: Meanings) -> Self {
+        Self {
+            meanings: Some(meanings),
+            ..self
+        }
+    }
+
+    /// 語の並びの中で、意味が分かる最初の語の意味。
+    pub(crate) fn meaning(&self, words: &[Segment]) -> Vec<&str> {
+        let Some(meanings) = &self.meanings else {
+            return Vec::new();
+        };
+        (words.iter())
+            .filter(|word| word.kind == Kind::Japanese)
+            .map(|word| meanings.of(&word.surface, &word.reading))
+            .find(|senses| !senses.is_empty())
+            .unwrap_or_default()
     }
 
     /// `context`は、カーソルの直前にある確定済みの文章。

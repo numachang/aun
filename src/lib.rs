@@ -5,6 +5,7 @@ mod format;
 mod gguf;
 mod gpt2;
 mod kernel;
+mod meanings;
 mod rescore;
 mod romaji;
 mod sequences;
@@ -16,4 +17,5 @@ pub use composer::{
 };
 pub use convert::{Conversion, Converter, Kind, Segment, UnsupportedKey};
 pub use dictionary::{Dictionary, Sources};
+pub use meanings::{Entry as MeaningEntry, Meanings};
 pub use rescore::Rescorer;

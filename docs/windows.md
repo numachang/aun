@@ -15,7 +15,7 @@ flowchart LR
     subgraph process["アプリのプロセス"]
         dll["aunのDLL<br>キーと文書と候補の窓"] <--> composer["共通コア<br>入力の状態と変換"]
     end
-    composer -->|mmapで読む| dict["aun.dict<br>全アプリで共有"]
+    composer -->|mmapで読む| dict["aun.dictとmeanings.tsv<br>全アプリで共有"]
 ```
 
 TSF（Text Services Framework）は、WindowsがIMEとアプリをつなぐ仕組みです。WindowsはIMEのDLLを各アプリに読み込み、[アプリと同じ制限](https://learn.microsoft.com/en-us/windows/apps/develop/input/input-method-editor-requirements)の中で動かします。
@@ -93,7 +93,7 @@ DLLは`press`の後に、`commit`があれば書き込み、`view`を表示し�
 | `windows/src/keys.rs` | WindowsのキーをComposerのキーに直す |
 | `windows/src/document.rs` | 文書の読み書き。直前の文章、変換中の表示、確定 |
 | `windows/src/attributes.rs` | 下線の見た目 |
-| `windows/src/popup.rs` | 入力の下に出す窓（打鍵の表示と候補の一覧）。自分で描くアプリには、中身だけを渡す |
+| `windows/src/popup.rs` | 入力の下に出す窓（打鍵の表示、候補の一覧、候補の意味）。自分で描くアプリには、中身だけを渡す |
 | `windows/src/theme.rs` | 窓の配色。Windowsの明るい、暗い、ハイコントラストの設定に合わせる |
 | `windows/src/guard.rs` | パニックと、別のスレッドからの呼び出しを止める |
 | `windows/entry/` | 入口のDLLのクレート。変えるとアプリの開き直しが要るので、本体を替える仕組みと登録のほかは置かない |
@@ -133,7 +133,7 @@ TSFを呼ぶと、その途中でDLLのどの入り口も呼ばれることが�
 
 ## 登録と配布
 
-- `C:\Program Files\aun\<版>\`に、本体のDLLと`aun.dict`を置く。この場所は、制限の強いアプリからも読める。使用中のDLLは上書きできないので、版ごとにフォルダーを分ける。
+- `C:\Program Files\aun\<版>\`に、本体のDLL、`aun.dict`、候補の意味の`meanings.tsv`を置く。この場所は、制限の強いアプリからも読める。使用中のDLLは上書きできないので、版ごとにフォルダーを分ける。
 - `C:\Program Files\aun\entry-<ソースの識別子>\`に、入口のDLLを置く。ソースが同じなら、登録したものを使い続ける。
 - 使う版の名前は、`C:\Program Files\aun\current.txt`に書く。全アプリに読み込まれるDLLを選ぶので、管理者だけが書ける場所から動かさない。
 - 登録には、TSFの関数を使う。Windowsの設定を変えるので、管理者の権限が要る。

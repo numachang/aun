@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 
-use aun::{Converter, Dictionary, Sources};
+use aun::{Converter, Dictionary, MeaningEntry, Meanings, Sources};
 use aun_windows::guard::Bound;
 use aun_windows::service::TextService;
 use windows::Win32::Foundation::*;
@@ -51,7 +51,14 @@ fn converter(is_broken: Arc<AtomicBool>) -> &'static Converter {
     };
     let bytes = Dictionary::build(sources, VECTORS.as_bytes()).unwrap();
     let dictionary = Dictionary::open(Bytes { bytes, is_broken }).unwrap();
-    Box::leak(Box::new(Converter::new(dictionary)))
+    let meaning = MeaningEntry {
+        surface: "講演".to_owned(),
+        reading: "こうえん".to_owned(),
+        is_inflected: false,
+        senses: vec!["大勢の前で話すこと。".to_owned()],
+    };
+    let meanings = Meanings::open(Meanings::build(&[], [meaning]));
+    Box::leak(Box::new(Converter::new(dictionary).with_meanings(meanings)))
 }
 
 pub fn run(test: impl FnOnce(&mut App) + Send + 'static) {

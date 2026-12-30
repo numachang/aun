@@ -21,7 +21,7 @@ use std::os::windows::ffi::OsStringExt;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
-use aun::{Converter, Dictionary};
+use aun::{Converter, Dictionary, Meanings};
 use memmap2::Mmap;
 use windows::Win32::Foundation::{
     CLASS_E_CLASSNOTAVAILABLE, CLASS_E_NOAGGREGATION, E_FAIL, E_POINTER, HMODULE, S_FALSE,
@@ -45,6 +45,7 @@ compile_error!("Visual C++のランタイムがないPCでも読み込めるよ�
 /// 入口のDLL（`aun_entry.dll`）が、同じ値で本体を探す。
 pub const TEXT_SERVICE: GUID = GUID::from_u128(0x3e3c8ae6_dd5d_4203_8d95_453a4c290ea2);
 const DICTIONARY_FILE: &str = "aun.dict";
+const MEANINGS_FILE: &str = "meanings.tsv";
 const MAX_PATH_UNITS: usize = 32_768;
 
 /// # Safety
@@ -111,13 +112,19 @@ fn installed_converter() -> Option<&'static Converter> {
     static CONVERTER: OnceLock<Option<Converter>> = OnceLock::new();
     CONVERTER
         .get_or_init(|| {
-            let path = module_path().ok()?.with_file_name(DICTIONARY_FILE);
-            let file = File::open(path).ok()?;
-            // SAFETY: 辞書は版ごとのフォルダーに置き、書き換えない。
-            let bytes = unsafe { Mmap::map(&file) }.ok()?;
-            Some(Converter::new(Dictionary::open(bytes).ok()?))
+            let converter = Converter::new(Dictionary::open(installed(DICTIONARY_FILE)?).ok()?);
+            Some(match installed(MEANINGS_FILE) {
+                Some(bytes) => converter.with_meanings(Meanings::open(bytes)),
+                None => converter,
+            })
         })
         .as_ref()
+}
+
+fn installed(name: &str) -> Option<Mmap> {
+    let file = File::open(module_path().ok()?.with_file_name(name)).ok()?;
+    // SAFETY: 辞書は版ごとのフォルダーに置き、書き換えない。
+    unsafe { Mmap::map(&file) }.ok()
 }
 
 fn module_path() -> Result<PathBuf> {

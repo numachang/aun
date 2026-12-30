@@ -61,6 +61,8 @@ pub struct List {
     pub keys: String,
     pub texts: Vec<String>,
     pub selected: usize,
+    /// 選んでいる候補の意味。
+    pub meaning: Vec<String>,
 }
 
 impl List {
@@ -103,6 +105,7 @@ impl Popup {
                 dpi: USER_DEFAULT_SCREEN_DPI,
                 theme: Theme::LIGHT,
             }),
+            layout: Cell::new(Layout::default()),
             is_rounded: Cell::new(false),
         });
         let element: ITfUIElement = if is_list {
@@ -167,6 +170,7 @@ struct Contents {
     is_drawn_by_us: Cell<bool>,
     window: Cell<Option<HWND>>,
     look: Cell<Look>,
+    layout: Cell<Layout>,
     /// 角を丸めて縁を描くのを、Windowsに任せた。
     is_rounded: Cell<bool>,
 }
@@ -203,26 +207,26 @@ impl Contents {
         let work = work_area(anchor.phrase)?;
         let content = self.content.borrow().clone();
         let screen = unsafe { GetDC(None) };
-        let size = Painter::new(screen, look).map(|painter| painter.measure(&content));
-        unsafe { ReleaseDC(None, screen) };
-        let mut size = size?;
-        size.cx = size.cx.min(work.right - work.left);
         let gap = scale(GAP, dpi);
         let phrase = RECT {
             top: anchor.phrase.top - gap,
             bottom: anchor.phrase.bottom + gap,
             ..anchor.phrase
         };
-        let at = position(phrase, size, work);
+        let placed =
+            Painter::new(screen, look).map(|painter| painter.place(&content, phrase, work));
+        unsafe { ReleaseDC(None, screen) };
+        let (area, layout) = placed?;
+        self.layout.set(layout);
         let was_visible = unsafe { IsWindowVisible(window) }.as_bool();
         unsafe {
             SetWindowPos(
                 window,
                 Some(HWND_TOPMOST),
-                at.x,
-                at.y,
-                size.cx,
-                size.cy,
+                area.left,
+                area.top,
+                area.right - area.left,
+                area.bottom - area.top,
                 SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW,
             )?;
             let _ = InvalidateRect(Some(window), None, false);
@@ -285,7 +289,7 @@ impl Contents {
             let bitmap = CreateCompatibleBitmap(dc, area.right, area.bottom);
             let old = SelectObject(buffer, bitmap.into());
             if let Ok(painter) = Painter::new(buffer, self.look.get()) {
-                painter.paint(&self.content.borrow(), area);
+                painter.paint(&self.content.borrow(), area, self.layout.get());
                 if !self.is_rounded.get() {
                     painter.frame(area);
                 }
@@ -402,6 +406,68 @@ fn position(phrase: RECT, size: SIZE, work: RECT) -> POINT {
     }
 }
 
+/// 窓の中の、候補の一覧（または打鍵）と、その横に出す意味の場所。
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Layout {
+    list: RECT,
+    meaning: Option<RECT>,
+}
+
+/// 意味を出しても一覧が動かないように、一覧の場所を先に決める。
+/// 意味は右に出し、入らなければ左に出す。どちらにも入らなければ出さない。
+fn lay_out(
+    phrase: RECT,
+    list: SIZE,
+    work: RECT,
+    measure_meaning: impl FnOnce(i32) -> SIZE,
+) -> (RECT, Layout) {
+    let at = position(phrase, list, work);
+    let mut window = RECT {
+        left: at.x,
+        top: at.y,
+        right: at.x + list.cx,
+        bottom: at.y + list.cy,
+    };
+    let list = window;
+    let is_above = list.top < phrase.top;
+    let room = if is_above {
+        list.bottom - work.top
+    } else {
+        work.bottom - list.top
+    };
+    let size = measure_meaning(room);
+    let is_right = list.right + size.cx <= work.right;
+    let fits = size.cy > 0 && (is_right || list.left - size.cx >= work.left);
+    if fits {
+        if is_right {
+            window.right += size.cx;
+        } else {
+            window.left -= size.cx;
+        }
+        if is_above {
+            window.top = window.top.min(list.bottom - size.cy);
+        } else {
+            window.bottom = window.bottom.max(list.top + size.cy);
+        }
+    }
+    let inside = |area: RECT| RECT {
+        left: area.left - window.left,
+        top: area.top - window.top,
+        right: area.right - window.left,
+        bottom: area.bottom - window.top,
+    };
+    let meaning = RECT {
+        left: if is_right { list.right } else { window.left },
+        right: if is_right { window.right } else { list.left },
+        ..window
+    };
+    let layout = Layout {
+        list: inside(list),
+        meaning: fits.then(|| inside(meaning)),
+    };
+    (window, layout)
+}
+
 // 長さは、拡大率100%でのピクセル数。
 /// 入力の文字と窓の間。
 const GAP: i32 = 4;
@@ -416,6 +482,13 @@ const MIN_LIST_WIDTH: i32 = 160;
 const ROW_CORNER: i32 = 8;
 const BAR_WIDTH: i32 = 3;
 const BAR_HEIGHT: i32 = 16;
+const MEANING_WIDTH: i32 = 284;
+/// 意味と意味の間。
+const SENSE_GAP: i32 = 8;
+
+/// 空白のない長い語も、窓の幅で折り返す。
+const WRAPPED: DRAW_TEXT_FORMAT =
+    DRAW_TEXT_FORMAT(DT_LEFT.0 | DT_WORDBREAK.0 | DT_EDITCONTROL.0 | DT_NOPREFIX.0);
 
 pub struct Painter {
     dc: HDC,
@@ -482,7 +555,17 @@ impl Painter {
         text_size(self.dc, text, font.handle).cx
     }
 
-    pub fn measure(&self, content: &Content) -> SIZE {
+    /// `phrase`の近くに出す窓の、画面での場所と、中の配置。
+    pub fn place(&self, content: &Content, phrase: RECT, work: RECT) -> (RECT, Layout) {
+        let mut size = self.measure(content);
+        size.cx = size.cx.min(work.right - work.left);
+        lay_out(phrase, size, work, |room| match content {
+            Content::List(list) => self.measure_meaning(&list.meaning, room),
+            Content::Keys(_) => SIZE::default(),
+        })
+    }
+
+    fn measure(&self, content: &Content) -> SIZE {
         let sides = 2 * self.scale(PADDING);
         let list = match content {
             Content::List(list) => list,
@@ -512,14 +595,63 @@ impl Painter {
         }
     }
 
-    pub fn paint(&self, content: &Content, area: RECT) {
+    /// 選ぶ候補を変えるたびに幅が変わらないように、幅は決めておく。
+    fn measure_meaning(&self, senses: &[String], height: i32) -> SIZE {
+        let area = RECT {
+            right: self.scale(MEANING_WIDTH),
+            bottom: height,
+            ..RECT::default()
+        };
+        let mut size = SIZE::default();
+        self.each_sense(senses, area, |_, text, _| {
+            size = SIZE {
+                cx: area.right,
+                cy: text.bottom + self.scale(PADDING),
+            };
+        });
+        size
+    }
+
+    /// 意味ごとに、番号と文の場所を決める。入りきらない意味は出さない。
+    fn each_sense(&self, senses: &[String], area: RECT, mut each: impl FnMut(char, RECT, &str)) {
+        let mut text = self.inside(area);
+        text.top += self.scale(PADDING);
+        if senses.len() > 1 {
+            text.left += self.sense_number_width();
+        }
+        for (number, sense) in ('①'..).zip(senses) {
+            text.bottom = text.top + self.wrapped_height(sense, text);
+            if text.bottom + self.scale(PADDING) > area.bottom {
+                break;
+            }
+            each(number, text, sense);
+            text.top = text.bottom + self.scale(SENSE_GAP);
+        }
+    }
+
+    fn sense_number_width(&self) -> i32 {
+        self.width("①", &self.small) + self.scale(MARGIN)
+    }
+
+    fn wrapped_height(&self, text: &str, mut area: RECT) -> i32 {
+        let top = area.top;
+        self.draw(text, &mut area, &self.small, WRAPPED | DT_CALCRECT);
+        area.bottom - top
+    }
+
+    pub fn paint(&self, content: &Content, area: RECT, layout: Layout) {
         let theme = self.look.theme;
         self.fill(area, theme.background);
         match content {
-            Content::List(list) => self.paint_list(list, area),
+            Content::List(list) => {
+                self.paint_list(list, layout.list);
+                if let Some(area) = layout.meaning {
+                    self.paint_meaning(&list.meaning, area, layout.list);
+                }
+            }
             Content::Keys(keys) => self.write(
                 keys,
-                self.inside(area),
+                self.inside(layout.list),
                 &self.small,
                 DT_LEFT,
                 theme.selected_faint,
@@ -562,6 +694,30 @@ impl Painter {
             let page = format!("{} / {}", list.page() + 1, list.page_count());
             self.write(&page, self.inside(row), &self.small, DT_RIGHT, theme.faint);
         }
+    }
+
+    fn paint_meaning(&self, senses: &[String], area: RECT, list: RECT) {
+        let theme = self.look.theme;
+        let line = area.left.max(list.left);
+        let line = RECT {
+            left: line,
+            right: line + self.scale(1),
+            top: area.top + self.scale(PADDING),
+            bottom: area.bottom - self.scale(PADDING),
+        };
+        self.fill(line, theme.border);
+        self.each_sense(senses, area, |number, mut text, sense| {
+            if senses.len() > 1 {
+                let mut area = RECT {
+                    left: text.left - self.sense_number_width(),
+                    ..text
+                };
+                unsafe { SetTextColor(self.dc, theme.faint) };
+                self.draw(&number.to_string(), &mut area, &self.small, WRAPPED);
+            }
+            unsafe { SetTextColor(self.dc, theme.text) };
+            self.draw(sense, &mut text, &self.small, WRAPPED);
+        });
     }
 
     fn paint_selection(&self, row: RECT) {
@@ -629,12 +785,16 @@ impl Painter {
         align: DRAW_TEXT_FORMAT,
         color: COLORREF,
     ) {
-        let mut units: Vec<u16> = text.encode_utf16().collect();
         let format = align | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS;
+        unsafe { SetTextColor(self.dc, color) };
+        self.draw(text, &mut area, font, format);
+    }
+
+    fn draw(&self, text: &str, area: &mut RECT, font: &Font, format: DRAW_TEXT_FORMAT) {
+        let mut units: Vec<u16> = text.encode_utf16().collect();
         unsafe {
             SelectObject(self.dc, font.handle.into());
-            SetTextColor(self.dc, color);
-            DrawTextW(self.dc, &mut units, &mut area, format);
+            DrawTextW(self.dc, &mut units, area, format);
         }
     }
 }
@@ -866,6 +1026,91 @@ mod tests {
         assert_eq!(placed(-50, 100), (100, 120));
         assert_eq!(placed(400, -500), (400, 0));
         assert_eq!(placed(400, 2000), (400, 400));
+    }
+
+    /// 窓の場所と、窓の中での一覧の左上と、意味の左右の端。
+    fn laid_out(left: i32, top: i32, meaning: SIZE) -> (RECT, (i32, i32), Option<(i32, i32)>) {
+        let phrase = RECT {
+            left,
+            top,
+            right: left + 50,
+            bottom: top + 20,
+        };
+        let (window, layout) = lay_out(phrase, SIZE { cx: 200, cy: 300 }, WORK, |room| SIZE {
+            cy: meaning.cy.min(room),
+            ..meaning
+        });
+        let meaning = layout.meaning.map(|area| (area.left, area.right));
+        (window, (layout.list.left, layout.list.top), meaning)
+    }
+
+    fn rect(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
+        RECT {
+            left,
+            top,
+            right,
+            bottom,
+        }
+    }
+
+    #[test]
+    fn the_meaning_goes_beside_the_list_without_moving_it() {
+        let small = SIZE { cx: 250, cy: 80 };
+        let tall = SIZE { cx: 250, cy: 900 };
+        let wide = SIZE { cx: 850, cy: 80 };
+        for (left, top, meaning, window, list, shown) in [
+            (
+                400,
+                100,
+                small,
+                rect(400, 120, 850, 420),
+                (0, 0),
+                Some((200, 450)),
+            ),
+            (
+                400,
+                100,
+                tall,
+                rect(400, 120, 850, 700),
+                (0, 0),
+                Some((200, 450)),
+            ),
+            (
+                800,
+                100,
+                small,
+                rect(550, 120, 1000, 420),
+                (250, 0),
+                Some((0, 250)),
+            ),
+            (
+                400,
+                650,
+                small,
+                rect(400, 350, 850, 650),
+                (0, 0),
+                Some((200, 450)),
+            ),
+            (
+                400,
+                650,
+                tall,
+                rect(400, 0, 850, 650),
+                (0, 350),
+                Some((200, 450)),
+            ),
+            (400, 100, wide, rect(400, 120, 600, 420), (0, 0), None),
+            (
+                400,
+                100,
+                SIZE::default(),
+                rect(400, 120, 600, 420),
+                (0, 0),
+                None,
+            ),
+        ] {
+            assert_eq!(laid_out(left, top, meaning), (window, list, shown));
+        }
     }
 
     #[test]

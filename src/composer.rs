@@ -75,6 +75,8 @@ pub struct CandidatesView<'a> {
     pub keys: &'a str,
     pub texts: Vec<&'a str>,
     pub selected: usize,
+    /// 選んでいる候補の意味。分からなければ空。
+    pub meaning: &'a [String],
 }
 
 /// 1つの入力欄の、確定前の入力。
@@ -129,6 +131,7 @@ struct List {
 struct Candidate {
     words: Vec<Segment>,
     text: String,
+    meaning: Vec<String>,
 }
 
 impl Composer {
@@ -185,6 +188,7 @@ impl Composer {
                     keys: &input.keys[input.phrases[choice.focus].keys.clone()],
                     texts: list.candidates.iter().map(|c| c.text.as_str()).collect(),
                     selected: list.selected,
+                    meaning: &list.candidates[list.selected].meaning,
                 }),
         }
     }
@@ -590,8 +594,14 @@ impl Input {
         let mut seen = BTreeSet::new();
         let mut unseen = |words: Vec<Segment>| {
             let text: String = words.iter().map(|w| w.surface.as_str()).collect();
-            seen.insert(text.clone())
-                .then_some(Candidate { words, text })
+            seen.insert(text.clone()).then(|| {
+                let meaning = converter.meaning(&words).into_iter();
+                Candidate {
+                    meaning: meaning.map(str::to_owned).collect(),
+                    words,
+                    text,
+                }
+            })
         };
         let mut candidates: Vec<_> = std::iter::once(phrase.words.clone())
             .chain(
@@ -887,6 +897,36 @@ mod tests {
         }
         let distinct: BTreeSet<_> = texts.iter().collect();
         assert_eq!(distinct.len(), texts.len(), "{texts:?}");
+    }
+
+    #[test]
+    fn the_meaning_follows_the_selected_candidate() {
+        let entry = |surface: &str, sense: &str| crate::MeaningEntry {
+            surface: surface.to_owned(),
+            reading: "こうえん".to_owned(),
+            is_inflected: false,
+            senses: vec![sense.to_owned()],
+        };
+        let entries = [entry("公園", "広場。"), entry("講演", "話をすること。")];
+        let meanings = crate::Meanings::open(crate::Meanings::build(&[], entries));
+        let converter = converter_with(WORDS, "", NO_VECTORS).with_meanings(meanings);
+        let mut session = Session::with(converter).enter("kouende");
+        let mut meanings = Vec::new();
+        for _ in 0..2 {
+            session = session.then(&[Key::Space]);
+            meanings.push(session.composer.view().candidates.unwrap().meaning.to_vec());
+        }
+        assert_eq!(meanings, [["広場。"], ["話をすること。"]]);
+        let session = session.then(&[Key::ToKana, Key::Space]);
+        assert!(
+            session
+                .composer
+                .view()
+                .candidates
+                .unwrap()
+                .meaning
+                .is_empty()
+        );
     }
 
     fn arrows(count: usize) -> (Session, Vec<String>) {

@@ -313,6 +313,7 @@ impl Service {
                     keys: candidates.keys.to_owned(),
                     texts: candidates.texts.into_iter().map(str::to_owned).collect(),
                     selected: candidates.selected,
+                    meaning: candidates.meaning.to_vec(),
                 })),
                 None => (!view.keys.is_empty()).then(|| Content::keys(view.keys)),
             }

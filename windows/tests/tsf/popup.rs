@@ -359,10 +359,13 @@ fn the_window_marks_only_the_selected_row() {
         app.field.owner.position.set(at(200, 100));
         app.enter("kouen");
         app.press(VK_SPACE);
-        app.press(VK_SPACE);
         app.settle();
         let window = window().unwrap();
         let mut size = RECT::default();
+        GetClientRect(window, &mut size).unwrap();
+        let list_width = size.right;
+        app.press(VK_SPACE);
+        app.settle();
         GetClientRect(window, &mut size).unwrap();
         let screen = GetDC(None);
         let dc = CreateCompatibleDC(Some(screen));
@@ -373,7 +376,8 @@ fn the_window_marks_only_the_selected_row() {
         let mut marks = 0;
         let mut marked = Vec::new();
         for y in 0..size.bottom {
-            let color = GetPixel(dc, size.right - 8, y);
+            // 一覧の右端より左で、候補の文字より右。
+            let color = GetPixel(dc, list_width - 8, y);
             assert!(color == theme.background || color == theme.selection);
             if color == theme.selection {
                 marks += i32::from(marked.last() != Some(&(y - 1)));
@@ -392,6 +396,31 @@ fn the_window_marks_only_the_selected_row() {
             "{rows:?} {}",
             size.bottom
         );
+    });
+}
+
+#[test]
+fn the_window_widens_beside_a_candidate_with_a_meaning() {
+    run(|app| {
+        let area = || {
+            let mut area = RECT::default();
+            unsafe { GetWindowRect(window().unwrap(), &mut area) }.unwrap();
+            area
+        };
+        app.field.owner.position.set(at(200, 100));
+        app.enter("kouen");
+        app.press(VK_SPACE);
+        app.settle();
+        let without = area();
+        app.press(VK_SPACE);
+        app.settle();
+        assert_eq!(app.shown(), "[講演]");
+        let with = area();
+        assert_eq!((with.left, with.top), (without.left, without.top));
+        assert!(with.right > without.right + 50);
+        app.press(VK_UP);
+        app.settle();
+        assert_eq!(area(), without);
     });
 }
 

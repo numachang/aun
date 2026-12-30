@@ -28,7 +28,7 @@ Enable-WindowsOptionalFeature -FeatureName "Containers-DisposableClientVM" -All 
 
 ### 開く
 
-1. [辞書](development.md#変換コアの試作)（`data/aun.dict`）がある状態で、DLLをまとめる。PowerShellで、リポジトリの一番上のフォルダーから実行する。
+1. [辞書](development.md#変換コアの試作)（`data/aun.dict`と`data/meanings.tsv`）がある状態で、DLLをまとめる。PowerShellで、リポジトリの一番上のフォルダーから実行する。
 
    ```powershell
    .\windows\setup\package.ps1
@@ -111,6 +111,7 @@ Microsoft IMEはそのまま残ります。Windowsキー＋スペースで切り
 | 打鍵の表示 | `kesa`と、1文字ずつ打つ | 入力のすぐ下に、打ったローマ字が出る。`ke`では「け」のまま、`kesa`で「今朝」になる |
 | 記号 | `ue`と打ち、Spaceで一覧を開く | 1ページ目に「↑」がある |
 | 選ぶ | `kouen`と打ち、Spaceと数字キーで選ぶ | 候補の窓が文字の近くに出て、選んだ候補に変わる |
+| 候補の意味 | `hayai`と打ち、Spaceで「早い」と「速い」を選ぶ | 一覧の右に、選んだ候補の意味が出る。候補を変えても、一覧は動かない |
 | 直す | Shift＋←→、F6、F10、Esc | [キー操作](spec.md#キー操作)のとおりに動く |
 | 止める | 半角/全角キー | 押すたびに、aunが止まる、動く |
 | 英語のEnter | `make`と打って、Enter | 文字が入ってから、Enterがアプリに届く。Edgeのページでは「届いた順」に出る |

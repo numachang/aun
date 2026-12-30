@@ -152,7 +152,7 @@ function Register-Aun {
 # 使用中のDLLと辞書は消せずに残る。次の登録か解除で消す。
 function Remove-Files([IO.DirectoryInfo[]]$Folders) {
     foreach ($folder in $Folders) {
-        foreach ($name in $EntryName, $ServiceName, 'aun.dict') {
+        foreach ($name in $EntryName, $ServiceName, 'aun.dict', 'meanings.tsv') {
             $file = Join-Path $folder.FullName $name
             Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue
         }

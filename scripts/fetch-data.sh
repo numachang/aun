@@ -9,6 +9,8 @@ scowl=https://downloads.sourceforge.net/wordlist/scowl-2020.12.07.tar.gz
 nwc=https://s3-ap-northeast-1.amazonaws.com/nwc2010-ngrams/word/over999
 chive=chive-1.3-mc90
 chive_url=https://sudachi.s3-ap-northeast-1.amazonaws.com/chive/$chive.tar.gz
+usage=https://raw.githubusercontent.com/hiroyuki-komatsu/japanese-usage-dictionary/38d34621238afe66e8e669ff0a37bc84039b6b93
+wiktionary=https://kaikki.org/jawiktionary/raw-wiktextract-data.jsonl.gz
 zenz=https://huggingface.co/Miwa-Keita/zenz-v3.1
 zenz_xsmall=$zenz-xsmall-gguf/resolve/5c0c4db8c8cc66a6ef01520475bebd56b41f6236/ggml-model-Q5_K_M.gguf
 zenz_small=$zenz-small-gguf/resolve/ddf6e44b2e05ab7ea9a3e31559c5e7948761365c/ggml-model-Q5_K_M.gguf
@@ -28,7 +30,7 @@ fetch() {
   fi
 }
 
-mkdir -p data/mozc data/scowl data/nwc data/chive data/zenz
+mkdir -p data/mozc data/scowl data/nwc data/chive data/zenz data/usage data/wiktionary
 pids=
 fetch 07aa59453223ecbff74739b5219da7bfdc6a3691a6f8a13a56fc2d4d509432c5 data/mozc/connection_single_column.txt "$mozc/connection_single_column.txt" & pids="$pids $!"
 fetch 5b81c3daccdb4cd61606d61f136ed1f553df64ffde3f3ebcb586e389fb298f83 data/mozc/dictionary00.txt "$mozc/dictionary00.txt" & pids="$pids $!"
@@ -48,6 +50,8 @@ fetch 8dec643d02d5925567426c2468625c7b572cc3e45975c77b025660934ea682f6 data/nwc/
 fetch 885c7db3b8cd8ad1311ac32eafc874007f45010791b3c1f1e934a2aa0c7d22b0 "data/chive/$chive.tar.gz" "$chive_url" & pids="$pids $!"
 fetch 189638370c43292fd54ba5e83854b24887ddd57e8914e19095514e663f60c7f5 data/zenz/zenz-v3.1-xsmall-Q5_K_M.gguf "$zenz_xsmall" & pids="$pids $!"
 fetch 4de930c06bef8c263aa1aa40684af206db4ce1b96375b3b8ed0ea508e0b14f6c data/zenz/zenz-v3.1-small-Q5_K_M.gguf "$zenz_small" & pids="$pids $!"
+fetch 9a5ff4ab0be399e01e6aeb8637a166d421299f92a3c39df93fab6bcbaf3e68b8 data/usage/usage_dict.txt "$usage/usage_dict.txt" & pids="$pids $!"
+fetch 91e74c9b189a60a3f5ba13b4aa28f87f25ee9252a64d547784e72752d089631a data/usage/LICENSE "$usage/LICENSE" & pids="$pids $!"
 for pid in $pids; do wait "$pid"; done
 
 tar xzf data/scowl.tar.gz -C data/scowl --strip-components=1 scowl-2020.12.07/Copyright scowl-2020.12.07/final
@@ -62,5 +66,13 @@ if [ ! -f "data/chive/$chive.txt" ]; then
   mv "data/chive/unpacking/$chive/LICENSE" data/chive/LICENSE
   mv "data/chive/unpacking/$chive/$chive.txt" "data/chive/$chive.txt"
   rm -rf data/chive/unpacking
+fi
+# 配布元が定期的に作り直すので、ハッシュは固定できない。新しくするときは、ja.jsonlを消してから実行する。
+if [ ! -f data/wiktionary/ja.jsonl ]; then
+  curl -sfL --retry 3 "$wiktionary" -o data/wiktionary/raw.jsonl.gz
+  gzip -t data/wiktionary/raw.jsonl.gz
+  gzip -dc data/wiktionary/raw.jsonl.gz | grep -F '"lang_code": "ja"' >data/wiktionary/ja.tmp
+  mv data/wiktionary/ja.tmp data/wiktionary/ja.jsonl
+  rm data/wiktionary/raw.jsonl.gz
 fi
 echo "data/に辞書を用意しました。続けて aun prepare を実行してください"

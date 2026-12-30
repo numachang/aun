@@ -67,13 +67,13 @@ mise install
 
 打鍵列を渡すと変換結果を表示するコマンドです。[仕様](spec.md)のうち、日英の区切りとかな漢字変換をまとめて解く部分だけが動きます。学習はまだ使いません。小型AIモデルは、`--model`を付けたときだけ使います。
 
-1. 辞書、語の並び、単語ベクトル、小型AIモデルを取得する。約830MBをダウンロードして、`data/`に約2.5GBを置く。展開に`xz`を使う（Git Bashには入っている。Macでは`brew install xz`）。WindowsではGit Bashで実行する
+1. 辞書、語の並び、単語ベクトル、候補の意味、小型AIモデルを取得する。約900MBをダウンロードして、`data/`に約2.7GBを置く。展開に`xz`を使う（Git Bashには入っている。Macでは`brew install xz`）。WindowsではGit Bashで実行する
 
    ```sh
    sh scripts/fetch-data.sh
    ```
 
-2. 取得した辞書、語の並び、単語ベクトルを、変換で使う約190MBのファイル（`data/aun.dict`）にまとめる。約8秒かかり、メモリを900MBほど使う。`convert`と`eval`は、小型AIモデルのほかはこのファイルだけを読む。最初に1回実行し、データを取得し直したときと、「辞書の形式の版が違う」と表示されたときに、もう一度実行する
+2. 取得した辞書、語の並び、単語ベクトルを、変換で使う約190MBのファイル（`data/aun.dict`）にまとめる。約8秒かかり、メモリを900MBほど使う。`convert`と`eval`は、小型AIモデルのほかはこのファイルだけを読む。候補の意味は、別の約4MBのファイル（`data/meanings.tsv`）にまとめる。最初に1回実行し、データを取得し直したときと、「辞書の形式の版が違う」と表示されたときに、もう一度実行する
 
    ```sh
    cargo run --release -- prepare
@@ -118,6 +118,13 @@ cargo test
 
 単語ベクトルは、[chiVe](https://github.com/WorksApplications/chiVe) 1.3 mc90（Apache-2.0）です。Mozcの辞書か英単語の一覧にある語だけを、長さを1に揃えて8ビット整数にします。
 
+候補の意味は、次の2つから作ります。
+
+- [Japanese usage dictionary](https://github.com/hiroyuki-komatsu/japanese-usage-dictionary)（BSD 2-Clause）: 同音異義語の使い分けのために書かれた約1700語。先に使う。
+- [ウィクショナリー日本語版](https://ja.wiktionary.org/)（CC BY-SA 4.0）: [kaikki.org](https://kaikki.org/jawiktionary/)が取り出したデータ。Mozcの辞書にある、漢字を含む語だけを使う。配布元が作り直すので、内容は取得した日で変わる。新しくするときは、`data/wiktionary/ja.jsonl`を消してから取得し直す。
+
+`meanings.tsv`は、出典とライセンスを先頭に書いた、表記の順のテキストです。CC BY-SAのデータを含むので、`aun.dict`には混ぜません。
+
 小型AIモデルは、[zenz-v3.1](https://huggingface.co/Miwa-Keita/zenz-v3.1-small-gguf)のxsmallとsmall（CC BY-SA 4.0）です。
 
 ## WindowsのDLL
@@ -136,7 +143,7 @@ cargo test
    cargo test -p aun-windows -p aun-entry
    ```
 
-本体のDLLは、同じフォルダーの`aun.dict`を読みます。なければ、すべてのキーをアプリに渡します。
+本体のDLLは、同じフォルダーの`aun.dict`と`meanings.tsv`を読みます。`aun.dict`がなければ、すべてのキーをアプリに渡します。`meanings.tsv`がなければ、候補の意味を出しません。
 
 Visual C++のランタイムが入っていないPCでも読み込めるように、ランタイムをDLLに含めます（[.cargo/config.toml](../.cargo/config.toml)の`crt-static`）。環境変数`RUSTFLAGS`を使うとこの設定が無視され、DLLのビルドが止まります。
 
