@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::ops::Range;
 
 use crate::dictionary::{Dictionary, PosId, Prefix, Tables};
 use crate::romaji::{Kana, kana_at};
@@ -35,7 +36,7 @@ pub enum Kind {
     Symbol,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Segment {
     pub keys: String,
     /// かなで打った語は読み。英単語や記号は表記と同じ。
@@ -72,6 +73,62 @@ pub struct Converter {
     dictionary: Dictionary,
 }
 
+/// 利用者が直した打鍵の範囲。どの経路の語も、この両端をまたがない。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Fixed {
+    pub keys: Range<usize>,
+    /// `None`なら両端の区切りだけが決まっている。`Some`なら、範囲はこの語の並びになる。
+    pub words: Option<Vec<Segment>>,
+}
+
+/// [`Fixed`]を並べたものを、ノードに当てはめやすくした形。
+struct Limits<'a> {
+    /// どのノードもまたげない位置。
+    walls: BTreeSet<usize>,
+    /// 語が決まっている範囲。打鍵の順。
+    words: Vec<(Range<usize>, &'a Segment)>,
+}
+
+impl<'a> Limits<'a> {
+    fn new(fixed: &'a [Fixed]) -> Self {
+        let mut walls = BTreeSet::new();
+        let mut words = Vec::new();
+        for range in fixed {
+            walls.extend([range.keys.start, range.keys.end]);
+            let mut start = range.keys.start;
+            for word in range.words.iter().flatten() {
+                let end = start + word.keys.len();
+                walls.insert(end);
+                words.push((start..end, word));
+                start = end;
+            }
+        }
+        Self { walls, words }
+    }
+
+    fn wall_after(&self, at: usize) -> Option<usize> {
+        self.walls.range(at + 1..).next().copied()
+    }
+
+    fn allows(&self, node: &Node<'_>) -> bool {
+        if self
+            .wall_after(node.start)
+            .is_some_and(|wall| wall < node.end)
+        {
+            return false;
+        }
+        let at = self
+            .words
+            .partition_point(|(keys, _)| keys.end <= node.start);
+        match self.words.get(at) {
+            Some((keys, word)) if keys.start <= node.start => {
+                *keys == (node.start..node.end) && node.spells(word)
+            }
+            _ => true,
+        }
+    }
+}
+
 struct Node<'a> {
     start: usize,
     end: usize,
@@ -84,6 +141,8 @@ struct Node<'a> {
     from_dictionary: bool,
     word: Option<WordId>,
     topic_discount: i32,
+    /// 直した区切りの直後で始まる。
+    after_wall: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -144,13 +203,32 @@ impl Converter {
 
     /// `context`は、カーソルの直前にある確定済みの文章。
     pub fn convert(&self, context: &str, keys: &str) -> Result<Conversion, UnsupportedKey> {
-        Ok(self.dictionary.tables().best(context, keys)?.1)
+        self.convert_fixed(context, keys, &[])
+    }
+
+    /// `fixed`は打鍵の順に並び、重ならない。
+    pub(crate) fn convert_fixed(
+        &self,
+        context: &str,
+        keys: &str,
+        fixed: &[Fixed],
+    ) -> Result<Conversion, UnsupportedKey> {
+        Ok(self.dictionary.tables().best(context, keys, fixed)?.1)
     }
 
     /// 表記の違う変換結果を並べる。先頭は[`convert`](Self::convert)の結果で、残りはコストの安い順。
     pub fn candidates(&self, context: &str, keys: &str) -> Result<Vec<Conversion>, UnsupportedKey> {
+        self.candidates_fixed(context, keys, &[])
+    }
+
+    pub(crate) fn candidates_fixed(
+        &self,
+        context: &str,
+        keys: &str,
+        fixed: &[Fixed],
+    ) -> Result<Vec<Conversion>, UnsupportedKey> {
         let tables = self.dictionary.tables();
-        let (nodes, best) = tables.best(context, keys)?;
+        let (nodes, best) = tables.best(context, keys, fixed)?;
         let best_text = best.text();
         let mut paths = tables.paths::<TextHash>(keys, &nodes);
         paths.ends.sort_by_key(|(_, arrival)| arrival.cost);
@@ -170,11 +248,12 @@ impl<'a> Tables<'a> {
         &self,
         context: &str,
         keys: &'a str,
+        fixed: &'a [Fixed],
     ) -> Result<(Vec<Node<'a>>, Conversion), UnsupportedKey> {
         if let Some(key) = keys.chars().find(|c| !matches!(c, ' '..='~')) {
             return Err(UnsupportedKey(key));
         }
-        let mut nodes = self.nodes(keys);
+        let mut nodes = self.nodes(keys, &Limits::new(fixed));
         let first = self.shortest_path(keys, &nodes);
         let best = if self.discount_by_topic(context, keys, &first, &mut nodes) {
             self.shortest_path(keys, &nodes)
@@ -215,7 +294,7 @@ impl<'a> Tables<'a> {
         discounted
     }
 
-    fn nodes(&self, keys: &'a str) -> Vec<Node<'a>> {
+    fn nodes(&self, keys: &'a str, limits: &Limits<'a>) -> Vec<Node<'a>> {
         let kana: Vec<_> = (0..keys.len()).map(|at| kana_at(keys, at)).collect();
         let mut nodes = Vec::new();
         for start in 0..keys.len() {
@@ -229,8 +308,13 @@ impl<'a> Tables<'a> {
                     UNKNOWN_KANA_COST,
                 ));
             }
-            self.push_english(keys, start, &mut nodes);
-            nodes.extend(non_letter(keys, start));
+            // 英字の並びと数字は、直した区切りで終わりにする。そうしないと、区切りまで届くノードがない。
+            let within = &keys[..limits.wall_after(start).unwrap_or(keys.len())];
+            self.push_english(within, start, &mut nodes);
+            nodes.extend(non_letter(within, start));
+        }
+        if !limits.walls.is_empty() {
+            apply(limits, &mut nodes);
         }
         nodes
     }
@@ -260,6 +344,7 @@ impl<'a> Tables<'a> {
                 from_dictionary: true,
                 word: word.id,
                 topic_discount: 0,
+                after_wall: false,
             }));
             self.push_japanese(kana, start, end, &prefix, nodes);
         }
@@ -362,7 +447,9 @@ impl<'a> Tables<'a> {
     ) -> Vec<((History, T), Arrival)> {
         let mut extended: Vec<((History, T), Arrival)> = Vec::new();
         for &(state, arrival) in states {
-            let Some(connection) = self.connection(&state, node.kind, node.left) else {
+            let connection = self.connection(&state, node.kind, node.left);
+            // 直した区切りでは、英語の直後に英語が来てよい。
+            let Some(connection) = connection.or(node.after_wall.then_some(0)) else {
                 continue;
             };
             let mut added = node.cost + connection;
@@ -391,6 +478,31 @@ impl<'a> Tables<'a> {
             (_, Kind::Space) => Some(STRAY_SPACE_COST),
             _ => Some(self.connections.cost(previous.right, left)),
         }
+    }
+}
+
+/// 直した区切りをまたぐノードと、決まった語と違うノードを除き、ない語は足す。
+fn apply<'a>(limits: &Limits<'a>, nodes: &mut Vec<Node<'a>>) {
+    nodes.retain(|node| limits.allows(node));
+    let missing: Vec<_> = limits
+        .words
+        .iter()
+        .filter(|(keys, _)| {
+            let from = nodes.partition_point(|node| node.start < keys.start);
+            !nodes[from..]
+                .iter()
+                .take_while(|node| node.start == keys.start)
+                .any(|node| node.end == keys.end)
+        })
+        .map(|(keys, word)| Node {
+            reading: &word.reading,
+            ..Node::noun(keys.start, keys.len(), &word.surface, word.kind, 0)
+        })
+        .collect();
+    nodes.extend(missing);
+    nodes.sort_by_key(|node| node.start);
+    for node in nodes {
+        node.after_wall = limits.walls.contains(&node.start);
     }
 }
 
@@ -459,6 +571,7 @@ fn non_letter(keys: &str, start: usize) -> Option<Node<'_>> {
         from_dictionary: false,
         word: None,
         topic_discount: 0,
+        after_wall: false,
     })
 }
 
@@ -472,6 +585,10 @@ fn leading_number(rest: &str) -> &str {
 }
 
 impl<'a> Node<'a> {
+    fn spells(&self, word: &Segment) -> bool {
+        self.surface == word.surface && self.reading == word.reading && self.kind == word.kind
+    }
+
     fn noun(start: usize, len: usize, surface: &'a str, kind: Kind, cost: i32) -> Self {
         Self {
             start,
@@ -485,6 +602,7 @@ impl<'a> Node<'a> {
             from_dictionary: false,
             word: None,
             topic_discount: 0,
+            after_wall: false,
         }
     }
 }
@@ -620,7 +738,11 @@ mod tests {
         let count = |keys: usize| {
             let converter = converter("");
             let keys = "q".repeat(keys);
-            converter.dictionary.tables().nodes(&keys).len()
+            converter
+                .dictionary
+                .tables()
+                .nodes(&keys, &Limits::new(&[]))
+                .len()
         };
         assert!(count(2000) < count(1000) * 3);
         let keys = "q".repeat(2000);
@@ -825,5 +947,128 @@ mod tests {
         let conversion = converter(words).convert("", "kyouhaPR made.").unwrap();
         let readings: Vec<_> = conversion.segments.iter().map(|s| &*s.reading).collect();
         assert_eq!(readings, ["きょうは", "PR", " ", "made", "。"]);
+    }
+
+    fn fixed(keys: Range<usize>) -> Fixed {
+        Fixed { keys, words: None }
+    }
+
+    fn word(keys: &str, reading: &str, surface: &str, kind: Kind) -> Segment {
+        Segment {
+            keys: keys.to_owned(),
+            reading: reading.to_owned(),
+            surface: surface.to_owned(),
+            kind,
+        }
+    }
+
+    fn fixed_words(start: usize, words: Vec<Segment>) -> Fixed {
+        let len: usize = words.iter().map(|word| word.keys.len()).sum();
+        Fixed {
+            keys: start..start + len,
+            words: Some(words),
+        }
+    }
+
+    /// 語の両端の打鍵位置。
+    fn boundaries(conversion: &Conversion) -> BTreeSet<usize> {
+        let mut at = 0;
+        let ends = conversion.segments.iter().map(|segment| {
+            at += segment.keys.len();
+            at
+        });
+        std::iter::once(0).chain(ends).collect()
+    }
+
+    fn spelled(conversion: &Conversion) -> String {
+        conversion.segments.iter().map(|s| &*s.keys).collect()
+    }
+
+    const BOUND: &str = "はし 1 1 3000 橋\nはし 1 1 3200 箸\nを 1 1 0 を\nわたる 1 1 5000 渡る\n\
+                         まで 1 1 0 まで\nこうえん 1 1 3000 公園";
+
+    #[test]
+    fn words_do_not_cross_a_fixed_boundary() {
+        let converter = converter(BOUND);
+        assert_eq!(converter.convert("", "kouen").unwrap().text(), "公園");
+        let found = converter.convert_fixed("", "kouen", &[fixed(0..4)]);
+        let found = found.unwrap();
+        assert_eq!(boundaries(&found), BTreeSet::from([0, 4, 5]));
+    }
+
+    #[test]
+    fn a_fixed_word_replaces_the_cheaper_one() {
+        let converter = converter(BOUND);
+        let chopsticks = word("hashi", "はし", "箸", Kind::Japanese);
+        let fixed = [fixed_words(0, vec![chopsticks])];
+        let found = converter.convert_fixed("", "hashiwowataru", &fixed);
+        assert_eq!(found.unwrap().text(), "箸を渡る");
+    }
+
+    #[test]
+    fn a_fixed_word_outside_the_dictionary_is_used_as_is() {
+        let converter = converter(BOUND);
+        let katakana = word("hashi", "はし", "ハシ", Kind::Japanese);
+        let letters = word("wo", "wo", "wo", Kind::English);
+        let fixed = [
+            fixed_words(0, vec![katakana]),
+            fixed_words(5, vec![letters]),
+        ];
+        let found = converter
+            .convert_fixed("", "hashiwowataru", &fixed)
+            .unwrap();
+        assert_eq!(found.text(), "ハシwo渡る");
+        assert_eq!(found.segments[0].reading, "はし");
+    }
+
+    #[test]
+    fn any_fixed_ranges_leave_a_conversion() {
+        let converter = converter(BOUND);
+        let inputs = ["hashiwowataru", "made in PR", "1.5.0, ok", "kkyo-nnyatch"];
+        for keys in inputs {
+            for start in 0..keys.len() {
+                for end in start + 1..=keys.len() {
+                    let one_word_per_key: Vec<_> = keys[start..end]
+                        .chars()
+                        .map(|key| {
+                            let key = key.to_string();
+                            word(&key, &key, "語", Kind::English)
+                        })
+                        .collect();
+                    let mut cases = vec![
+                        vec![fixed(start..end)],
+                        vec![fixed_words(start, one_word_per_key)],
+                    ];
+                    if start > 0 && end < keys.len() {
+                        cases.push(vec![fixed(0..start), fixed(end..keys.len())]);
+                    }
+                    for case in cases {
+                        let found = converter.convert_fixed("", keys, &case).unwrap();
+                        assert_eq!(spelled(&found), keys, "{case:?}");
+                        let boundaries = boundaries(&found);
+                        for fixed in &case {
+                            assert!(boundaries.contains(&fixed.keys.start), "{keys} {case:?}");
+                            assert!(boundaries.contains(&fixed.keys.end), "{keys} {case:?}");
+                        }
+                        converter.candidates_fixed("", keys, &case).unwrap();
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_boundary_splits_long_english_and_numbers() {
+        let converter = converter("");
+        for key in ["q", "7"] {
+            let keys = key.repeat(MAX_ENGLISH_LEN * 5);
+            for at in [1, 41, 100, keys.len() - 1] {
+                for range in [0..at, at..keys.len()] {
+                    let found = converter.convert_fixed("", &keys, &[fixed(range)]).unwrap();
+                    assert_eq!(found.text(), keys);
+                    assert_eq!(boundaries(&found), BTreeSet::from([0, at, keys.len()]));
+                }
+            }
+        }
     }
 }
