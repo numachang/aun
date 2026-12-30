@@ -31,7 +31,7 @@ flowchart TD
     learner -->|新しい辞書| core
 ```
 
-詳しい仕様は[docs/spec.md](docs/spec.md)に、Windows版の入力部分の設計案は[docs/windows.md](docs/windows.md)にあります。
+詳しい仕様は[docs/spec.md](docs/spec.md)に、Windows版の入力部分の設計は[docs/windows.md](docs/windows.md)にあります。
 
 変換コアは自作します。辞書と単語のコストは[Mozc](https://github.com/google/mozc)のデータを、小型AIモデルは[zenz-v3.1](https://huggingface.co/Miwa-Keita/zenz-v3.1-small-gguf)を利用します。
 
