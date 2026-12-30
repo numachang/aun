@@ -72,3 +72,8 @@
 {"keys":"cargo build --release","context":"","expected":"cargo build --release","tags":["mixed"]}
 {"keys":"main.pywohiraku.","context":"","expected":"main.pyを開く。","tags":["mixed"]}
 {"keys":"API nosekkeiwominaosu.","context":"","expected":"API の設計を見直す。","tags":["mixed"]}
+{"keys":"kyouslackniokuru.","context":"","expected":"今日slackに送る。","tags":["mixed"]}
+{"keys":"kyuuUIwokesu.","context":"","expected":"旧UIを消す。","tags":["mixed"]}
+{"keys":"aunhahenkangahayai.","context":"","expected":"aunは変換が速い。","tags":["mixed"]}
+{"keys":"sudo apt update","context":"","expected":"sudo apt update","tags":["mixed"]}
+{"keys":"ssh nas","context":"","expected":"ssh nas","tags":["mixed"]}

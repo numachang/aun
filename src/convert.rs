@@ -12,6 +12,8 @@ const SENTENCE_EDGE: PosId = 0;
 const NOUN_VERBAL: PosId = 1841;
 const NOUN: PosId = 1851;
 const NUMBER: PosId = 2043;
+/// 「共」「旧」など。「各」「新」のように英語の前にもよく付く接頭辞は、別の番号を持つ。
+const RARE_PREFIX: PosId = 2600;
 const SYMBOL: PosId = 2644;
 const PERIOD: PosId = 2652;
 const COMMA: PosId = 2658;
@@ -35,6 +37,7 @@ const FILE_EXTENSIONS: &[&str] = &[
     "tar", "toml", "ts", "tsv", "tsx", "txt", "xlsx", "xml", "yaml", "yml", "zip",
 ];
 const UNKNOWN_KANA_COST: i32 = 12000;
+const ENGLISH_AFTER_RARE_PREFIX_COST: i32 = 500;
 const STRAY_SPACE_COST: i32 = 30000;
 const SEQUENCE_PENALTY: i32 = 1000;
 const BEAM_WIDTH: usize = 50;
@@ -226,6 +229,10 @@ impl Converter {
     /// 表記の違う変換結果を並べる。先頭は[`convert`](Self::convert)の結果で、残りはコストの安い順。
     pub fn candidates(&self, context: &str, keys: &str) -> Result<Vec<Conversion>, UnsupportedKey> {
         self.candidates_fixed(context, keys, &[])
+    }
+
+    pub(crate) fn symbols(&self, reading: &str) -> Vec<&str> {
+        self.dictionary.tables().symbols.read_as(reading)
     }
 
     pub(crate) fn candidates_fixed(
@@ -512,6 +519,9 @@ impl<'a> Tables<'a> {
             (Kind::Space, Kind::Japanese) => Some(JAPANESE_AFTER_SPACE_COST),
             (Kind::English, Kind::Space) | (Kind::Space, _) => Some(0),
             (_, Kind::Space) => Some(STRAY_SPACE_COST),
+            (Kind::Japanese, Kind::English) if previous.right == RARE_PREFIX => {
+                Some(self.connections.cost(previous.right, left) + ENGLISH_AFTER_RARE_PREFIX_COST)
+            }
             _ => Some(self.connections.cost(previous.right, left)),
         }
     }
@@ -720,6 +730,16 @@ mod tests {
     fn chooses_the_cheapest_words() {
         let words = "あさ 1 1 3000 朝\nあさ 1 1 4000 麻\nまで 1 1 0 まで";
         assert_eq!(convert(words, "asamade."), "朝まで。");
+    }
+
+    #[test]
+    fn a_rare_prefix_needs_to_be_clearly_cheaper_before_english() {
+        for (cost, expected) in [(2800, "今日made"), (2000, "共made")] {
+            let words = format!("きょう 1 1 3000 今日\nきょう 2600 2600 {cost} 共");
+            assert_eq!(convert(&words, "kyoumade"), expected);
+        }
+        let words = "きょう 1 1 3000 今日\nきょう 2600 2600 2800 共\nしゃ 1 1 0 者";
+        assert_eq!(convert(words, "kyousya"), "共者");
     }
 
     #[test]

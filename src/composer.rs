@@ -11,6 +11,8 @@ use crate::topic::is_hiragana;
 const MAX_KEYS: usize = 300;
 /// 一覧の1ページの行数。数字キーは、今のページの行を選ぶ。
 pub const CANDIDATES_PER_PAGE: usize = 9;
+/// 記号より前に出す変換の数。1ページの残りに記号を出し、入りきらない記号は変換の後に回す。
+const CONVERSIONS_BEFORE_SYMBOLS: usize = 3;
 const REMEMBERED_CHARS: usize = 200;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,6 +58,7 @@ const PASSED: Response = Response {
 /// 画面に出すもの。入力がなければ空。
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct View<'a> {
+    pub keys: &'a str,
     pub phrases: Vec<PhraseView<'a>>,
     pub candidates: Option<CandidatesView<'a>>,
 }
@@ -167,6 +170,7 @@ impl Composer {
         };
         let phrases = input.phrases.iter().enumerate();
         View {
+            keys: &input.keys,
             phrases: phrases
                 .map(|(at, phrase)| PhraseView {
                     text: &phrase.text,
@@ -216,6 +220,7 @@ fn typing(converter: &Converter, mut input: Input, key: Key) -> (State, Response
         Key::Char(c @ ' '..='~') => return append(converter, input, c),
         Key::Space if input.takes_space() => return append(converter, input, ' '),
         Key::Space | Key::ShiftSpace | Key::Up | Key::Down => {
+            input.solve_as_is(converter);
             let mut choice = Choice::new(&input, input.next_focus(None));
             choice.step(converter, &mut input, Direction::Next);
             return (State::Choosing(input, choice), USED);
@@ -401,7 +406,21 @@ impl Input {
         input
     }
 
+    /// かな1文字だけの入力は、続きを打つか変換キーを押すまで、ひらがなのままにする。
     fn solve(&mut self, converter: &Converter) {
+        self.solve_as_is(converter);
+        if self.fixed.is_empty()
+            && let [phrase] = &mut self.phrases[..]
+            && let [word] = &mut phrase.words[..]
+            && word.kind == Kind::Japanese
+            && kana_ends(&word.keys, &word.reading).is_some_and(|ends| ends.len() == 1)
+        {
+            word.surface.clone_from(&word.reading);
+            phrase.text.clone_from(&word.reading);
+        }
+    }
+
+    fn solve_as_is(&mut self, converter: &Converter) {
         let conversion = converter
             .convert_fixed(&self.context, &self.keys, &self.fixed)
             .expect("打鍵には、表示できるASCIIしか入れない");
@@ -554,22 +573,41 @@ impl Input {
             surface: word.surface.chars().map(katakana).collect(),
             ..word
         });
+        let symbols: Vec<_> = (hiragana.iter())
+            .flat_map(|word| {
+                let symbols = converter.symbols(&word.reading).into_iter();
+                symbols.map(|symbol| Segment {
+                    surface: symbol.to_owned(),
+                    ..word.clone()
+                })
+            })
+            .collect();
         let as_typed = [hiragana, in_katakana, Some(self.letters(at))];
 
         let mut seen = BTreeSet::new();
-        std::iter::once(phrase.words.clone())
+        let mut unseen = |words: Vec<Segment>| {
+            let text: String = words.iter().map(|w| w.surface.as_str()).collect();
+            seen.insert(text.clone())
+                .then_some(Candidate { words, text })
+        };
+        let mut candidates: Vec<_> = std::iter::once(phrase.words.clone())
             .chain(
                 conversions
                     .into_iter()
                     .map(|conversion| within(conversion.segments, &phrase.keys)),
             )
-            .chain(as_typed.into_iter().flatten().map(|word| vec![word]))
-            .filter_map(|words| {
-                let text: String = words.iter().map(|w| w.surface.as_str()).collect();
-                seen.insert(text.clone())
-                    .then_some(Candidate { words, text })
-            })
-            .collect()
+            .filter_map(&mut unseen)
+            .collect();
+        let mut symbols: Vec<_> = (symbols.into_iter().map(|word| vec![word]))
+            .filter_map(&mut unseen)
+            .collect();
+        let at = candidates.len().min(CONVERSIONS_BEFORE_SYMBOLS);
+        let later = symbols.split_off(symbols.len().min(CANDIDATES_PER_PAGE - at));
+        candidates.splice(at..at, symbols);
+        candidates.extend(later);
+        let as_typed = as_typed.into_iter().flatten().map(|word| vec![word]);
+        candidates.extend(as_typed.filter_map(unseen));
+        candidates
     }
 }
 
@@ -846,6 +884,95 @@ mod tests {
         }
         let distinct: BTreeSet<_> = texts.iter().collect();
         assert_eq!(distinct.len(), texts.len(), "{texts:?}");
+    }
+
+    fn arrows(count: usize) -> (Session, Vec<String>) {
+        let arrows: Vec<_> = (0..count).map(|at| format!("矢{at}")).collect();
+        let symbols: String = (arrows.iter())
+            .map(|arrow| format!("記号\t{arrow}\tやじるし こうえん\n"))
+            .collect();
+        let words = WORDS.replace(' ', "\t");
+        let sources = Sources {
+            words: &words,
+            symbols: &symbols,
+            ..EMPTY
+        };
+        let converter = Converter::new(open(sources, NO_VECTORS));
+        (Session::with(converter), arrows)
+    }
+
+    #[test]
+    fn symbols_with_the_same_reading_follow_the_first_conversions() {
+        let (session, arrows) = arrows(2);
+        let session = session.enter("kouen").then(&[Key::Space]);
+        let (texts, _) = session.list().unwrap();
+        assert_eq!(texts[..2], ["公園", "講演"]);
+        assert_eq!(texts[3..5], arrows[..]);
+        let mut session = session.then(&[Key::Char('4')]);
+        assert_eq!(session.shown(), "[矢0]");
+        assert_eq!(session.press(Key::Enter), committed("矢0", false));
+    }
+
+    #[test]
+    fn symbols_beyond_the_first_page_come_after_every_conversion() {
+        let (session, arrows) = arrows(20);
+        let (texts, _) = (session.enter("kouen").then(&[Key::Space]).list()).unwrap();
+        assert_eq!(texts[3..9], arrows[..6]);
+        let rest = texts.iter().position(|text| *text == arrows[6]).unwrap();
+        assert_eq!(texts[rest..rest + 14], arrows[6..]);
+        assert_eq!(texts[rest + 14..], ["コウエン"]);
+    }
+
+    #[test]
+    fn a_phrase_that_only_contains_the_reading_offers_no_symbols() {
+        let (session, arrows) = arrows(2);
+        let (texts, _) = (session.enter("kouende").then(&[Key::Space]).list()).unwrap();
+        assert!(!texts.iter().any(|text| arrows.contains(text)), "{texts:?}");
+    }
+
+    fn one_kana() -> Session {
+        let words = "け 1 1 0 家\nけ 1 1 100 け\nけさ 1 1 100 今朝\nきょ 1 1 0 虚\n\
+                     と 1 1 0 戸\nけ 1 1 200 毛";
+        Session::with(converter_with(words, "", NO_VECTORS))
+    }
+
+    #[test]
+    fn a_single_kana_stays_hiragana_until_more_is_typed() {
+        let session = one_kana().enter("ke");
+        assert_eq!(session.shown(), "け");
+        assert_eq!(one_kana().enter("kyo").shown(), "きょ");
+        let session = session.enter("sa");
+        assert_eq!(session.shown(), "今朝");
+        let session = session.then(&[Key::Backspace, Key::Backspace]);
+        assert_eq!(session.shown(), "け");
+        assert_eq!(one_kana().enter("keto").shown(), "家|戸");
+        let mut session = one_kana().enter("ke");
+        assert_eq!(session.press(Key::Enter), committed("け", false));
+    }
+
+    #[test]
+    fn space_converts_a_single_kana_at_once() {
+        for key in [Key::Space, Key::ShiftSpace, Key::Down, Key::Up] {
+            let session = one_kana().enter("ke").then(&[key]);
+            assert_eq!(session.shown(), "[家]", "{key:?}");
+            let (texts, selected) = session.list().unwrap();
+            assert_eq!(
+                (&texts[..2], selected),
+                (&["家", "け"].map(str::to_owned)[..], 0)
+            );
+            assert_eq!(session.then(&[Key::Escape]).shown(), "け");
+        }
+        let mut session = one_kana().enter("ke").then(&[Key::Space, Key::Space]);
+        assert_eq!(session.shown(), "[け]");
+        assert_eq!(session.press(Key::Enter), committed("け", false));
+    }
+
+    #[test]
+    fn the_view_has_every_key_of_the_input() {
+        let session = session("kouendeha");
+        assert_eq!(session.composer.view().keys, "kouendeha");
+        let session = session.then(&[Key::Backspace, Key::Backspace, Key::Space]);
+        assert_eq!(session.composer.view().keys, "kouende");
     }
 
     #[test]

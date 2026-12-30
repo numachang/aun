@@ -47,6 +47,7 @@ fn converter(is_broken: Arc<AtomicBool>) -> &'static Converter {
         english: &[(10, ENGLISH.to_owned())],
         pairs: "",
         triples: "",
+        symbols: "",
     };
     let bytes = Dictionary::build(sources, VECTORS.as_bytes()).unwrap();
     let dictionary = Dictionary::open(Bytes { bytes, is_broken }).unwrap();

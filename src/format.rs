@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 
 const MAGIC: &[u8; 8] = b"aundict\n";
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 
 #[derive(Clone, Copy)]
 pub(crate) enum Section {
@@ -20,9 +20,10 @@ pub(crate) enum Section {
     Pairs,
     PairTriples,
     Triples,
+    Symbols,
 }
 
-pub(crate) const SECTIONS: usize = Section::Triples as usize + 1;
+pub(crate) const SECTIONS: usize = Section::Symbols as usize + 1;
 
 const TABLE_AT: usize = MAGIC.len() + 4 + 8;
 const HEADER_LEN: usize = TABLE_AT + SECTIONS * 16;

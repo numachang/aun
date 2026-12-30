@@ -2,7 +2,9 @@
 set -eu
 cd "$(dirname "$0")/.."
 
-mozc=https://raw.githubusercontent.com/google/mozc/83e3c2bc7dd937cdfaeefc12dffce68a1e4a58bb/src/data/dictionary_oss
+mozc_data=https://raw.githubusercontent.com/google/mozc/83e3c2bc7dd937cdfaeefc12dffce68a1e4a58bb/src/data
+mozc=$mozc_data/dictionary_oss
+mozc_symbols=$mozc_data/symbol/symbol.tsv
 scowl=https://downloads.sourceforge.net/wordlist/scowl-2020.12.07.tar.gz
 nwc=https://s3-ap-northeast-1.amazonaws.com/nwc2010-ngrams/word/over999
 chive=chive-1.3-mc90
@@ -39,6 +41,7 @@ fetch f22dd6184e46e49ec302b42746626af3d4e0ecd269b3b96316e57343af777c34 data/mozc
 fetch d05ecfb3d4e4ae721637dba56ff63057255ebb8e350b0e2996796df9323a5755 data/mozc/dictionary07.txt "$mozc/dictionary07.txt" & pids="$pids $!"
 fetch b5446c22b68efed2f8b070abd8b127d352a74c21398e59ab40dbf5b4f8ae8906 data/mozc/dictionary08.txt "$mozc/dictionary08.txt" & pids="$pids $!"
 fetch 1258bf824c44186917a6501884f336b7c04aad1983e7d7e60573800ef39aa886 data/mozc/dictionary09.txt "$mozc/dictionary09.txt" & pids="$pids $!"
+fetch bc68b032a195f203dccba6f95667424199ba9b185fee2be64eeaa959253c097a data/mozc/symbol.tsv "$mozc_symbols" & pids="$pids $!"
 fetch 5587667caa20c4891390c2d42dbb4d5c4c3f41bee77af1457ece3ba23fb859cc data/scowl.tar.gz "$scowl" & pids="$pids $!"
 fetch 3f7899c3d7c28385423a5284f41c9a562be025015ce845df38caf9f9734e1187 data/nwc/2gm-0000.xz "$nwc/2gms/2gm-0000.xz" & pids="$pids $!"
 fetch 8dec643d02d5925567426c2468625c7b572cc3e45975c77b025660934ea682f6 data/nwc/3gm-0000.xz "$nwc/3gms/3gm-0000.xz" & pids="$pids $!"
