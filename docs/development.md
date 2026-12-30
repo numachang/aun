@@ -104,7 +104,7 @@ mise install
    cargo run --release -- eval --summary eval/holdout.jsonl
    ```
 
-変更したら、次の3つを通します。辞書がなくても実行できます。
+変更したら、次の3つを通します。辞書がなくても実行できます。Windowsでは、`clippy`と`test`に`--workspace`を付けて、[DLL](#windowsのdll)も確かめます。
 
 ```sh
 cargo fmt --check
@@ -119,3 +119,24 @@ cargo test
 単語ベクトルは、[chiVe](https://github.com/WorksApplications/chiVe) 1.3 mc90（Apache-2.0）です。Mozcの辞書か英単語の一覧にある語だけを、長さを1に揃えて8ビット整数にします。
 
 小型AIモデルは、[zenz-v3.1](https://huggingface.co/Miwa-Keita/zenz-v3.1-small-gguf)のxsmallとsmall（CC BY-SA 4.0）です。
+
+## WindowsのDLL
+
+[Windows版の入力部分](windows.md)は、`windows/`にあります。Windowsだけでビルドできます。
+
+1. DLL（`target/release/aun_windows.dll`）を作る
+
+   ```sh
+   cargo build --release -p aun-windows
+   ```
+
+2. テストする。DLLを登録せずに、画面に出ない専用のデスクトップで、本物のTSFの文書に打つ。PCの設定、画面、フォーカスには触れない
+
+   ```sh
+   cargo test -p aun-windows
+   ```
+
+DLLは、同じフォルダーの`aun.dict`を読みます。なければ、すべてのキーをアプリに渡します。
+
+> [!WARNING]
+> `regsvr32`でDLLを登録しないでください。PCの設定が変わります。登録は[段階3](windows.md#進め方)で、試すPCと元に戻す手順を決めてから行います。
