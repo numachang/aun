@@ -9,6 +9,8 @@ use crate::topic::is_hiragana;
 
 /// 1打鍵ごとに全体を解き直すので、入力を長くしない。
 const MAX_KEYS: usize = 300;
+/// 一覧の1ページの行数。数字キーは、今のページの行を選ぶ。
+pub const CANDIDATES_PER_PAGE: usize = 9;
 const REMEMBERED_CHARS: usize = 200;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -279,7 +281,12 @@ fn choosing(
             return (State::Typing(input), USED);
         }
         Key::Backspace => return (State::Typing(input), USED),
-        Key::Char(c) => return commit_and_start(converter, input, c),
+        Key::Char(c) => {
+            let Some(at) = choice.numbered(c) else {
+                return commit_and_start(converter, input, c);
+            };
+            choice.select(converter, &mut input, at);
+        }
         Key::Other => return (State::Empty, commit(input.text(), true)),
         Key::Delete => {}
     }
@@ -345,7 +352,7 @@ impl Choice {
     }
 
     fn step(&mut self, converter: &Converter, input: &mut Input, direction: Direction) {
-        let Some(list) = &mut self.list else {
+        let Some(list) = &self.list else {
             self.list = Some(List {
                 candidates: input.candidates(converter, self.focus),
                 selected: 0,
@@ -357,9 +364,24 @@ impl Choice {
             Direction::Next => 1,
             Direction::Previous => count - 1,
         };
-        list.selected = (list.selected + step) % count;
-        let words = list.candidates[list.selected].words.clone();
-        self.focus = input.rewrite(converter, self.focus, words);
+        let at = (list.selected + step) % count;
+        self.select(converter, input, at);
+    }
+
+    /// 開いている一覧の、今のページで`key`の番号が付いた候補。
+    fn numbered(&self, key: char) -> Option<usize> {
+        let list = self.list.as_ref()?;
+        let row = key.to_digit(10)?.checked_sub(1)? as usize;
+        let at = list.selected / CANDIDATES_PER_PAGE * CANDIDATES_PER_PAGE + row;
+        (at < list.candidates.len()).then_some(at)
+    }
+
+    fn select(&mut self, converter: &Converter, input: &mut Input, at: usize) {
+        if let Some(list) = &mut self.list {
+            list.selected = at;
+            let words = list.candidates[at].words.clone();
+            self.focus = input.rewrite(converter, self.focus, words);
+        }
     }
 }
 
@@ -1221,5 +1243,26 @@ mod tests {
         }
         assert_eq!(longer.shown(), "[木]|ん円");
         assert_eq!(longer.then(&[Key::ShiftRight]).phrase_keys(), ["kin", "en"]);
+    }
+
+    #[test]
+    fn a_number_chooses_from_the_page_that_is_shown() {
+        let words: String = (1..=12)
+            .map(|n| format!("か 1 1 {} 蚊{n}\n", 1000 + n))
+            .collect();
+        let open = || {
+            Session::with(converter_with(words.trim_end(), "", NO_VECTORS))
+                .enter("ka")
+                .then(&[Key::Space])
+        };
+        let picked = open().then(&[Key::Char('3')]);
+        assert_eq!(picked.shown(), "[蚊3]");
+        assert_eq!(picked.list().unwrap().1, 2);
+        let picked = picked.then(&[Key::Char('9'), Key::Down, Key::Char('2')]);
+        assert_eq!(picked.shown(), "[蚊11]");
+        assert_eq!(open().press(Key::Char('0')), committed("蚊1", false));
+        let mut closed = open().then(&[Key::Left]);
+        assert_eq!(closed.press(Key::Char('3')), committed("蚊1", false));
+        assert_eq!(closed.shown(), "3");
     }
 }

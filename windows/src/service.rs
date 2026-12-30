@@ -2,7 +2,7 @@
 //!
 //! TSFを呼ぶと、その途中でどの入り口も呼ばれることがある。`RefCell`を借りたまま、TSFを呼ばない。
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
 use aun::{Composer, Converter, Key};
@@ -29,6 +29,8 @@ struct Service {
     /// 選んでいる文節の範囲。
     focus: RefCell<Option<ITfRange>>,
     list: RefCell<Option<Rc<OpenList>>>,
+    /// アプリが前面にあるか。ない間は、候補の窓を隠す。
+    has_focus: Cell<bool>,
 }
 
 enum Action {
@@ -44,7 +46,7 @@ struct Activation {
     client: u32,
     open_close: ITfCompartment,
     attributes: Attributes,
-    _sinks: [Sink; 2],
+    _sinks: [Sink; 3],
 }
 
 #[derive(Clone)]
@@ -82,6 +84,7 @@ impl Drop for Sink {
 impl Service {
     fn activate(self: &Rc<Self>, manager: &ITfThreadMgr, client: u32) -> Result<()> {
         self.deactivate();
+        self.has_focus.set(true);
         let object = TextService(Bound::new(self.clone()));
         let sinks: ITfThreadMgrEventSink = object.into();
         let open_close = compartment(manager, &GUID_COMPARTMENT_KEYBOARD_OPENCLOSE)?;
@@ -92,6 +95,7 @@ impl Service {
             attributes: Attributes::new()?,
             _sinks: [
                 Sink::new(manager, &sinks)?,
+                Sink::new(manager, &sinks.cast::<ITfThreadFocusSink>()?)?,
                 Sink::new(&open_close, &sinks.cast::<ITfCompartmentEventSink>()?)?,
             ],
             open_close,
@@ -345,11 +349,23 @@ impl Service {
         })
     }
 
+    fn focus_changed(self: &Rc<Self>, has_focus: bool) {
+        self.has_focus.set(has_focus);
+        let activation = self.activation.borrow().clone();
+        if let Some(activation) = activation {
+            self.place_list(activation.client);
+        }
+    }
+
     /// 一覧を、選んでいる文節の位置に置く。アプリが位置を決めていなければ、決まったときに呼ばれる。
     fn place_list(self: &Rc<Self>, client: u32) {
         let Some(open) = self.list.borrow().clone() else {
             return;
         };
+        if !self.has_focus.get() {
+            open.candidates.place(None);
+            return;
+        }
         let service = Rc::downgrade(self);
         let asked = edit(
             &self.guard,
@@ -366,6 +382,7 @@ impl Service {
                 };
                 let phrase = focus.and_then(|focus| document.position(&focus));
                 let owner = document.window();
+                let phrase = phrase.filter(|_| service.has_focus.get());
                 open.candidates
                     .place(phrase.map(|phrase| Anchor { phrase, owner }));
             },
@@ -381,6 +398,7 @@ impl Service {
     ITfTextInputProcessorEx,
     ITfKeyEventSink,
     ITfThreadMgrEventSink,
+    ITfThreadFocusSink,
     ITfCompartmentEventSink,
     ITfCompositionSink,
     ITfTextLayoutSink,
@@ -406,6 +424,7 @@ impl TextService {
                 shown: RefCell::default(),
                 focus: RefCell::default(),
                 list: RefCell::default(),
+                has_focus: Cell::new(true),
             }
         })))
     }
@@ -513,6 +532,16 @@ impl ITfThreadMgrEventSink_Impl for TextService_Impl {
 
     fn OnPopContext(&self, _: Ref<ITfContext>) -> Result<()> {
         Ok(())
+    }
+}
+
+impl ITfThreadFocusSink_Impl for TextService_Impl {
+    fn OnSetThreadFocus(&self) -> Result<()> {
+        self.notified(|service| service.focus_changed(true))
+    }
+
+    fn OnKillThreadFocus(&self) -> Result<()> {
+        self.notified(|service| service.focus_changed(false))
     }
 }
 

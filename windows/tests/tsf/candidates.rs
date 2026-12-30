@@ -323,3 +323,35 @@ fn the_window_paints_the_selected_row_in_the_highlight_colour() {
         assert_eq!(marked, [1]);
     });
 }
+
+#[test]
+fn the_window_hides_while_another_app_is_in_front() {
+    run(|app| unsafe {
+        app.field.owner.position.set(at(200, 100));
+        app.enter("kouen");
+        app.press(VK_SPACE);
+        assert!(visible_at().is_some());
+        let focus: ITfThreadFocusSink = app.service.cast().unwrap();
+        focus.OnKillThreadFocus().unwrap();
+        assert_eq!(visible_at(), None);
+        app.field.move_to(at(300, 200));
+        assert_eq!(visible_at(), None);
+        focus.OnSetThreadFocus().unwrap();
+        assert_eq!(visible_at(), Some((300, 220)));
+        assert_eq!(app.shown(), "[公園]");
+    });
+}
+
+#[test]
+fn the_window_appears_after_the_service_restarts_behind_another_app() {
+    run(|app| unsafe {
+        app.field.owner.position.set(at(200, 100));
+        let focus: ITfThreadFocusSink = app.service.cast().unwrap();
+        focus.OnKillThreadFocus().unwrap();
+        app.deactivate();
+        app.activate();
+        app.enter("kouen");
+        app.press(VK_SPACE);
+        assert!(visible_at().is_some());
+    });
+}

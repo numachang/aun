@@ -6,6 +6,7 @@ use std::ptr;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
+use aun::CANDIDATES_PER_PAGE;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::UI::Accessibility::NotifyWinEvent;
@@ -17,7 +18,6 @@ use windows_core::{BOOL, BSTR, Error, GUID, Result, implement, w};
 use crate::guard::{Bound, Guard, catch};
 
 const ELEMENT: GUID = GUID::from_u128(0x5956a107_aa7a_4a53_b0ad_c6f6d80dfd84);
-const ROWS_PER_PAGE: usize = 9;
 
 #[derive(Clone, Default, PartialEq)]
 pub struct List {
@@ -27,16 +27,16 @@ pub struct List {
 
 impl List {
     fn page(&self) -> usize {
-        self.selected / ROWS_PER_PAGE
+        self.selected / CANDIDATES_PER_PAGE
     }
 
     fn page_count(&self) -> usize {
-        self.texts.len().div_ceil(ROWS_PER_PAGE)
+        self.texts.len().div_ceil(CANDIDATES_PER_PAGE)
     }
 
     fn rows(&self) -> Range<usize> {
-        let start = self.page() * ROWS_PER_PAGE;
-        start..(start + ROWS_PER_PAGE).min(self.texts.len())
+        let start = self.page() * CANDIDATES_PER_PAGE;
+        start..(start + CANDIDATES_PER_PAGE).min(self.texts.len())
     }
 }
 
@@ -518,7 +518,7 @@ impl ITfCandidateListUIElement_Impl for CandidateElement_Impl {
             if !starts.is_null() {
                 for page in 0..pages.min(size as usize) {
                     // SAFETY: nullでなければ、`size`個分の書き込める場所。
-                    unsafe { starts.add(page).write((page * ROWS_PER_PAGE) as u32) };
+                    unsafe { starts.add(page).write((page * CANDIDATES_PER_PAGE) as u32) };
                 }
             }
             if !count.is_null() {
