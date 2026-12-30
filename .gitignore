@@ -4,3 +4,7 @@
 
 # 実際の文章から取った評価用の文例
 /eval/local/
+
+# scripts/fetch-data.shで取得する辞書と、ビルドの生成物
+/data/
+/target/
