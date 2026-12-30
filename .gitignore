@@ -1,3 +1,6 @@
 # 個人やマシンごとの設定
 /.claude/settings.local.json
 /.claude/worktrees/
+
+# 実際の文章から取った評価用の文例
+/eval/local/
