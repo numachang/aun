@@ -6,6 +6,7 @@ use std::sync::OnceLock;
 
 use aun::CANDIDATES_PER_PAGE;
 use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::UI::Accessibility::NotifyWinEvent;
 use windows::Win32::UI::HiDpi::{GetDpiForWindow, SystemParametersInfoForDpi};
@@ -14,6 +15,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows_core::{BOOL, BSTR, Error, GUID, Result, implement, w};
 
 use crate::guard::{Bound, Guard, catch};
+use crate::theme::Theme;
 
 const LIST_ELEMENT: GUID = GUID::from_u128(0x5956a107_aa7a_4a53_b0ad_c6f6d80dfd84);
 const KEYS_ELEMENT: GUID = GUID::from_u128(0x1c0f8a52_6b7e_4d39_9e14_7ad25b3c60f1);
@@ -30,11 +32,7 @@ pub enum Content {
 
 impl Content {
     pub fn keys(keys: &str) -> Self {
-        // 打鍵はASCIIだけ。
-        match keys.len().checked_sub(SHOWN_KEYS) {
-            Some(hidden @ 1..) => Self::Keys(format!("…{}", &keys[hidden..])),
-            _ => Self::Keys(keys.to_owned()),
-        }
+        Self::Keys(end_of(keys))
     }
 
     pub fn is_list(&self) -> bool {
@@ -49,8 +47,18 @@ impl Content {
     }
 }
 
+/// 打鍵はASCIIだけ。
+fn end_of(keys: &str) -> String {
+    match keys.len().checked_sub(SHOWN_KEYS) {
+        Some(hidden @ 1..) => format!("…{}", &keys[hidden..]),
+        _ => keys.to_owned(),
+    }
+}
+
 #[derive(Clone, Default, PartialEq)]
 pub struct List {
+    /// 選んでいる文節の打鍵。
+    pub keys: String,
     pub texts: Vec<String>,
     pub selected: usize,
 }
@@ -91,7 +99,11 @@ impl Popup {
             anchor: Cell::new(None),
             is_drawn_by_us: Cell::new(true),
             window: Cell::new(None),
-            dpi: Cell::new(USER_DEFAULT_SCREEN_DPI),
+            look: Cell::new(Look {
+                dpi: USER_DEFAULT_SCREEN_DPI,
+                theme: Theme::LIGHT,
+            }),
+            is_rounded: Cell::new(false),
         });
         let element: ITfUIElement = if is_list {
             let element: ITfCandidateListUIElement =
@@ -154,7 +166,15 @@ struct Contents {
     anchor: Cell<Option<Anchor>>,
     is_drawn_by_us: Cell<bool>,
     window: Cell<Option<HWND>>,
-    dpi: Cell<u32>,
+    look: Cell<Look>,
+    /// 角を丸めて縁を描くのを、Windowsに任せた。
+    is_rounded: Cell<bool>,
+}
+
+#[derive(Clone, Copy)]
+pub struct Look {
+    pub dpi: u32,
+    pub theme: Theme,
 }
 
 impl Contents {
@@ -174,15 +194,26 @@ impl Contents {
             0 => USER_DEFAULT_SCREEN_DPI,
             dpi => dpi,
         };
-        self.dpi.set(dpi);
+        let look = Look {
+            dpi,
+            theme: Theme::current(),
+        };
+        self.look.set(look);
+        let _ = set_window_attribute(window, DWMWA_BORDER_COLOR, look.theme.border);
         let work = work_area(anchor.phrase)?;
         let content = self.content.borrow().clone();
         let screen = unsafe { GetDC(None) };
-        let size = Painter::new(screen, dpi).map(|painter| painter.measure(&content));
+        let size = Painter::new(screen, look).map(|painter| painter.measure(&content));
         unsafe { ReleaseDC(None, screen) };
         let mut size = size?;
         size.cx = size.cx.min(work.right - work.left);
-        let at = position(anchor.phrase, size, work);
+        let gap = scale(GAP, dpi);
+        let phrase = RECT {
+            top: anchor.phrase.top - gap,
+            bottom: anchor.phrase.bottom + gap,
+            ..anchor.phrase
+        };
+        let at = position(phrase, size, work);
         let was_visible = unsafe { IsWindowVisible(window) }.as_bool();
         unsafe {
             SetWindowPos(
@@ -235,6 +266,10 @@ impl Contents {
             )?;
             SetWindowLongPtrW(window, GWLP_USERDATA, Rc::into_raw(self.clone()) as isize);
             self.window.set(Some(window));
+            // Windows 10では断られるので、四角い縁を自分で描く。
+            let rounded =
+                set_window_attribute(window, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND);
+            self.is_rounded.set(rounded.is_ok());
             Ok(window)
         }
     }
@@ -245,12 +280,42 @@ impl Contents {
         unsafe {
             let dc = BeginPaint(window, &mut info);
             let _ = GetClientRect(window, &mut area);
-            if let Ok(painter) = Painter::new(dc, self.dpi.get()) {
+            // 描いている途中を見せないように、別の場所に描いてから写す。
+            let buffer = CreateCompatibleDC(Some(dc));
+            let bitmap = CreateCompatibleBitmap(dc, area.right, area.bottom);
+            let old = SelectObject(buffer, bitmap.into());
+            if let Ok(painter) = Painter::new(buffer, self.look.get()) {
                 painter.paint(&self.content.borrow(), area);
+                if !self.is_rounded.get() {
+                    painter.frame(area);
+                }
             }
+            let _ = BitBlt(
+                dc,
+                0,
+                0,
+                area.right,
+                area.bottom,
+                Some(buffer),
+                0,
+                0,
+                SRCCOPY,
+            );
+            SelectObject(buffer, old);
+            let _ = DeleteObject(bitmap.into());
+            let _ = DeleteDC(buffer);
             let _ = EndPaint(window, &info);
         }
     }
+}
+
+fn set_window_attribute<T>(window: HWND, name: DWMWINDOWATTRIBUTE, value: T) -> Result<()> {
+    let size = size_of::<T>() as u32;
+    unsafe { DwmSetWindowAttribute(window, name, ptr::from_ref(&value).cast(), size) }
+}
+
+fn scale(length: i32, dpi: u32) -> i32 {
+    length * dpi as i32 / USER_DEFAULT_SCREEN_DPI as i32
 }
 
 fn notify(window: HWND, event: u32) {
@@ -337,17 +402,36 @@ fn position(phrase: RECT, size: SIZE, work: RECT) -> POINT {
     }
 }
 
+// 長さは、拡大率100%でのピクセル数。
+/// 入力の文字と窓の間。
+const GAP: i32 = 4;
+/// 窓の縁と行の間。
+const MARGIN: i32 = 4;
+/// 行の左右の端と、番号や文字の間。
+const PADDING: i32 = 12;
+const ROW_HEIGHT: i32 = 32;
+const SMALL_ROW_HEIGHT: i32 = 26;
+const NUMBER_GAP: i32 = 14;
+const MIN_LIST_WIDTH: i32 = 160;
+const ROW_CORNER: i32 = 8;
+const BAR_WIDTH: i32 = 3;
+const BAR_HEIGHT: i32 = 16;
+
 pub struct Painter {
     dc: HDC,
-    font: HFONT,
+    look: Look,
+    text: Font,
+    small: Font,
     old_font: HGDIOBJ,
-    dpi: u32,
-    line_height: i32,
-    number_width: i32,
+}
+
+struct Font {
+    handle: HFONT,
+    height: i32,
 }
 
 impl Painter {
-    pub fn new(dc: HDC, dpi: u32) -> Result<Self> {
+    pub fn new(dc: HDC, look: Look) -> Result<Self> {
         let mut metrics = NONCLIENTMETRICSW {
             cbSize: size_of::<NONCLIENTMETRICSW>() as u32,
             ..Default::default()
@@ -358,143 +442,227 @@ impl Painter {
                 metrics.cbSize,
                 Some(ptr::from_mut(&mut metrics).cast()),
                 0,
-                dpi,
+                look.dpi,
             )?;
-            let font = CreateFontIndirectW(&metrics.lfMessageFont);
-            let mut painter = Self {
-                dc,
-                font,
-                old_font: SelectObject(dc, font.into()),
-                dpi,
-                line_height: 0,
-                number_width: 0,
+            let small = metrics.lfMessageFont;
+            let text = LOGFONTW {
+                lfHeight: small.lfHeight * 5 / 4,
+                ..small
             };
-            let digit = painter.text_size("0");
-            painter.line_height = digit.cy + 2 * painter.scale(3);
-            painter.number_width = digit.cx;
+            let old_font = GetCurrentObject(dc, OBJ_FONT);
             SetBkMode(dc, TRANSPARENT);
-            Ok(painter)
+            Ok(Self {
+                dc,
+                look,
+                text: Font::new(dc, &text),
+                small: Font::new(dc, &small),
+                old_font,
+            })
         }
     }
 
     fn scale(&self, length: i32) -> i32 {
-        length * self.dpi as i32 / USER_DEFAULT_SCREEN_DPI as i32
+        scale(length, self.look.dpi)
     }
 
-    fn padding(&self) -> i32 {
-        self.scale(8)
+    fn row_height(&self) -> i32 {
+        self.scale(ROW_HEIGHT).max(self.text.height)
     }
 
+    fn small_row_height(&self) -> i32 {
+        self.scale(SMALL_ROW_HEIGHT).max(self.small.height)
+    }
+
+    /// 行の左端から、候補の文字まで。
     fn text_start(&self) -> i32 {
-        2 * self.padding() + self.number_width
+        self.scale(PADDING + NUMBER_GAP) + self.width("0", &self.small)
     }
 
-    fn text_size(&self, text: &str) -> SIZE {
-        let units: Vec<u16> = text.encode_utf16().collect();
-        let mut size = SIZE::default();
-        let _ = unsafe { GetTextExtentPoint32W(self.dc, &units, &mut size) };
-        size
+    fn width(&self, text: &str, font: &Font) -> i32 {
+        text_size(self.dc, text, font.handle).cx
     }
 
     pub fn measure(&self, content: &Content) -> SIZE {
+        let sides = 2 * self.scale(PADDING);
         let list = match content {
             Content::List(list) => list,
             Content::Keys(keys) => {
                 return SIZE {
-                    cx: self.text_size(keys).cx + 2 * self.padding(),
-                    cy: self.line_height + 2,
+                    cx: self.width(keys, &self.small) + sides,
+                    cy: self.small_row_height() + self.scale(2),
                 };
             }
         };
         let rows = list.rows();
-        let widest = list.texts[rows.clone()]
-            .iter()
-            .map(|text| self.text_size(text).cx)
+        let texts = list.texts[rows.clone()].iter();
+        let widest = texts
+            .map(|text| self.text_start() + self.width(text, &self.text) + self.scale(PADDING))
+            .chain([
+                self.width(&end_of(&list.keys), &self.small) + sides,
+                self.scale(MIN_LIST_WIDTH),
+            ])
             .max()
             .unwrap_or_default();
+        let has_pages = i32::from(list.page_count() > 1);
         SIZE {
-            cx: self.text_start() + widest + 2 * self.padding(),
-            cy: self.line_height * (rows.len() as i32 + 1) + 2,
+            cx: widest + 2 * self.scale(MARGIN),
+            cy: self.row_height() * rows.len() as i32
+                + self.small_row_height() * (1 + has_pages)
+                + 2 * self.scale(MARGIN),
         }
     }
 
     pub fn paint(&self, content: &Content, area: RECT) {
-        self.fill(area, COLOR_WINDOW);
+        let theme = self.look.theme;
+        self.fill(area, theme.background);
         match content {
             Content::List(list) => self.paint_list(list, area),
-            Content::Keys(keys) => {
-                let text_area = RECT {
-                    left: area.left + self.padding(),
-                    ..area
-                };
-                self.write(keys, text_area, DT_LEFT, COLOR_GRAYTEXT);
-            }
+            Content::Keys(keys) => self.write(
+                keys,
+                self.inside(area),
+                &self.small,
+                DT_LEFT,
+                theme.selected_faint,
+            ),
         }
-        unsafe { FrameRect(self.dc, &area, GetSysColorBrush(COLOR_GRAYTEXT)) };
     }
 
     fn paint_list(&self, list: &List, area: RECT) {
+        let theme = self.look.theme;
+        let margin = self.scale(MARGIN);
         let mut row = RECT {
-            left: area.left + 1,
-            top: area.top + 1,
-            right: area.right - 1,
-            bottom: area.top + 1 + self.line_height,
+            left: area.left + margin,
+            top: area.top + margin,
+            right: area.right - margin,
+            bottom: area.top + margin + self.small_row_height(),
         };
+        let keys = end_of(&list.keys);
+        self.write(&keys, self.inside(row), &self.small, DT_LEFT, theme.faint);
         for (number, at) in list.rows().enumerate() {
+            row.top = row.bottom;
+            row.bottom += self.row_height();
             let is_selected = at == list.selected;
-            if is_selected {
-                self.fill(row, COLOR_HIGHLIGHT);
-            }
-            let color = |usual| {
-                if is_selected {
-                    COLOR_HIGHLIGHTTEXT
-                } else {
-                    usual
-                }
+            let (text, faint) = if is_selected {
+                self.paint_selection(row);
+                (theme.selected_text, theme.selected_faint)
+            } else {
+                (theme.text, theme.faint)
             };
-            let number_area = RECT {
-                left: row.left + self.padding(),
-                ..row
-            };
-            self.write(
-                &(number + 1).to_string(),
-                number_area,
-                DT_LEFT,
-                color(COLOR_GRAYTEXT),
-            );
+            let number = (number + 1).to_string();
+            self.write(&number, self.inside(row), &self.small, DT_LEFT, faint);
             let text_area = RECT {
                 left: row.left + self.text_start(),
-                right: row.right - self.padding(),
-                ..row
+                ..self.inside(row)
             };
-            self.write(&list.texts[at], text_area, DT_LEFT, color(COLOR_WINDOWTEXT));
-            row.top += self.line_height;
-            row.bottom += self.line_height;
+            self.write(&list.texts[at], text_area, &self.text, DT_LEFT, text);
         }
-        let page = format!("{}/{}", list.page() + 1, list.page_count());
-        row.right -= self.padding();
-        self.write(&page, row, DT_RIGHT, COLOR_GRAYTEXT);
+        if list.page_count() > 1 {
+            row.top = row.bottom;
+            row.bottom += self.small_row_height();
+            let page = format!("{} / {}", list.page() + 1, list.page_count());
+            self.write(&page, self.inside(row), &self.small, DT_RIGHT, theme.faint);
+        }
     }
 
-    fn fill(&self, area: RECT, color: SYS_COLOR_INDEX) {
-        unsafe { FillRect(self.dc, &area, GetSysColorBrush(color)) };
+    fn paint_selection(&self, row: RECT) {
+        let theme = self.look.theme;
+        self.fill_rounded(row, self.scale(ROW_CORNER), theme.selection);
+        let height = self.scale(BAR_HEIGHT);
+        let top = row.top + (row.bottom - row.top - height) / 2;
+        let bar = RECT {
+            left: row.left,
+            top,
+            right: row.left + self.scale(BAR_WIDTH),
+            bottom: top + height,
+        };
+        self.fill_rounded(bar, self.scale(BAR_WIDTH), theme.accent);
     }
 
-    fn write(&self, text: &str, mut area: RECT, align: DRAW_TEXT_FORMAT, color: SYS_COLOR_INDEX) {
+    pub fn frame(&self, area: RECT) {
+        self.with_brush(self.look.theme.border, |brush| unsafe {
+            FrameRect(self.dc, &area, brush);
+        });
+    }
+
+    fn inside(&self, row: RECT) -> RECT {
+        RECT {
+            left: row.left + self.scale(PADDING),
+            right: row.right - self.scale(PADDING),
+            ..row
+        }
+    }
+
+    fn fill(&self, area: RECT, color: COLORREF) {
+        self.with_brush(color, |brush| unsafe {
+            FillRect(self.dc, &area, brush);
+        });
+    }
+
+    fn fill_rounded(&self, area: RECT, corner: i32, color: COLORREF) {
+        self.with_brush(color, |brush| unsafe {
+            let region = CreateRoundRectRgn(
+                area.left,
+                area.top,
+                area.right + 1,
+                area.bottom + 1,
+                corner,
+                corner,
+            );
+            let _ = FillRgn(self.dc, region, brush);
+            let _ = DeleteObject(region.into());
+        });
+    }
+
+    fn with_brush(&self, color: COLORREF, draw: impl FnOnce(HBRUSH)) {
+        unsafe {
+            let brush = CreateSolidBrush(color);
+            draw(brush);
+            let _ = DeleteObject(brush.into());
+        }
+    }
+
+    fn write(
+        &self,
+        text: &str,
+        mut area: RECT,
+        font: &Font,
+        align: DRAW_TEXT_FORMAT,
+        color: COLORREF,
+    ) {
         let mut units: Vec<u16> = text.encode_utf16().collect();
         let format = align | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS;
         unsafe {
-            SetTextColor(self.dc, COLORREF(GetSysColor(color)));
+            SelectObject(self.dc, font.handle.into());
+            SetTextColor(self.dc, color);
             DrawTextW(self.dc, &mut units, &mut area, format);
         }
     }
+}
+
+impl Font {
+    fn new(dc: HDC, font: &LOGFONTW) -> Self {
+        let handle = unsafe { CreateFontIndirectW(font) };
+        let height = text_size(dc, "0", handle).cy;
+        Self { handle, height }
+    }
+}
+
+fn text_size(dc: HDC, text: &str, font: HFONT) -> SIZE {
+    let units: Vec<u16> = text.encode_utf16().collect();
+    let mut size = SIZE::default();
+    unsafe {
+        SelectObject(dc, font.into());
+        let _ = GetTextExtentPoint32W(dc, &units, &mut size);
+    }
+    size
 }
 
 impl Drop for Painter {
     fn drop(&mut self) {
         unsafe {
             SelectObject(self.dc, self.old_font);
-            let _ = DeleteObject(self.font.into());
+            let _ = DeleteObject(self.text.handle.into());
+            let _ = DeleteObject(self.small.handle.into());
         }
     }
 }
@@ -717,6 +885,7 @@ mod tests {
         List {
             texts: (0..count).map(|at| at.to_string()).collect(),
             selected,
+            ..List::default()
         }
     }
 

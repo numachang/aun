@@ -146,7 +146,7 @@ fn the_keys_are_shown_below_the_input_until_the_list_opens() {
         for (key, keys) in [('m', "m"), ('a', "ma"), ('k', "mak"), ('e', "make")] {
             app.press_character(key);
             assert_eq!(shown_keys(app, &screen).as_deref(), Some(keys));
-            assert_eq!(visible_at(), Some((200, 120)));
+            assert_eq!(visible_at(), Some((200, 124)));
         }
         app.press(VK_BACK);
         assert_eq!(shown_keys(app, &screen).as_deref(), Some("mak"));
@@ -154,7 +154,7 @@ fn the_keys_are_shown_below_the_input_until_the_list_opens() {
 
         app.field.move_to(at(300, 200));
         app.settle();
-        assert_eq!(visible_at(), Some((300, 220)));
+        assert_eq!(visible_at(), Some((300, 224)));
 
         app.press_character('e');
         app.press(VK_SPACE);
@@ -192,7 +192,7 @@ fn the_window_follows_the_phrase_without_taking_the_focus() {
         app.field.owner.position.set(at(200, 100));
         app.enter("kouen");
         app.press(VK_SPACE);
-        assert_eq!(visible_at(), Some((200, 120)));
+        assert_eq!(visible_at(), Some((200, 124)));
         let element: ITfCandidateListUIElement = element(app, &screen);
         assert!(element.IsShown().unwrap().as_bool());
         let window = window().unwrap();
@@ -203,13 +203,13 @@ fn the_window_follows_the_phrase_without_taking_the_focus() {
 
         app.field.move_to(at(300, 200));
         app.settle();
-        assert_eq!(visible_at(), Some((300, 220)));
+        assert_eq!(visible_at(), Some((300, 224)));
         app.field.move_to(None);
         app.settle();
         assert_eq!(visible_at(), None);
         app.field.move_to(at(300, 200));
         app.settle();
-        assert_eq!(visible_at(), Some((300, 220)));
+        assert_eq!(visible_at(), Some((300, 224)));
 
         app.press(VK_RETURN);
         assert!(!IsWindow(Some(window)).as_bool());
@@ -233,7 +233,7 @@ fn the_window_goes_above_a_phrase_at_the_bottom_of_the_screen() {
         app.press(VK_SPACE);
         let mut rect = RECT::default();
         GetWindowRect(window().unwrap(), &mut rect).unwrap();
-        assert_eq!(rect.bottom, top);
+        assert_eq!(rect.bottom, top - 4);
     });
 }
 
@@ -354,7 +354,7 @@ fn screen_readers_hear_the_window_open_change_and_close() {
 }
 
 #[test]
-fn the_window_paints_the_selected_row_in_the_highlight_colour() {
+fn the_window_marks_only_the_selected_row() {
     run(|app| unsafe {
         app.field.owner.position.set(at(200, 100));
         app.enter("kouen");
@@ -369,16 +369,29 @@ fn the_window_paints_the_selected_row_in_the_highlight_colour() {
         let bitmap = CreateCompatibleBitmap(screen, size.right, size.bottom);
         let old = SelectObject(dc, bitmap.into());
         PrintWindow(window, dc, PW_CLIENTONLY).unwrap();
-        let highlight = COLORREF(GetSysColor(COLOR_HIGHLIGHT));
-        let rows = aun::CANDIDATES_PER_PAGE as i32 + 1;
-        let marked: Vec<_> = (0..rows)
-            .filter(|row| GetPixel(dc, 3, (row * 2 + 1) * size.bottom / (rows * 2)) == highlight)
-            .collect();
+        let theme = aun_windows::theme::Theme::current();
+        let mut marks = 0;
+        let mut marked = Vec::new();
+        for y in 0..size.bottom {
+            let color = GetPixel(dc, size.right - 8, y);
+            assert!(color == theme.background || color == theme.selection);
+            if color == theme.selection {
+                marks += i32::from(marked.last() != Some(&(y - 1)));
+                marked.push(y);
+            }
+        }
         SelectObject(dc, old);
         let _ = DeleteObject(bitmap.into());
         let _ = DeleteDC(dc);
         ReleaseDC(None, screen);
-        assert_eq!(marked, [1]);
+        assert_eq!(marks, 1);
+        // 上に打鍵の行があり、その下に候補が並ぶ。
+        let rows = marked[0]..marked[0] + marked.len() as i32;
+        assert!(
+            rows.start > rows.end - rows.start,
+            "{rows:?} {}",
+            size.bottom
+        );
     });
 }
 
@@ -395,7 +408,7 @@ fn the_window_hides_while_another_app_is_in_front() {
         app.field.move_to(at(300, 200));
         assert_eq!(visible_at(), None);
         focus.OnSetThreadFocus().unwrap();
-        assert_eq!(visible_at(), Some((300, 220)));
+        assert_eq!(visible_at(), Some((300, 224)));
         assert_eq!(app.shown(), "[公園]");
     });
 }

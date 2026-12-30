@@ -13,6 +13,7 @@ mod keys;
 pub mod popup;
 mod register;
 pub mod service;
+pub mod theme;
 mod trace;
 
 use std::ffi::{OsString, c_void};

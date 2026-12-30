@@ -85,6 +85,7 @@ DLLは`press`の後に、`commit`があれば書き込み、`view`を表示し�
 | `windows/src/document.rs` | 文書の読み書き。直前の文章、変換中の表示、確定 |
 | `windows/src/attributes.rs` | 下線の見た目 |
 | `windows/src/popup.rs` | 入力の下に出す窓（打鍵の表示と候補の一覧）。自分で描くアプリには、中身だけを渡す |
+| `windows/src/theme.rs` | 窓の配色。Windowsの明るい、暗い、ハイコントラストの設定に合わせる |
 | `windows/src/guard.rs` | パニックと、別のスレッドからの呼び出しを止める |
 | `windows/src/register.rs` | WindowsへのIMEの登録と解除 |
 
