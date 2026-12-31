@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::mem;
 use std::ops::Range;
 
-use crate::convert::{Conversion, Converter, Fixed, Kind, Segment, wide_symbol};
+use crate::convert::{Conversion, Converter, Fixed, Kind, Segment, is_bracket, wide_symbol};
 use crate::form::{Form, cases};
 use crate::romaji::{kana_ends, keep_last_tsu, read, without_last_kana};
 use crate::topic::is_hiragana;
@@ -156,9 +156,10 @@ impl Composer {
         matches!(self.state, State::Empty)
     }
 
-    /// [`press`](Self::press)がこのキーを使うことがあるか。状態は変えない。
+    /// [`press`](Self::press)に渡すキーか。状態は変えない。
+    /// アプリに渡す括弧も、閉じる側の幅を合わせるために覚えるので、`press`で見る。
     pub fn accepts(&self, key: Key) -> bool {
-        !self.is_empty() || matches!(key, Key::Char(c) if starts_input(c))
+        !self.is_empty() || matches!(key, Key::Char(c) if starts_input(c) || is_bracket(c))
     }
 
     /// `context`は、カーソルの直前にある文章。入力がないところから始めるときにだけ呼ぶ。
@@ -181,11 +182,11 @@ impl Composer {
         if let Some(text) = &response.commit {
             self.remember(text);
         }
-        if let Key::Char(symbol) = key
-            && wide_symbol(symbol).is_some()
+        if let Key::Char(bracket) = key
+            && is_bracket(bracket)
             && response.pass_key
         {
-            self.remember(symbol.encode_utf8(&mut [0; 4]));
+            self.remember(bracket.encode_utf8(&mut [0; 4]));
         }
         response
     }
@@ -1073,6 +1074,21 @@ mod tests {
         let mut session = session.enter("kouen");
         assert_eq!(session.press(Key::Enter), committed("公園", false));
         assert_eq!(session.press(Key::Char(']')), PASSED);
+
+        for (opening, keys, shown) in [
+            ('(', "kouen)", "公園|)"),
+            ('{', "kouen}", "公園|}"),
+            ('<', "kouen>", "公園|>"),
+        ] {
+            assert!(session.composer.accepts(Key::Char(opening)), "{opening}");
+            assert_eq!(session.press(Key::Char(opening)), PASSED, "{opening}");
+            session = session.enter(keys);
+            assert_eq!(session.shown(), shown);
+            session.press(Key::Enter);
+        }
+        assert_eq!(session.press(Key::Char('(')), PASSED);
+        assert_eq!(session.press(Key::Char(')')), PASSED);
+        assert_eq!(session.enter("kouen)").shown(), "公園|）");
     }
 
     #[test]

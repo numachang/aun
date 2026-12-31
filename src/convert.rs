@@ -694,6 +694,10 @@ const LINE_BREAKS: [char; 7] = [
 
 const BRACKETS: [[char; 2]; 4] = [['[', ']'], ['(', ')'], ['{', '}'], ['<', '>']];
 
+pub(crate) fn is_bracket(key: char) -> bool {
+    BRACKETS.as_flattened().contains(&key)
+}
+
 /// 日本語の後ろに打ったときの字。いつも打ったとおりにするキーなら`None`。
 pub(crate) fn wide_symbol(key: char) -> Option<char> {
     match key {
