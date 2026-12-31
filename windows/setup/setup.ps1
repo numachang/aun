@@ -9,6 +9,8 @@ register   DLLと辞書をC:\Program Files\aunに置き、IMEとして登録す�
 unregister 登録を解除し、置いたファイルを消す。PCの設定を変える。使用中のファイルは、PCを再起動したときに消える。
 enable     自分の入力方式の一覧に、aunを加える。registerが使う。
 disable    自分の入力方式の一覧から、aunを外す。unregisterが使う。
+use-small  大きい小型AIモデルを使う。すぐに切り替わる。
+use-xsmall 標準の小型AIモデルに戻す。
 check      登録とファイルが残っていないか調べる。何も変えない。
 
 registerとunregisterには、管理者の権限が要る。
@@ -16,7 +18,7 @@ registerとunregisterには、管理者の権限が要る。
 [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'High')]
 param(
     [Parameter(Mandatory)]
-    [ValidateSet('register', 'unregister', 'enable', 'disable', 'check')]
+    [ValidateSet('register', 'unregister', 'enable', 'disable', 'use-small', 'use-xsmall', 'check')]
     [string]$Action
 )
 
@@ -48,7 +50,7 @@ $Architectures = @(
 )
 $ServiceName = 'aun_windows.dll'
 $ModelName = 'aun_model.exe'
-$Placed = $Architectures.Entry + $ServiceName + 'aun_windows32.dll' + 'aun.dict' + 'meanings.tsv' + $ModelName + 'model.gguf' + 'licenses'
+$Placed = $Architectures.Entry + $ServiceName + 'aun_windows32.dll' + 'aun.dict' + 'meanings.tsv' + $ModelName + 'model.gguf' + 'model-small.gguf' + 'licenses'
 $ModelTask = 'aun-model'
 $UserTask = 'aun-user'
 # 解除したときに使用中だったものの置き場所。
@@ -214,6 +216,16 @@ function Stop-Model {
     }
 }
 
+# aun_model.exeが、問い合わせのたびに読む。
+function Set-Model([string]$Name) {
+    $key = "Registry::HKEY_USERS\$(Get-SignedInUser)\Software\aun"
+    if (-not (Test-Path -LiteralPath $key)) {
+        New-Item -Path $key | Out-Null
+    }
+    Set-ItemProperty -LiteralPath $key -Name 'Model' -Value $Name
+    "小型AIモデルを$($Name)にしました。"
+}
+
 function Enable-Aun {
     Set-InputTip
 }
@@ -221,8 +233,10 @@ function Enable-Aun {
 function Disable-Aun {
     Set-InputTip -Remove
     # TSFの解除では、一覧の設定が残る。
-    if (Test-Path -LiteralPath $UserKey) {
-        Remove-Item -LiteralPath $UserKey -Recurse
+    foreach ($key in $UserKey, 'HKCU:\Software\aun') {
+        if (Test-Path -LiteralPath $key) {
+            Remove-Item -LiteralPath $key -Recurse
+        }
     }
 }
 
@@ -394,6 +408,8 @@ switch ($Action) {
     'check' { }
     'enable' { exit [int](-not (Enable-Aun)) }
     'disable' { exit [int](-not (Disable-Aun)) }
+    'use-small' { Set-Model 'small'; exit }
+    'use-xsmall' { Set-Model 'xsmall'; exit }
     default {
         Assert-Administrator
         if (-not $PSCmdlet.ShouldProcess($env:COMPUTERNAME, "aunの$Action")) {

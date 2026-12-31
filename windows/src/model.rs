@@ -36,7 +36,6 @@ use windows::Win32::System::Threading::{
 };
 use windows_core::{Error, HSTRING, PCWSTR, PWSTR, Result};
 
-pub const MODEL_FILE: &str = "model.gguf";
 /// 同時に受け付ける数。1つが返事を待っている間も、ほかのアプリを受け付ける。
 const LISTENERS: u32 = 8;
 const MAX_MESSAGE: usize = 64 * 1024;

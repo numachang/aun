@@ -86,6 +86,30 @@ Windows 11 24H2以降のサンドボックスには、[メモ帳とターミナ�
 
 Microsoft IMEはそのまま残ります。Windowsキー＋スペースで切り替えます。
 
+### モデルを選ぶ
+
+標準の小型AIモデルはxsmallです。smallは同音異義語に強い代わりに、メモリを約440MB使い（xsmallは約120MB）、答えも遅くなります。150ミリ秒に間に合わなかったときは、辞書だけの変換になります。
+
+smallに変える。ふつうのPowerShellで実行でき、次に打つ文から変わる:
+
+```powershell
+.\setup.ps1 use-small
+```
+
+xsmallに戻す:
+
+```powershell
+.\setup.ps1 use-xsmall
+```
+
+インストーラーで入れたときは、次のように実行します。
+
+```powershell
+powershell -ExecutionPolicy Bypass -File "C:\Program Files\aun\setup\setup.ps1" use-small
+```
+
+選んだものは、新しい版に入れ替えても残り、解除すると消えます。
+
 ### 打てない欄を調べる
 
 キーを素通しにした理由を見られる版を作って、登録します。
