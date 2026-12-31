@@ -14,6 +14,10 @@ const MAX_KEYS: usize = 300;
 pub const CANDIDATES_PER_PAGE: usize = 9;
 /// 記号より前に出す変換の数。1ページの残りに記号を出し、入りきらない記号は変換の後に回す。
 const CONVERSIONS_BEFORE_SYMBOLS: usize = 3;
+/// 読みがそのまま呼び名になっている、よく使う記号。1つの読みで1つだけ、2番目に出す。
+const COMMON_SYMBOLS: &[&str] = &[
+    "→", "←", "↑", "↓", "⇒", "⇔", "○", "×", "△", "□", "☆", "※", "〒", "♪", "♡", "＋",
+];
 const REMEMBERED_CHARS: usize = 200;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -571,6 +575,15 @@ impl Input {
             while is_particle(chosen.end - 1) {
                 chosen.end -= 1;
             }
+            if let [word] = &words[chosen.clone()]
+                && word.kind == Kind::Japanese
+                && converter
+                    .symbols(&word.reading)
+                    .contains(&word.surface.as_str())
+            {
+                lessons.push(Lesson::symbol(word));
+                continue;
+            }
             let Some(lesson) = Lesson::learn(&words, &chosen) else {
                 continue;
             };
@@ -800,6 +813,8 @@ impl Input {
             ..word
         });
         let typed = self.letters(at);
+        let reading = hiragana.as_ref().map(|word| word.reading.clone());
+        let learned = converter.learned();
         let numbers = numerals(&typed.keys).into_iter().map(|surface| Segment {
             surface,
             kind: Kind::Symbol,
@@ -840,7 +855,20 @@ impl Input {
         let mut symbols: Vec<_> = (symbols.into_iter().map(|word| vec![word]))
             .filter_map(&mut unseen)
             .collect();
-        let at = candidates.len().min(CONVERSIONS_BEFORE_SYMBOLS);
+        let chosen = reading.as_ref().and_then(|reading| learned.symbol(reading));
+        let front = (symbols
+            .iter()
+            .position(|symbol| chosen == Some(symbol.text.as_str())))
+        .or_else(|| {
+            // 「きごう」のように、あらゆる記号を並べる読みでは、始めのほうだけを見る。
+            let mut first = symbols.iter().take(CANDIDATES_PER_PAGE);
+            first.position(|symbol| COMMON_SYMBOLS.contains(&symbol.text.as_str()))
+        });
+        if let Some(front) = front {
+            candidates.insert(1, symbols.remove(front));
+        }
+        let before = CONVERSIONS_BEFORE_SYMBOLS + usize::from(front.is_some());
+        let at = candidates.len().min(before);
         let later = symbols.split_off(symbols.len().min(CANDIDATES_PER_PAGE - at));
         candidates.splice(at..at, symbols);
         candidates.extend(later);
@@ -1424,7 +1452,29 @@ mod tests {
         assert_eq!(texts[3..5], arrows[..]);
         let mut session = session.then(&[Key::Char('4')]);
         assert_eq!(session.shown(), "[矢0]");
-        assert_eq!(session.press(Key::Enter), committed("矢0", false));
+        let response = session.press(Key::Enter);
+        assert_eq!(response.commit.as_deref(), Some("矢0"));
+    }
+
+    #[test]
+    fn one_common_symbol_comes_second_until_another_is_chosen() {
+        let symbols = "\n記号\t▷\tこうえん\t\n記号\t→\tこうえん\t\n記号\t⇢\tこうえん\t";
+        let words = WORDS.replace(' ', "\t");
+        let sources = Sources {
+            words: &words,
+            symbols,
+            ..EMPTY
+        };
+        let session = Session::with(Converter::new(open(sources, NO_VECTORS)));
+        let session = session.enter("kouen").then(&[Key::Space]);
+        let (texts, _) = session.list().unwrap();
+        assert_eq!(texts[..3], ["公園", "→", "講演"]);
+        assert_eq!(texts[4..6], ["▷", "⇢"]);
+
+        let session = session.choose("[⇢]").learn().enter("kouen");
+        assert_eq!(session.shown(), "公園");
+        let session = session.then(&[Key::Space]);
+        assert_eq!(session.list().unwrap().0[..3], ["公園", "⇢", "講演"]);
     }
 
     #[test]

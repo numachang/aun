@@ -37,7 +37,12 @@ pub struct Lesson(Change);
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum Change {
-    Learn { word: Word, sites: Vec<Site> },
+    Learn {
+        word: Word,
+        sites: Vec<Site>,
+    },
+    /// 記号は、候補の並びだけを変える。
+    Symbol(Word),
     Forget(Word),
 }
 
@@ -46,6 +51,7 @@ enum Change {
 pub struct Learned {
     japanese: BTreeMap<String, Choices>,
     english: BTreeMap<String, Choices>,
+    symbols: BTreeMap<String, String>,
 }
 
 /// 1つの読みで選んだ語。
@@ -133,6 +139,14 @@ impl Site {
 }
 
 impl Lesson {
+    pub(crate) fn symbol(word: &Segment) -> Self {
+        Self(Change::Symbol(Word {
+            kind: word.kind,
+            reading: word.reading.clone(),
+            surface: word.surface.clone(),
+        }))
+    }
+
     /// `chosen`は、`words`のうち使う人が直したところ。
     pub(crate) fn learn(words: &[Segment], chosen: &Range<usize>) -> Option<Self> {
         Some(Self(Change::Learn {
@@ -143,8 +157,16 @@ impl Lesson {
 }
 
 impl Learned {
+    /// 記録は書き換えられるので、使う側で、その読みの記号かを確かめる。
+    pub(crate) fn symbol(&self, reading: &str) -> Option<&str> {
+        self.symbols.get(reading).map(String::as_str)
+    }
+
     pub fn apply(&mut self, lesson: Lesson) {
         match lesson.0 {
+            Change::Symbol(word) => {
+                self.symbols.insert(word.reading, word.surface);
+            }
             // 記録は書き換えられるので、読んだものも確かめる。
             Change::Learn { word, .. } | Change::Forget(word) if !word.is_sound() => {}
             Change::Learn { word, sites } => {
