@@ -4,6 +4,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::mem::ManuallyDrop;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -12,6 +13,7 @@ use std::thread;
 use aun::{Converter, Dictionary, MeaningEntry, Meanings, Sources};
 use aun_windows::advisor::{Advisor, Model};
 use aun_windows::guard::Bound;
+use aun_windows::lessons::LessonFile;
 use aun_windows::service::TextService;
 use windows::Win32::Foundation::*;
 use windows::Win32::System::Com::*;
@@ -64,21 +66,42 @@ fn converter(is_broken: Arc<AtomicBool>) -> &'static Converter {
 }
 
 pub fn run(test: impl FnOnce(&mut App) + Send + 'static) {
-    run_with(|is_broken| Some(converter(is_broken)), None, test);
+    run_with(|is_broken| Some(converter(is_broken)), None, None, test);
+}
+
+pub fn run_with_lessons(
+    model: impl Model + 'static,
+    file: PathBuf,
+    test: impl FnOnce(&mut App) + Send + 'static,
+) {
+    let advisor = Box::leak(Box::new(Advisor::new(model)));
+    let lessons = Box::leak(Box::new(LessonFile::new(file)));
+    run_with(
+        |is_broken| Some(converter(is_broken)),
+        Some(advisor),
+        Some(lessons),
+        test,
+    );
 }
 
 pub fn run_with_model(model: impl Model + 'static, test: impl FnOnce(&mut App) + Send + 'static) {
     let advisor = Box::leak(Box::new(Advisor::new(model)));
-    run_with(|is_broken| Some(converter(is_broken)), Some(advisor), test);
+    run_with(
+        |is_broken| Some(converter(is_broken)),
+        Some(advisor),
+        None,
+        test,
+    );
 }
 
 pub fn run_without_dictionary(test: impl FnOnce(&mut App) + Send + 'static) {
-    run_with(|_| None, None, test);
+    run_with(|_| None, None, None, test);
 }
 
 fn run_with(
     converter: impl FnOnce(Arc<AtomicBool>) -> Option<&'static Converter> + Send + 'static,
     advisor: Option<&'static Advisor>,
+    lessons: Option<&'static LessonFile>,
     test: impl FnOnce(&mut App) + Send + 'static,
 ) {
     let result = thread::spawn(move || {
@@ -88,6 +111,7 @@ fn run_with(
         test(&mut App::new(
             converter(is_broken.clone()),
             advisor,
+            lessons,
             is_broken,
         ));
     })
@@ -139,6 +163,7 @@ impl App {
     fn new(
         converter: Option<&'static Converter>,
         advisor: Option<&'static Advisor>,
+        lessons: Option<&'static LessonFile>,
         is_broken: Arc<AtomicBool>,
     ) -> Self {
         unsafe {
@@ -148,7 +173,8 @@ impl App {
             (manager.cast::<ITfThreadMgrEx>().unwrap())
                 .ActivateEx(&mut client, TF_TMAE_NOACTIVATETIP)
                 .unwrap();
-            let service: ITfTextInputProcessorEx = TextService::new(converter, advisor).into();
+            let service: ITfTextInputProcessorEx =
+                TextService::new(converter, advisor, lessons).into();
             let field = Field::new(&manager, client);
             manager.SetFocus(&field.document).unwrap();
             let app = Self {

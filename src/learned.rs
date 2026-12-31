@@ -1,0 +1,272 @@
+use std::collections::BTreeMap;
+use std::ops::{Bound, Range};
+
+use serde::{Deserialize, Serialize};
+
+use crate::convert::{Kind, Segment};
+use crate::topic::is_hiragana;
+
+/// これより長いものは覚えない。文章を残さないため。
+const MAX_READING_CHARS: usize = 16;
+const MAX_SITE_KEYS: usize = 24;
+
+/// 使う人が直した語。
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+struct Word {
+    kind: Kind,
+    /// 日本語はかな、英字は打鍵。
+    reading: String,
+    surface: String,
+}
+
+/// 語を直した場所。隣の、ひらがなだけでない語までの打鍵で表す。
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Site {
+    After(String),
+    Before(String),
+    /// どちらの隣にもそういう語がないので、入力全体で見分ける。
+    Between(String, String),
+}
+
+/// 直した操作から覚えること。
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(transparent)]
+pub struct Lesson(Change);
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Change {
+    Learn { word: Word, sites: Vec<Site> },
+    Forget(Word),
+}
+
+/// 直した操作から覚えた語。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Learned {
+    japanese: BTreeMap<String, Choices>,
+    english: BTreeMap<String, Choices>,
+}
+
+/// 1つの読みで選んだ語。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Choices {
+    latest: String,
+    /// `latest`を続けて選んだ回数。
+    times: u8,
+    /// 後ろほど新しい。
+    sites: Vec<(Site, String)>,
+}
+
+pub(crate) enum Strength {
+    /// 直したときと同じ場所にある。
+    SameSite,
+    /// ほかの場所で、続けて選んだ回数。
+    Times(u8),
+}
+
+pub(crate) struct Choice<'a> {
+    pub reading: &'a str,
+    pub surface: &'a str,
+    pub strength: Strength,
+}
+
+impl Word {
+    /// `words`をまとめて1語にする。覚えると害が大きいものは`None`。
+    fn joined(words: &[Segment]) -> Option<Self> {
+        let kind = words.first()?.kind;
+        let is_learnable = matches!(kind, Kind::Japanese | Kind::English)
+            && words.iter().all(|word| word.kind == kind);
+        let text = |part: fn(&Segment) -> &str| words.iter().map(part).collect::<String>();
+        let word = Self {
+            kind,
+            reading: text(|word| &word.reading),
+            surface: text(|word| &word.surface),
+        };
+        (is_learnable && word.is_sound()).then_some(word)
+    }
+
+    /// 1文字の読みは助詞に多く、どの文にも出るので、覚えない。
+    fn is_sound(&self) -> bool {
+        let is_letters = |text: &str| !text.is_empty() && text.chars().all(|c| c.is_alphabetic());
+        (2..=MAX_READING_CHARS).contains(&self.reading.chars().count())
+            && is_letters(&self.reading)
+            && is_letters(&self.surface)
+    }
+}
+
+impl Site {
+    fn of(words: &[Segment], at: &Range<usize>) -> Vec<Self> {
+        let is_content = |word: &Segment| {
+            matches!(word.kind, Kind::Japanese | Kind::English)
+                && !word.surface.chars().all(is_hiragana)
+        };
+        let keys = |words: &[Segment]| words.iter().map(|w| w.keys.as_str()).collect::<String>();
+        let (before, after) = (&words[..at.start], &words[at.end..]);
+        let content_before = before.iter().rposition(is_content);
+        let content_after = after.iter().position(is_content);
+        let mut sites = Vec::new();
+        sites.extend(content_before.map(|at| Self::After(keys(&before[at..]))));
+        sites.extend(content_after.map(|at| Self::Before(keys(&after[..=at]))));
+        if sites.is_empty() {
+            sites.push(Self::Between(keys(before), keys(after)));
+        }
+        sites.retain(|site| site.len() <= MAX_SITE_KEYS);
+        sites
+    }
+
+    fn len(&self) -> usize {
+        match self {
+            Self::After(keys) | Self::Before(keys) => keys.len(),
+            Self::Between(before, after) => before.len() + after.len(),
+        }
+    }
+
+    fn matches(&self, keys: &str, word: &Range<usize>) -> bool {
+        let (before, after) = (&keys[..word.start], &keys[word.end..]);
+        match self {
+            Self::After(keys) => before.ends_with(keys),
+            Self::Before(keys) => after.starts_with(keys),
+            Self::Between(all_before, all_after) => before == all_before && after == all_after,
+        }
+    }
+}
+
+impl Lesson {
+    /// `chosen`は、`words`のうち使う人が直したところ。
+    pub(crate) fn learn(words: &[Segment], chosen: &Range<usize>) -> Option<Self> {
+        Some(Self(Change::Learn {
+            word: Word::joined(&words[chosen.clone()])?,
+            sites: Site::of(words, chosen),
+        }))
+    }
+}
+
+impl Learned {
+    pub fn apply(&mut self, lesson: Lesson) {
+        match lesson.0 {
+            // 記録は書き換えられるので、読んだものも確かめる。
+            Change::Learn { word, .. } | Change::Forget(word) if !word.is_sound() => {}
+            Change::Learn { word, sites } => {
+                let choices = self.words_mut(word.kind).entry(word.reading).or_default();
+                if choices.latest != word.surface {
+                    choices.latest.clone_from(&word.surface);
+                    choices.times = 0;
+                }
+                choices.times = choices.times.saturating_add(1);
+                choices.sites.retain(|(known, _)| !sites.contains(known));
+                let sites = sites.into_iter();
+                choices
+                    .sites
+                    .extend(sites.map(|site| (site, word.surface.clone())));
+            }
+            Change::Forget(word) => {
+                let words = self.words_mut(word.kind);
+                if let Some(choices) = words.get_mut(&word.reading) {
+                    if choices.latest == word.surface {
+                        choices.times = 0;
+                    }
+                    choices
+                        .sites
+                        .retain(|(_, surface)| *surface != word.surface);
+                    if choices.times == 0 && choices.sites.is_empty() {
+                        words.remove(&word.reading);
+                    }
+                }
+            }
+        }
+    }
+
+    /// 覚えた語と違う読みや種類に直されたら、それを忘れる。
+    pub(crate) fn forget(&self, replaced: &Segment, lesson: &Lesson) -> Option<Lesson> {
+        let old = Word::joined(std::slice::from_ref(replaced))?;
+        let is_same_reading = matches!(&lesson.0, Change::Learn { word, .. }
+            if word.kind == old.kind && word.reading == old.reading);
+        let choices = self.words(old.kind).get(&old.reading)?;
+        let mut at_sites = choices.sites.iter().map(|(_, surface)| surface);
+        let is_learned = (choices.times > 0 && choices.latest == old.surface)
+            || at_sites.any(|surface| *surface == old.surface);
+        (is_learned && !is_same_reading).then_some(Lesson(Change::Forget(old)))
+    }
+
+    /// 読みが`prefix`で始まる語があるか。
+    pub(crate) fn has_prefix(&self, kind: Kind, prefix: &str) -> bool {
+        let from = (Bound::Included(prefix), Bound::Unbounded);
+        let mut after = self.words(kind).range::<str, _>(from);
+        (after.next()).is_some_and(|(reading, _)| reading.starts_with(prefix))
+    }
+
+    /// `keys`の`at`を`reading`と読むときに、選ばれやすくする語。
+    pub(crate) fn choice(
+        &self,
+        kind: Kind,
+        reading: &str,
+        keys: &str,
+        at: &Range<usize>,
+    ) -> Option<Choice<'_>> {
+        let (reading, choices) = self.words(kind).get_key_value(reading)?;
+        let mut newest_first = choices.sites.iter().rev();
+        let here = newest_first.find(|(site, _)| site.matches(keys, at));
+        let (surface, strength) = match here {
+            Some((_, surface)) => (surface, Strength::SameSite),
+            None => (&choices.latest, Strength::Times(choices.times)),
+        };
+        Some(Choice {
+            reading,
+            surface,
+            strength,
+        })
+    }
+
+    fn words(&self, kind: Kind) -> &BTreeMap<String, Choices> {
+        match kind {
+            Kind::English => &self.english,
+            _ => &self.japanese,
+        }
+    }
+
+    fn words_mut(&mut self, kind: Kind) -> &mut BTreeMap<String, Choices> {
+        match kind {
+            Kind::English => &mut self.english,
+            _ => &mut self.japanese,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lesson(line: &str) -> Lesson {
+        serde_json::from_str(line).unwrap()
+    }
+
+    #[test]
+    fn a_lesson_is_one_readable_line() {
+        let segment = |keys: &str, reading: &str, surface: &str| Segment {
+            keys: keys.to_owned(),
+            reading: reading.to_owned(),
+            surface: surface.to_owned(),
+            kind: Kind::Japanese,
+        };
+        let words = [
+            segment("kyouju", "きょうじゅ", "教授"),
+            segment("no", "の", "の"),
+            segment("kouen", "こうえん", "講演"),
+        ];
+        let learned = Lesson::learn(&words, &(2..3)).unwrap();
+        let line = r#"{"learn":{"word":{"kind":"japanese","reading":"こうえん","surface":"講演"},"sites":[{"after":"kyoujuno"}]}}"#;
+        assert_eq!(serde_json::to_string(&learned).unwrap(), line);
+        assert_eq!(lesson(line), learned);
+    }
+
+    #[test]
+    fn a_rewritten_record_cannot_add_text_that_would_not_be_learned() {
+        for surface in [r"講演\n", "rm -rf", "", "①", r"\u0007"] {
+            let line = r#"{"learn":{"word":{"kind":"japanese","reading":"こうえん","surface":"X"},"sites":[]}}"#;
+            let mut learned = Learned::default();
+            learned.apply(lesson(&line.replace('X', surface)));
+            assert_eq!(learned, Learned::default(), "{surface}");
+        }
+    }
+}

@@ -110,6 +110,22 @@ powershell -ExecutionPolicy Bypass -File "C:\Program Files\aun\setup\setup.ps1" 
 
 選んだものは、新しい版に入れ替えても残り、解除すると消えます。
 
+### 覚えた語を見る、消す
+
+直した語は、`%LOCALAPPDATA%\aun\learned.jsonl`に、1行に1つずつ残ります。aunがネットワークに送ることはありません。登録を解除しても、このファイルは残ります。
+
+見る:
+
+```powershell
+notepad "$env:LOCALAPPDATA\aun\learned.jsonl"
+```
+
+1つだけ忘れさせるときは、その行を消して保存します。すべて忘れさせるときは、ファイルを消します。どちらも、次に打ち始めたときから効きます。
+
+```powershell
+Remove-Item "$env:LOCALAPPDATA\aun\learned.jsonl"
+```
+
 ### 打てない欄を調べる
 
 キーを素通しにした理由を見られる版を作って、登録します。
@@ -146,6 +162,7 @@ powershell -ExecutionPolicy Bypass -File "C:\Program Files\aun\setup\setup.ps1" 
 | 記号の幅 | `insuto-`、`ashita(kinyou)`、`snowflake(kaisha)`と打つ | 「インストー」「明日（金曜）」「Snowflake(会社)」になる |
 | 候補の意味 | `hayai`と打ち、Spaceで「早い」と「速い」を選ぶ | 一覧の右に、選んだ候補の意味が出る。候補を変えても、一覧は動かない |
 | 小型AIモデル | `kakusinganai`と打ち、手を止める | 少し後に、「革新がない」が「確信がない」に変わる |
+| 覚える | `kyoujunokouen`と打ち、「講演」と「公園」のうち、始めに出なかったほうを選んで確定する。別のアプリでもう一度打つ | 選んだほうが、始めから出る |
 | 消す | `eikyou`と打ち、Backspaceを1回ずつ押す | 「影響」「えいきょ」「えい」「え」と、かなが1つずつ消える |
 | 直す | Shift＋←→、F6〜F10、Esc | [キー操作](spec.md#キー操作)のとおりに動く |
 | 止める | 半角/全角キー | 押すたびに、aunが止まる、動く |

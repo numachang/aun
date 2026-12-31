@@ -4,9 +4,9 @@ use std::sync::{Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use aun::{Comparison, Conversion, Converter, Question};
+use aun::{Conversion, Converter, Question};
 use aun_windows::advisor::{InstalledModel, Model};
-use aun_windows::model::{Connection, serve};
+use aun_windows::model::{Connection, Request, serve};
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Security::Authorization::ConvertStringSidToSidW;
 use windows::Win32::Security::{
@@ -179,15 +179,18 @@ fn the_input_can_end_while_the_model_is_asked() {
     }
 }
 
-fn pipe(name: &str) -> String {
+pub fn pipe(name: &str) -> String {
     format!(r"\\.\pipe\aun-test-{}-{name}", std::process::id())
 }
 
-fn this_folder() -> std::path::PathBuf {
+pub fn this_folder() -> std::path::PathBuf {
     (std::env::current_exe().unwrap().parent().unwrap()).to_owned()
 }
 
-fn start(name: &str, choose: fn(&Comparison) -> Option<usize>) -> String {
+pub fn start(
+    name: &str,
+    choose: impl Fn(Request) -> Option<usize> + Send + Sync + 'static,
+) -> String {
     let name = pipe(name);
     let served = name.clone();
     let server = thread::spawn(move || serve(&served, choose).unwrap());

@@ -4,6 +4,7 @@ use std::ops::Range;
 
 use crate::convert::{Conversion, Converter, Fixed, Kind, Segment, is_bracket, wide_symbol};
 use crate::form::{Form, cases, numerals};
+use crate::learned::Lesson;
 use crate::romaji::{kana_ends, keep_last_tsu, read, without_last_kana};
 use crate::topic::is_hiragana;
 
@@ -39,16 +40,20 @@ pub enum Key {
 pub struct Response {
     /// アプリに書き込む文字列。
     pub commit: Option<String>,
+    /// 確定するまでに使う人が直した語。
+    pub lessons: Vec<Lesson>,
     /// 同じキーをアプリにも渡す。
     pub pass_key: bool,
 }
 
 const USED: Response = Response {
     commit: None,
+    lessons: Vec::new(),
     pass_key: false,
 };
 const PASSED: Response = Response {
     commit: None,
+    lessons: Vec::new(),
     pass_key: true,
 };
 
@@ -331,8 +336,8 @@ fn typing(converter: &Converter, mut input: Input, key: Key) -> (State, Response
             input.solve(converter);
         }
         Key::Escape => return (State::Empty, USED),
-        Key::Enter => return (State::Empty, commit(input.text(), false)),
-        Key::Char(_) | Key::Other => return (State::Empty, commit(input.text(), true)),
+        Key::Enter => return (State::Empty, input.commit(converter, false)),
+        Key::Char(_) | Key::Other => return (State::Empty, input.commit(converter, true)),
         Key::Right | Key::ShiftLeft | Key::ShiftRight | Key::Delete => {}
     }
     (State::Typing(input), USED)
@@ -364,7 +369,7 @@ fn choosing(
                 choice.focus_on(input.rewrite(converter, choice.focus, words));
             }
         }
-        Key::Enter => return (State::Empty, commit(input.text(), false)),
+        Key::Enter => return (State::Empty, input.commit(converter, false)),
         Key::Escape => {
             input.fixed = choice.restore;
             input.solve(converter);
@@ -377,7 +382,7 @@ fn choosing(
             };
             choice.select(converter, &mut input, at);
         }
-        Key::Other => return (State::Empty, commit(input.text(), true)),
+        Key::Other => return (State::Empty, input.commit(converter, true)),
         Key::Delete => {}
     }
     (State::Choosing(input, choice), USED)
@@ -394,19 +399,21 @@ fn append(converter: &Converter, mut input: Input, key: char) -> (State, Respons
 
 fn commit_and_start(converter: &Converter, input: Input, key: char) -> (State, Response) {
     let text = input.text();
+    let lessons = input.lessons(converter);
     // 確定する文字列は、まだアプリに書かれていない。
     let context = || recent(input.context + &text);
     let continues = starts_input(key) || wide_symbol(key).is_some();
     let next = continues.then(|| first_input(converter, context, key));
     match next.flatten() {
-        Some(next) => (State::Typing(next), commit(text, false)),
-        None => (State::Empty, commit(text, true)),
+        Some(next) => (State::Typing(next), commit(text, lessons, false)),
+        None => (State::Empty, commit(text, lessons, true)),
     }
 }
 
-fn commit(text: String, pass_key: bool) -> Response {
+fn commit(text: String, lessons: Vec<Lesson>, pass_key: bool) -> Response {
     Response {
         commit: Some(text),
+        lessons,
         pass_key,
     }
 }
@@ -525,6 +532,55 @@ impl Input {
 
     fn text(&self) -> String {
         self.phrases.iter().map(|p| p.text.as_str()).collect()
+    }
+
+    fn commit(&self, converter: &Converter, pass_key: bool) -> Response {
+        commit(self.text(), self.lessons(converter), pass_key)
+    }
+
+    /// 使う人が直したところを、直さなかったときの変換と比べる。
+    fn lessons(&self, converter: &Converter) -> Vec<Lesson> {
+        if self.fixed.is_empty() {
+            return Vec::new();
+        }
+        let untouched = converter.convert_fixed(&self.context, &self.keys, &[]);
+        let untouched = untouched.expect("打鍵には、表示できるASCIIしか入れない");
+        let untouched = with_advice(untouched.segments, &self.advice, &[]);
+        let phrases = self.phrases.iter();
+        let words: Vec<_> = phrases.flat_map(|phrase| phrase.words.clone()).collect();
+        let (old, new) = (spans(&untouched), spans(&words));
+        let is_same = |at: usize| old.contains(&new[at]);
+        let is_particle = |at: usize| is_same(at) && words[at].surface.chars().all(is_hiragana);
+        let learned = converter.learned();
+        let mut lessons = Vec::new();
+        for Fixed { keys, .. } in &self.fixed {
+            let is_inside =
+                |(at, _): &(Range<usize>, _)| keys.start <= at.start && at.end <= keys.end;
+            let first = new.iter().position(is_inside);
+            let last = new.iter().rposition(is_inside);
+            let (Some(first), Some(last)) = (first, last) else {
+                continue;
+            };
+            let mut chosen = first..last + 1;
+            if chosen.clone().all(is_same) {
+                continue;
+            }
+            while is_particle(chosen.start) {
+                chosen.start += 1;
+            }
+            while is_particle(chosen.end - 1) {
+                chosen.end -= 1;
+            }
+            let Some(lesson) = Lesson::learn(&words, &chosen) else {
+                continue;
+            };
+            let keys = new[chosen.start].0.start..new[chosen.end - 1].0.end;
+            let replaced =
+                (old.iter()).filter(|(at, _)| at.start < keys.end && keys.start < at.end);
+            lessons.extend(replaced.filter_map(|(_, word)| learned.forget(word, &lesson)));
+            lessons.push(lesson);
+        }
+        lessons
     }
 
     fn last_focus(&self) -> usize {
@@ -880,6 +936,17 @@ fn with_advice(mut words: Vec<Segment>, advice: &[Fixed], fixed: &[Fixed]) -> Ve
     words
 }
 
+fn spans(words: &[Segment]) -> Vec<(Range<usize>, &Segment)> {
+    let mut end = 0;
+    let mut spans = Vec::new();
+    for word in words {
+        let start = end;
+        end += word.keys.len();
+        spans.push((start..end, word));
+    }
+    spans
+}
+
 fn within(words: Vec<Segment>, keys: &Range<usize>) -> Vec<Segment> {
     let mut at = 0;
     words
@@ -1052,7 +1119,7 @@ mod tests {
     }
 
     fn committed(text: &str, pass_key: bool) -> Response {
-        commit(text.to_owned(), pass_key)
+        commit(text.to_owned(), Vec::new(), pass_key)
     }
 
     #[test]
@@ -1596,7 +1663,147 @@ mod tests {
     #[test]
     fn enter_only_commits_letters_made_by_a_function_key() {
         let mut typed = session("make").then(&[Key::To(Form::Letters)]);
-        assert_eq!(typed.press(Key::Enter), commit("make".to_owned(), false));
+        let response = typed.press(Key::Enter);
+        assert_eq!(response.commit.as_deref(), Some("make"));
+        assert!(!response.pass_key);
+    }
+
+    /// 「講演」は、離れた場所では「公園」に負けるコストにする。
+    fn learner() -> Session {
+        let words = WORDS.replace("3200 講演", "4500 講演");
+        Session::with(converter_with(&words, "", NO_VECTORS))
+    }
+
+    impl Session {
+        /// 確定して、直したことを覚える。
+        fn learn(mut self) -> Self {
+            let lessons = self.press(Key::Enter).lessons;
+            self.converter.learn(lessons);
+            self
+        }
+
+        fn choose(mut self, shown: &str) -> Self {
+            for _ in 0..self.list().map_or(0, |(texts, _)| texts.len()) {
+                if self.shown() == shown {
+                    return self;
+                }
+                self = self.then(&[Key::Down]);
+            }
+            panic!("候補にない: {shown}");
+        }
+
+        fn retyped(self, keys: &str) -> (Self, String) {
+            let session = self.enter(keys);
+            let shown = session.shown();
+            (session.then(&[Key::Escape]), shown)
+        }
+    }
+
+    #[test]
+    fn a_corrected_word_wins_in_the_same_place_and_not_everywhere() {
+        let session = learner().enter("kouendehanasu");
+        assert_eq!(session.shown(), "公園で|話す");
+        let session = session.then(&[Key::Space, Key::Down]);
+        assert_eq!(session.shown(), "[講演で]|話す");
+        let (session, shown) = session.learn().retyped("kouendehanasu");
+        assert_eq!(shown, "講演で|話す");
+        let (session, shown) = session.retyped("watashihakouen");
+        assert_eq!(shown, "私は|公園");
+        let (_, shown) = session.retyped("kouen");
+        assert_eq!(shown, "公園");
+    }
+
+    #[test]
+    fn a_correction_favors_a_close_candidate_in_other_places_too() {
+        let session = session("kouendehanasu").then(&[Key::Space, Key::Down]);
+        let (_, shown) = session.learn().retyped("watashihakouen");
+        assert_eq!(shown, "私は|講演");
+    }
+
+    #[test]
+    fn choosing_a_word_in_several_places_makes_it_win_everywhere() {
+        let choose_lecture = |session: Session, keys: &str, shown: &str| {
+            let session = session.enter(keys).then(&[Key::Left, Key::Space]);
+            session.choose(shown).learn()
+        };
+        let session = choose_lecture(learner(), "watashihakouen", "私は|[講演]");
+        let (session, shown) = session.retyped("kyoujunokouen");
+        assert_eq!(shown, "教授の|公園");
+        let session = choose_lecture(session, "kyoujunokouen", "教授の|[講演]");
+        let (session, shown) = session.retyped("makenokouen");
+        assert_eq!(shown, "負けの|講演");
+        let session = session.enter("hanasukouen").then(&[Key::Left, Key::Space]);
+        let session = session.choose("話す|[公園]").learn();
+        assert_eq!(session.retyped("makenokouen").1, "負けの|公園");
+    }
+
+    #[test]
+    fn a_chosen_case_is_kept_even_without_japanese() {
+        let session = Session::new().enter("snowflake");
+        assert_eq!(session.shown(), "snowflake");
+        let session = session.then(&[Key::To(Form::Letters); 3]);
+        assert_eq!(session.shown(), "Snowflake");
+        assert_eq!(session.learn().retyped("snowflake").1, "Snowflake");
+    }
+
+    #[test]
+    fn the_newest_correction_replaces_the_older_one() {
+        let session = learner().enter("kouendehanasu");
+        let session = session.then(&[Key::Space, Key::Down]).learn();
+        let session = session.enter("kouendehanasu");
+        let session = session.then(&[Key::Space]).choose("[公園で]|話す");
+        let (_, shown) = session.learn().retyped("kouendehanasu");
+        assert_eq!(shown, "公園で|話す");
+    }
+
+    #[test]
+    fn letters_chosen_over_kana_are_learned_until_kana_is_chosen_again() {
+        let session = Session::new().enter("make").then(&[Key::To(Form::Letters)]);
+        let session = session.learn().enter("make");
+        assert_eq!(session.shown(), "make");
+        let session = session.then(&[Key::ShiftSpace]).choose("[負け]");
+        let (_, shown) = session.learn().retyped("make");
+        assert_eq!(shown, "負け");
+    }
+
+    #[test]
+    fn a_word_missing_from_the_dictionary_is_learned_as_one_word() {
+        let session = session("kemuri").then(&[Key::To(Form::Katakana)]);
+        let (_, shown) = session.learn().retyped("watashihakemuri");
+        assert_eq!(shown, "私は|ケムリ");
+    }
+
+    #[test]
+    fn only_what_the_user_changed_is_learned() {
+        let lessons = |mut session: Session| session.press(Key::Enter).lessons;
+        assert_eq!(lessons(session("kouendehanasu")), []);
+        assert_eq!(lessons(session("kouendehanasu").then(&[Key::Space])), []);
+        let returned = [Key::Space, Key::Down, Key::Up];
+        assert_eq!(lessons(session("kouendehanasu").then(&returned)), []);
+        let undone = [Key::Space, Key::Down, Key::Escape];
+        assert_eq!(lessons(session("kouendehanasu").then(&undone)), []);
+
+        let mut chosen = session("kouendehanasu").then(&[Key::Space, Key::Down]);
+        assert_eq!(chosen.press(Key::Other).lessons.len(), 1);
+        let mut chosen = session("kouendehanasu").then(&[Key::Space, Key::Down]);
+        assert_eq!(chosen.press(Key::Char('a')).lessons.len(), 1);
+    }
+
+    #[test]
+    fn numbers_one_kana_and_long_text_are_not_learned() {
+        let katakana = &[Key::To(Form::Katakana)];
+        let long = "kouen".repeat(5);
+        for (keys, changes) in [
+            ("12", &[Key::Space, Key::Down][..]),
+            ("no", katakana),
+            (&long, katakana),
+        ] {
+            let mut session = session(keys);
+            let before = session.shown();
+            session = session.then(changes);
+            assert_ne!(session.shown(), before, "{keys}");
+            assert_eq!(session.press(Key::Enter).lessons, [], "{keys}");
+        }
     }
 
     #[test]

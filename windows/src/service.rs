@@ -16,6 +16,7 @@ use crate::attributes::{self, Attributes};
 use crate::document::{Document, FieldKind, compartment, edit, edit_now, is_disabled, is_set, set};
 use crate::guard::{Bound, Guard, catch};
 use crate::keys::{Switch, pressed, switch};
+use crate::lessons::LessonFile;
 use crate::mode::ModeIcon;
 use crate::popup::{Anchor, Content, List, Popup};
 use crate::trace::trace;
@@ -31,6 +32,7 @@ struct Service {
     guard: Rc<Guard>,
     converter: Option<&'static Converter>,
     advisor: Option<&'static Advisor>,
+    lessons: Option<&'static LessonFile>,
     asked: RefCell<Option<Asked>>,
     /// 今の入力で、モデルに先に渡した直前の文章。
     prepared: RefCell<Option<String>>,
@@ -369,7 +371,16 @@ impl Service {
     ) -> bool {
         let is_start = self.composer.borrow().is_empty();
         let context = is_start.then(|| document.preceding_text()).flatten();
+        if is_start && let Some(lessons) = self.lessons {
+            lessons.catch_up(converter);
+        }
         let response = (self.composer.borrow_mut()).press(converter, || context, key);
+        if !response.lessons.is_empty() && !self.is_private.get() {
+            converter.learn(response.lessons.iter().cloned());
+            if let Some(advisor) = self.advisor {
+                advisor.learn(response.lessons);
+            }
+        }
         self.show(document, response.commit, attributes) && !response.pass_key
     }
 
@@ -588,7 +599,11 @@ impl Service {
 pub struct TextService(Bound<Rc<Service>>);
 
 impl TextService {
-    pub fn new(converter: Option<&'static Converter>, advisor: Option<&'static Advisor>) -> Self {
+    pub fn new(
+        converter: Option<&'static Converter>,
+        advisor: Option<&'static Advisor>,
+        lessons: Option<&'static LessonFile>,
+    ) -> Self {
         Self(Bound::new(Rc::new_cyclic(|service: &Weak<Service>| {
             let service = service.clone();
             Service {
@@ -599,6 +614,7 @@ impl TextService {
                 })),
                 converter,
                 advisor,
+                lessons,
                 asked: RefCell::default(),
                 prepared: RefCell::default(),
                 timer: RefCell::default(),

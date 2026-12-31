@@ -11,6 +11,7 @@ mod attributes;
 mod document;
 pub mod guard;
 mod keys;
+pub mod lessons;
 mod mode;
 pub mod model;
 pub mod popup;
@@ -41,7 +42,8 @@ use windows_core::{
 
 use advisor::{Advisor, InstalledModel};
 use guard::catch;
-use model::pipe_name;
+use lessons::LessonFile;
+use model::{is_elevated, pipe_name};
 use service::TextService;
 
 #[cfg(not(target_feature = "crt-static"))]
@@ -102,8 +104,12 @@ impl IClassFactory_Impl for Factory_Impl {
             return Err(CLASS_E_NOAGGREGATION.into());
         }
         catch(Err(E_FAIL.into()), || {
-            let service: ITfTextInputProcessorEx =
-                TextService::new(installed_converter(), installed_advisor()).into();
+            let service: ITfTextInputProcessorEx = TextService::new(
+                installed_converter(),
+                installed_advisor(),
+                installed_lessons(),
+            )
+            .into();
             // SAFETY: 上でnullでないと確かめた。
             unsafe { service.query(interface, object).ok() }
         })
@@ -135,6 +141,17 @@ fn installed_advisor() -> Option<&'static Advisor> {
             let folder = module_path().ok()?.parent()?.parent()?.to_owned();
             let pipe = pipe_name().ok()?;
             Some(Advisor::new(InstalledModel { pipe, folder }))
+        })
+        .as_ref()
+}
+
+/// 管理者として動くアプリでは読まない。ふだんの権限のプログラムが、中身を書き換えられるため。
+fn installed_lessons() -> Option<&'static LessonFile> {
+    static LESSONS: OnceLock<Option<LessonFile>> = OnceLock::new();
+    LESSONS
+        .get_or_init(|| {
+            let path = (!is_elevated()).then(lessons::path).flatten();
+            path.map(LessonFile::new)
         })
         .as_ref()
 }
