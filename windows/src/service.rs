@@ -376,7 +376,10 @@ impl Service {
         }
         let response = (self.composer.borrow_mut()).press(converter, || context, key);
         if !response.lessons.is_empty() && !self.is_private.get() {
-            converter.learn(response.lessons.iter().cloned());
+            match self.lessons {
+                Some(lessons) => lessons.learn(converter, &response.lessons),
+                None => converter.learn(response.lessons.iter().cloned()),
+            }
             if let Some(advisor) = self.advisor {
                 advisor.learn(response.lessons);
             }

@@ -75,7 +75,6 @@ fn main() -> Result<(), Box<dyn Error>> {
         Request::Learn(lessons) => {
             let file = lesson_file.as_ref()?;
             let file = file.lock().unwrap_or_else(PoisonError::into_inner);
-            // 書けなくても、直したアプリの中では効く。
             let _ = lessons::append(&file, &lessons);
             None
         }

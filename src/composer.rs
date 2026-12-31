@@ -14,7 +14,6 @@ const MAX_KEYS: usize = 300;
 pub const CANDIDATES_PER_PAGE: usize = 9;
 /// 記号より前に出す変換の数。1ページの残りに記号を出し、入りきらない記号は変換の後に回す。
 const CONVERSIONS_BEFORE_SYMBOLS: usize = 3;
-/// 読みがそのまま呼び名になっている、よく使う記号。1つの読みで1つだけ、2番目に出す。
 const COMMON_SYMBOLS: &[&str] = &[
     "→", "←", "↑", "↓", "⇒", "⇔", "○", "×", "△", "□", "☆", "※", "〒", "♪", "♡", "＋",
 ];
@@ -542,7 +541,6 @@ impl Input {
         commit(self.text(), self.lessons(converter), pass_key)
     }
 
-    /// 使う人が直したところを、直さなかったときの変換と比べる。
     fn lessons(&self, converter: &Converter) -> Vec<Lesson> {
         if self.fixed.is_empty() {
             return Vec::new();
@@ -590,7 +588,8 @@ impl Input {
             let keys = new[chosen.start].0.start..new[chosen.end - 1].0.end;
             let replaced =
                 (old.iter()).filter(|(at, _)| at.start < keys.end && keys.start < at.end);
-            lessons.extend(replaced.filter_map(|(_, word)| learned.forget(word, &lesson)));
+            lessons
+                .extend(replaced.filter_map(|(_, word)| learned.lesson_to_forget(word, &lesson)));
             lessons.push(lesson);
         }
         lessons
@@ -855,11 +854,11 @@ impl Input {
         let mut symbols: Vec<_> = (symbols.into_iter().map(|word| vec![word]))
             .filter_map(&mut unseen)
             .collect();
-        let chosen = reading.as_ref().and_then(|reading| learned.symbol(reading));
-        let front = (symbols
-            .iter()
-            .position(|symbol| chosen == Some(symbol.text.as_str())))
-        .or_else(|| {
+        let is_chosen = |symbol: &str| {
+            let reading = reading.as_ref();
+            reading.is_some_and(|reading| learned.has_symbol(reading, symbol))
+        };
+        let front = (symbols.iter().position(|symbol| is_chosen(&symbol.text))).or_else(|| {
             // 「きごう」のように、あらゆる記号を並べる読みでは、始めのほうだけを見る。
             let mut first = symbols.iter().take(CANDIDATES_PER_PAGE);
             first.position(|symbol| COMMON_SYMBOLS.contains(&symbol.text.as_str()))
@@ -1718,14 +1717,12 @@ mod tests {
         assert!(!response.pass_key);
     }
 
-    /// 「講演」は、離れた場所では「公園」に負けるコストにする。
     fn learner() -> Session {
         let words = WORDS.replace("3200 講演", "4500 講演");
         Session::with(converter_with(&words, "", NO_VECTORS))
     }
 
     impl Session {
-        /// 確定して、直したことを覚える。
         fn learn(mut self) -> Self {
             let lessons = self.press(Key::Enter).lessons;
             self.converter.learn(lessons);

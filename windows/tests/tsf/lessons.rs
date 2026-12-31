@@ -15,7 +15,6 @@ use crate::model::{start, this_folder};
 const LECTURE: &str =
     r#"{"learn":{"word":{"kind":"japanese","reading":"こうえん","surface":"講演"},"sites":[]}}"#;
 
-/// 学習を書くプロセスの代わり。モデルは、いつも答えない。
 fn writer(name: &str) -> (InstalledModel, PathBuf) {
     let file = format!("aun-test-{}-{name}.jsonl", std::process::id());
     let file = std::env::temp_dir().join(file);
@@ -47,7 +46,7 @@ fn expect(app: &App, shown: &str) {
 
 fn wait_for(file: &Path) {
     let started = Instant::now();
-    while !file.exists() {
+    while !fs::read_to_string(file).is_ok_and(|written| written.ends_with('\n')) {
         assert!(started.elapsed() < Duration::from_secs(5));
         std::thread::sleep(Duration::from_millis(1));
     }
@@ -71,6 +70,29 @@ fn a_correction_in_one_app_reaches_another() {
 }
 
 #[test]
+fn one_correction_counts_once_even_after_it_is_read_back() {
+    let (model, file) = writer("once");
+    let written = file.clone();
+    run_with_lessons(model, file.clone(), move |app| {
+        let elsewhere = |shown: &str| {
+            app.enter("watashihakyouju");
+            assert_eq!(app.shown(), format!("<{shown}>"));
+            app.press(VK_ESCAPE);
+        };
+        app.enter("kyouju");
+        app.press(VK_SPACE);
+        app.press(VK_SPACE);
+        app.press(VK_RETURN);
+        assert_eq!(app.shown(), "享受");
+        app.field.clear();
+        elsewhere("私は教授");
+        wait_for(&written);
+        elsewhere("私は教授");
+    });
+    fs::remove_file(file).unwrap();
+}
+
+#[test]
 fn nothing_is_learned_in_a_private_field() {
     let (model, file) = writer("private");
     let written = file.clone();
@@ -79,7 +101,6 @@ fn nothing_is_learned_in_a_private_field() {
         choose_lecture(app);
         app.field.owner.scope.set(ScopeAnswer::Nothing);
         expect(app, "公園");
-        // 前の学習が書かれていれば、後の学習より先にある。
         choose_lecture(app);
         wait_for(&written);
         assert_eq!(fs::read_to_string(&written).unwrap().lines().count(), 1);
@@ -116,11 +137,7 @@ fn a_record_edited_without_a_final_line_break_still_grows() {
     let record = file.clone();
     run_with_lessons(model, file, move |app| {
         choose_lecture(app);
-        let started = Instant::now();
-        while !fs::read_to_string(&record).unwrap().ends_with('\n') {
-            assert!(started.elapsed() < Duration::from_secs(5));
-            std::thread::sleep(Duration::from_millis(1));
-        }
+        wait_for(&record);
         assert_eq!(fs::read_to_string(&record).unwrap().lines().count(), 2);
         fs::remove_file(&record).unwrap();
     });

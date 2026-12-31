@@ -3,7 +3,7 @@
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::{env, io};
 
 use aun::{Converter, Learned, Lesson};
@@ -24,7 +24,6 @@ pub fn append(path: &Path, lessons: &[Lesson]) -> io::Result<()> {
         .create(true)
         .open(path)?;
     let mut lines = Vec::new();
-    // 使う人が書き換えて、最後の改行がなくなっていることがある。
     if !ends_with_line_break(&mut file)? {
         lines.push(b'\n');
     }
@@ -47,41 +46,60 @@ fn ends_with_line_break(file: &mut File) -> io::Result<bool> {
 
 pub struct LessonFile {
     path: PathBuf,
-    /// `Converter`に伝え終えたところ。
-    read: Mutex<u64>,
+    progress: Mutex<Progress>,
+}
+
+#[derive(Default)]
+struct Progress {
+    read_bytes: u64,
+    saved: Learned,
+    not_read_back: Vec<Lesson>,
 }
 
 impl LessonFile {
     pub fn new(path: PathBuf) -> Self {
         Self {
             path,
-            read: Mutex::new(0),
+            progress: Mutex::default(),
         }
     }
 
-    /// ほかのアプリで増えた分を足す。短くなっていれば、使う人が消したので、初めから読み直す。
+    /// ファイルに書かれるのを待たずに、このアプリで効かせる。
+    pub fn learn(&self, converter: &Converter, lessons: &[Lesson]) {
+        self.progress().not_read_back.extend_from_slice(lessons);
+        converter.learn(lessons.iter().cloned());
+    }
+
+    /// 増えた分を読む。短くなっていれば、使う人が消したので、初めから読み直す。
     pub fn catch_up(&self, converter: &Converter) {
-        let mut read = self.read.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut progress = self.progress();
         let length = fs::metadata(&self.path).map_or(0, |file| file.len());
-        if length == *read {
+        if length == progress.read_bytes {
             return;
         }
-        if length < *read {
-            *read = 0;
+        if length < progress.read_bytes {
+            *progress = Progress::default();
             converter.set_learned(Learned::default());
         }
-        let Ok(added) = read_from(&self.path, *read) else {
+        let Ok(added) = read_from(&self.path, progress.read_bytes) else {
             return;
         };
-        // 書きかけの行は、次に読む。
         let complete = added.iter().rposition(|&byte| byte == b'\n');
         let added = &added[..complete.map_or(0, |at| at + 1)];
+        progress.read_bytes += added.len() as u64;
         let lines = added.split(|&byte| byte == b'\n');
-        let lessons: Vec<_> = lines
-            .filter_map(|line| serde_json::from_slice(line).ok())
-            .collect();
-        converter.learn(lessons);
-        *read += added.len() as u64;
+        for lesson in lines.filter_map(|line| serde_json::from_slice(line).ok()) {
+            if let Some(at) = progress.not_read_back.iter().position(|own| *own == lesson) {
+                progress.not_read_back.remove(at);
+            }
+            progress.saved.apply(lesson);
+        }
+        converter.set_learned(progress.saved.clone());
+        converter.learn(progress.not_read_back.iter().cloned());
+    }
+
+    fn progress(&self) -> MutexGuard<'_, Progress> {
+        self.progress.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 

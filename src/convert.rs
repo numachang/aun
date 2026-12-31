@@ -50,12 +50,9 @@ const FILE_EXTENSIONS: &[&str] = &[
 const UNKNOWN_KANA_COST: i32 = 12000;
 const ENGLISH_AFTER_RARE_PREFIX_COST: i32 = 500;
 const STRAY_SPACE_COST: i32 = 30000;
-/// 使う人が直して選んだ語を、続けて選んだ回数だけ選ばれやすくする。
-const LEARNED_DISCOUNT: i32 = 1000;
-const MAX_LEARNED_TIMES: u8 = 4;
-/// 直したときと同じ場所では、小型AIモデルにも覆させない。
-const LEARNED_HERE_DISCOUNT: i32 = 10000;
-/// 覚えた語が辞書にないときのコスト。
+const LEARNED_DISCOUNT_PER_CHOICE: i32 = 1000;
+const MAX_LEARNED_STREAK: u8 = 4;
+const DECISIVE_LEARNED_DISCOUNT: i32 = 10000;
 const LEARNED_UNKNOWN_COST: i32 = 7000;
 const SEQUENCE_PENALTY: i32 = 1000;
 const BEAM_WIDTH: usize = 50;
@@ -384,7 +381,7 @@ impl<'a> Tables<'a> {
             .collect();
         let mut nodes = Vec::new();
         for start in 0..keys.len() {
-            let first = nodes.len();
+            let first_at_start = nodes.len();
             self.push_japanese(&kana, start, start, &self.japanese.all(), &mut nodes);
             for &Kana { text, key_count } in &kana[start] {
                 nodes.push(Node::noun(
@@ -403,7 +400,7 @@ impl<'a> Tables<'a> {
             nodes.extend(self.file_name(within, start));
             nodes.extend(non_letter(within, start));
             for (end, kind, choice) in learned_words(learned, &kana, keys, start) {
-                favor(&mut nodes, first, start..end, kind, &choice);
+                favor(&mut nodes, first_at_start, start..end, kind, &choice);
             }
         }
         if !limits.walls.is_empty() {
@@ -701,23 +698,22 @@ fn learned_words<'a>(
     words
 }
 
-/// 覚えた語を選ばれやすくする。辞書にない語なら足す。`nodes[first..]`は、`keys.start`から始まる。
 fn favor<'a>(
     nodes: &mut Vec<Node<'a>>,
-    first: usize,
+    first_at_start: usize,
     keys: Range<usize>,
     kind: Kind,
     choice: &Choice<'a>,
 ) {
     let (learned_discount, keeps_case) = match choice.strength {
-        Strength::SameSite => (LEARNED_HERE_DISCOUNT, true),
-        Strength::Times(times) => {
-            let times = i32::from(times.min(MAX_LEARNED_TIMES));
-            (LEARNED_DISCOUNT * times, false)
+        Strength::SameSite => (DECISIVE_LEARNED_DISCOUNT, true),
+        Strength::Streak(streak) => {
+            let streak = i32::from(streak.min(MAX_LEARNED_STREAK));
+            (LEARNED_DISCOUNT_PER_CHOICE * streak, false)
         }
     };
     let mut is_known = false;
-    for node in &mut nodes[first..] {
+    for node in &mut nodes[first_at_start..] {
         if node.end == keys.end
             && node.kind == kind
             && node.surface == choice.surface
