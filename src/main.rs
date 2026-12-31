@@ -7,7 +7,9 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 use std::{env, fs, process};
 
-use aun::{Conversion, Converter, Dictionary, Meanings, Rescorer, Sources};
+use aun::{
+    Comparison, Composer, Conversion, Converter, Dictionary, Key, Meanings, Rescorer, Sources,
+};
 use memmap2::Mmap;
 use serde::Deserialize;
 
@@ -18,6 +20,9 @@ const USAGE: &str = "使い方:
   aun eval [--summary] [--model <モデル>] <文例.jsonl>
                            文例を変換して、正解率と時間を表示する
                            --summaryを付けると、間違えた文を表示しない
+  aun bench [--model <モデル>] <文例.jsonl>
+                           文例を1打鍵ずつ打ち、キーを押してから表示が決まるまでの時間を、
+                           タブ区切りで表示する（項目、中央値、95%、最大。単位はマイクロ秒）
 
 --modelにzenz-v3のGGUFファイルを指定すると、コストが僅差の候補をモデルで選び直す。
 
@@ -35,6 +40,8 @@ const SCOWL_LISTS: &[&str] = &[
 const MAX_SCOWL_LEVEL: u8 = 60;
 
 const TECHNICAL_WORDS: &str = include_str!("technical-words.txt");
+
+const BENCH_ROUNDS: usize = 3;
 
 const VECTOR_TEXT: &str = "chive/chive-1.3-mc90.txt";
 const DICTIONARY_FILE: &str = "aun.dict";
@@ -127,6 +134,15 @@ fn run(args: &[&str]) -> Result<(), Error> {
             eval(Path::new(file), model.map(Path::new), mistakes)
         }
         (
+            "bench",
+            Options {
+                context: None,
+                model,
+                summary: false,
+            },
+            [file],
+        ) => bench(Path::new(file), model.map(Path::new)),
+        (
             "prepare",
             Options {
                 context: None,
@@ -175,15 +191,7 @@ struct ModelTimes {
 }
 
 fn eval(file: &Path, model: Option<&Path>, mistakes: Mistakes) -> Result<(), Error> {
-    let cases = read(file)?
-        .lines()
-        .enumerate()
-        .map(|(index, line)| {
-            serde_json::from_str(line)
-                .map_err(|error| format!("{}:{}: {error}", file.display(), index + 1).into())
-        })
-        .collect::<Result<Vec<Case>, Error>>()?;
-
+    let cases = read_cases(file)?;
     let started = Instant::now();
     let converter = load(Path::new("data"))?;
     println!("辞書の読み込み: {}", millis(&started.elapsed()));
@@ -237,6 +245,92 @@ fn eval(file: &Path, model: Option<&Path>, mistakes: Mistakes) -> Result<(), Err
         print_spread("採点", model_times.scoring);
     }
     Ok(())
+}
+
+fn read_cases(file: &Path) -> Result<Vec<Case>, Error> {
+    (read(file)?.lines().enumerate())
+        .map(|(index, line)| {
+            serde_json::from_str(line)
+                .map_err(|error| format!("{}:{}: {error}", file.display(), index + 1).into())
+        })
+        .collect()
+}
+
+#[derive(Default)]
+struct KeyTimes {
+    typing: Vec<Duration>,
+    opening: Vec<Duration>,
+    scoring: Vec<Duration>,
+}
+
+fn bench(file: &Path, model: Option<&Path>) -> Result<(), Error> {
+    let cases = read_cases(file)?;
+    let converter = load(Path::new("data"))?;
+    let rescorer = model.map(load_model).transpose()?;
+    // 辞書のファイルを読み込む時間が混ざらないように、1周目は捨てる。
+    type_all(&converter, rescorer.as_ref(), &cases);
+    // ほかの処理に割り込まれた分を除くため、同じ打鍵の一番速い回を使う。
+    let mut best = type_all(&converter, rescorer.as_ref(), &cases);
+    for _ in 1..BENCH_ROUNDS {
+        let times = type_all(&converter, rescorer.as_ref(), &cases);
+        for (best, times) in [
+            (&mut best.typing, times.typing),
+            (&mut best.opening, times.opening),
+            (&mut best.scoring, times.scoring),
+        ] {
+            for (best, time) in best.iter_mut().zip(times) {
+                *best = time.min(*best);
+            }
+        }
+    }
+    for (name, mut times) in [
+        ("1打鍵", best.typing),
+        ("候補を開く", best.opening),
+        ("モデルの採点", best.scoring),
+    ] {
+        times.sort();
+        if let Some(max) = times.last() {
+            let micros = |time: Duration| time.as_micros();
+            println!(
+                "{name}\t{}\t{}\t{}",
+                micros(times[times.len() / 2]),
+                micros(times[times.len() * 95 / 100]),
+                micros(*max)
+            );
+        }
+    }
+    Ok(())
+}
+
+fn type_all(converter: &Converter, rescorer: Option<&Rescorer>, cases: &[Case]) -> KeyTimes {
+    let mut times = KeyTimes::default();
+    for case in cases {
+        let mut composer = Composer::default();
+        let mut press = |key| {
+            let context = || Some(case.context.clone());
+            let started = Instant::now();
+            composer.press(converter, context, key);
+            started.elapsed()
+        };
+        for key in case.keys.chars() {
+            let key = if key == ' ' {
+                Key::Space
+            } else {
+                Key::Char(key)
+            };
+            times.typing.push(press(key));
+        }
+        times.opening.push(press(Key::Down));
+        if let Some(rescorer) = rescorer
+            && let Ok(candidates) = converter.candidates(&case.context, &case.keys)
+            && let Some((comparison, _)) = Comparison::new(&case.context, &candidates)
+        {
+            let started = Instant::now();
+            rescorer.compare(&comparison);
+            times.scoring.push(started.elapsed());
+        }
+    }
+    times
 }
 
 fn rescore(
