@@ -40,7 +40,7 @@ pub(crate) fn cases(keys: &str) -> Vec<String> {
     cases
 }
 
-fn wide(c: char) -> char {
+pub(crate) fn wide(c: char) -> char {
     match c {
         ' ' => '\u{3000}',
         '!'..='~' => char::from_u32(u32::from(c) + 0xfee0).unwrap_or(c),

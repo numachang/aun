@@ -3,6 +3,7 @@ use std::fmt;
 use std::ops::Range;
 
 use crate::dictionary::{Dictionary, PosId, Prefix, Tables};
+use crate::form::wide;
 use crate::meanings::Meanings;
 use crate::romaji::{Kana, kana_at};
 use crate::sequences::{History, WordId};
@@ -662,9 +663,7 @@ fn trace(
         })
         .collect();
     keep_ascii_punctuation(&mut segments);
-    if keys.contains(['[', ']']) {
-        choose_brackets(context, &mut segments);
-    }
+    choose_widths(context, &mut segments);
     Conversion {
         segments,
         cost: end.cost,
@@ -680,7 +679,6 @@ fn keep_ascii_punctuation(segments: &mut [Segment]) {
     for segment in segments {
         let is_kept = match (segment.keys.as_str(), segment.surface.as_str()) {
             (".", "。") | (",", "、") => has_english,
-            ("?", "？") | ("!", "！") => true,
             _ => false,
         };
         if is_kept {
@@ -694,42 +692,68 @@ const LINE_BREAKS: [char; 7] = [
     '\n', '\r', '\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}',
 ];
 
-fn choose_brackets(context: &str, segments: &mut [Segment]) {
-    let has = |kind| segments.iter().any(|segment| segment.kind == kind);
-    let is_english = has(Kind::English) && !has(Kind::Japanese);
-    let mut before = context.to_owned();
-    for segment in segments {
-        if segment.kind == Kind::Symbol && matches!(segment.keys.as_str(), "[" | "]") {
-            let opened = (segment.keys == "]")
-                .then(|| last_open_bracket(&before))
-                .flatten();
-            let line = before.rsplit(LINE_BREAKS).next().unwrap_or_default();
-            let is_ascii = match (opened, line.trim_end().chars().next_back()) {
-                (Some(open), _) => open == '[',
-                (None, Some(last)) => last.is_ascii(),
-                (None, None) => is_english,
-            };
-            let surface = match (segment.keys.as_str(), is_ascii) {
-                (typed, true) => typed,
-                ("[", false) => "「",
-                (_, false) => "」",
-            };
-            segment.surface = surface.to_owned();
-            segment.reading = surface.to_owned();
-        }
-        before.push_str(&segment.surface);
+const BRACKETS: [[char; 2]; 4] = [['[', ']'], ['(', ')'], ['{', '}'], ['<', '>']];
+
+/// 日本語の後ろに打ったときの字。いつも打ったとおりにするキーなら`None`。
+pub(crate) fn wide_symbol(key: char) -> Option<char> {
+    match key {
+        '-' => Some('ー'),
+        '[' => Some('「'),
+        ']' => Some('」'),
+        // 句読点は、入力全体で決める。
+        '.' | ',' => None,
+        // 始めと終わりに同じ字を使うので、片方だけ全角になると対にならない。
+        '"' | '\'' | '`' | '*' | '_' => None,
+        // 日本語の後ろでも、メールアドレスやパスにしか使わない。
+        '@' | '\\' => None,
+        _ if key.is_ascii_punctuation() => Some(wide(key)),
+        _ => None,
     }
 }
 
-fn last_open_bracket(text: &str) -> Option<char> {
+fn choose_widths(context: &str, segments: &mut [Segment]) {
+    let typed_symbol = |segment: &Segment| {
+        let key = segment.keys.chars().next()?;
+        let is_one_symbol = segment.kind == Kind::Symbol && segment.keys.len() == 1;
+        is_one_symbol.then_some((key, wide_symbol(key)?))
+    };
+    if !segments.iter().any(|s| typed_symbol(s).is_some()) {
+        return;
+    }
+    let has = |kind| segments.iter().any(|segment| segment.kind == kind);
+    let has_japanese = has(Kind::Japanese);
+    let is_english = has(Kind::English) && !has_japanese;
+    let mut before = context.to_owned();
+    for at in 0..segments.len() {
+        if let Some((key, wide)) = typed_symbol(&segments[at]) {
+            let line = before.rsplit(LINE_BREAKS).next().unwrap_or_default();
+            let follows_ascii = |line: &str| line.chars().next_back().map(|last| last.is_ascii());
+            let is_arrow = matches!(key, '-' | '=')
+                && segments.get(at + 1).is_some_and(|next| next.keys == ">");
+            let is_typed = match (last_open_bracket(&before, key), key) {
+                (Some(open), _) => open.is_ascii(),
+                (None, '[' | ']') => follows_ascii(line.trim_end()).unwrap_or(is_english),
+                (None, '?' | '!') => !has_japanese && follows_ascii(line).unwrap_or(true),
+                (None, _) => is_arrow || follows_ascii(line).unwrap_or(true),
+            };
+            let surface = if is_typed { key } else { wide };
+            segments[at].surface = surface.to_string();
+            segments[at].reading = surface.to_string();
+        }
+        before.push_str(&segments[at].surface);
+    }
+}
+
+/// `key`が閉じる括弧なら、対になる開いた括弧。
+fn last_open_bracket(text: &str, key: char) -> Option<char> {
+    let [opening, closing] = *BRACKETS.iter().find(|[_, closing]| *closing == key)?;
+    let is = |c: char, bracket: char| c == bracket || Some(c) == wide_symbol(bracket);
     let mut open = Vec::new();
     for c in text.chars() {
-        match c {
-            '[' | '「' => open.push(c),
-            ']' | '」' => {
-                open.pop();
-            }
-            _ => {}
+        if is(c, opening) {
+            open.push(c);
+        } else if is(c, closing) {
+            open.pop();
         }
     }
     open.pop()
@@ -811,10 +835,6 @@ fn non_letter(keys: &str, start: usize) -> Option<Node<'_>> {
         ' ' => (" ", SYMBOL, Kind::Space),
         ',' => ("、", COMMA, Kind::Symbol),
         '.' => ("。", PERIOD, Kind::Symbol),
-        '?' => ("？", SYMBOL, Kind::Symbol),
-        '!' => ("！", SYMBOL, Kind::Symbol),
-        '[' => ("「", SYMBOL, Kind::Symbol),
-        ']' => ("」", SYMBOL, Kind::Symbol),
         '0'..='9' => (leading_number(rest), NUMBER, Kind::Symbol),
         key if key.is_ascii_alphabetic() => return None,
         _ => (&rest[..1], SYMBOL, Kind::Symbol),
@@ -1139,6 +1159,40 @@ mod tests {
             ("", "made[1]", "made[1]"),
             ("", "made[1]wo", "made[1]を"),
             ("", "[made[1]]wo", "「made[1]」を"),
+        ] {
+            assert_eq!(
+                text(&converter, context, keys),
+                expected,
+                "{context}|{keys}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_symbol_is_wide_only_right_after_japanese() {
+        let converter = converter("あさ 1 1 3000 朝\nいんすと 1 1 3000 インスト\nを 1 1 0 を");
+        for (context, keys, expected) in [
+            ("", "insuto-", "インストー"),
+            ("", "insuto-r", "インストーr"),
+            ("", "made-", "made-"),
+            ("", "made-asa", "made-朝"),
+            ("", "asa~asa", "朝～朝"),
+            ("", "10~20wo", "10~20を"),
+            ("", "asa:", "朝："),
+            ("朝 ", ":", ":"),
+            ("朝", ":", "："),
+            ("朝\n", ":", ":"),
+            ("", "asa(made)", "朝（made）"),
+            ("", "made(asa)", "made(朝)"),
+            ("(", "asa)", "朝)"),
+            ("", "asa(made(asa))", "朝（made(朝)）"),
+            ("", "asa[(asa]", "朝「（朝」"),
+            ("", "asa->asa", "朝->朝"),
+            ("", "asa=>asa", "朝=>朝"),
+            ("", "asa**asa**", "朝**朝**"),
+            ("", "asa\"made\"", "朝\"made\""),
+            ("朝", "?", "？"),
+            ("made", "?", "?"),
         ] {
             assert_eq!(
                 text(&converter, context, keys),

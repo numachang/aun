@@ -100,3 +100,6 @@
 {"keys":"kareha[hai]tokotaeta.","context":"","expected":"彼は「はい」と答えた。","tags":["ambiguous"]}
 {"keys":"[","context":"それは、","expected":"「","tags":["clue-context"]}
 {"keys":"arr[0]wotsukau.","context":"","expected":"arr[0]を使う。","tags":["mixed"]}
+{"keys":"insuto-","context":"","expected":"インストー","tags":["ambiguous"]}
+{"keys":"ashita(kinyou)niiku.","context":"","expected":"明日（金曜）に行く。","tags":["ambiguous"]}
+{"keys":"10%fueta.","context":"","expected":"10%増えた。","tags":["mixed"]}
