@@ -1,36 +1,52 @@
 //! TSFを呼ぶと、その途中でどの入り口も呼ばれることがある。`RefCell`を借りたまま、TSFを呼ばない。
 
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::rc::{Rc, Weak};
+use std::time::Duration;
 
 use aun::{Composer, Converter, Key};
-use windows::Win32::Foundation::{E_FAIL, E_INVALIDARG, LPARAM, WPARAM};
-use windows::Win32::System::Variant::VARIANT;
-use windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY;
+use windows::Win32::Foundation::{E_FAIL, E_INVALIDARG, HWND, LPARAM, WPARAM};
 use windows::Win32::UI::TextServices::*;
+use windows::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
 use windows_core::{BOOL, GUID, IUnknown, Interface, Ref, Result, implement};
 
+use crate::advisor::{Advisor, Asked};
 use crate::attributes::{self, Attributes};
-use crate::candidates::{Anchor, Candidates, List};
-use crate::document::{Document, compartment, edit, edit_now, is_disabled, is_set};
+use crate::document::{Document, FieldKind, compartment, edit, edit_now, is_disabled, is_set, set};
 use crate::guard::{Bound, Guard, catch};
-use crate::keys::{is_toggle, pressed};
+use crate::keys::{Switch, pressed, switch};
+use crate::mode::ModeIcon;
+use crate::popup::{Anchor, Content, List, Popup};
+use crate::trace::trace;
+
+/// 打つ手がこれだけ止まったら、モデルに聞く。
+const PAUSE: Duration = Duration::from_millis(80);
+/// 答えが来たかを見に行く間隔。
+const POLL: Duration = Duration::from_millis(15);
+/// 確定するキーや候補を開くキーで、答えを待つ時間。過ぎたら、表示のまま進む。
+const LIMIT: Duration = Duration::from_millis(150);
 
 struct Service {
     guard: Rc<Guard>,
     converter: Option<&'static Converter>,
+    advisor: Option<&'static Advisor>,
+    asked: RefCell<Option<Asked>>,
+    timer: RefCell<Option<Timer>>,
     activation: RefCell<Option<Rc<Activation>>>,
     composer: RefCell<Composer>,
+    /// 最後に打った欄が、打ったものを覚えない欄だった。
+    is_private: Cell<bool>,
     /// 文書に出ている入力。`composer`が空でない間だけある。
     shown: RefCell<Option<Shown>>,
     focus: RefCell<Option<ITfRange>>,
-    list: RefCell<Option<Rc<OpenList>>>,
+    popup: RefCell<Option<Rc<OpenPopup>>>,
     is_in_front: Cell<bool>,
 }
 
 enum Action {
-    Press(Key),
-    Toggle,
+    Press(Key, FieldKind),
+    Switch(Switch),
     /// 入力の途中で、入力を受けない欄に変わった。確定してから、キーを渡す。
     Leave,
 }
@@ -40,6 +56,8 @@ struct Activation {
     client: u32,
     open_close: ITfCompartment,
     attributes: Attributes,
+    /// 出せなくても、入力はできる。
+    icon: Option<ModeIcon>,
     _sinks: [Sink; 3],
 }
 
@@ -50,8 +68,8 @@ struct Shown {
     _edits: Option<Rc<Sink>>,
 }
 
-struct OpenList {
-    candidates: Candidates,
+struct OpenPopup {
+    popup: Popup,
     context: ITfContext,
     _layout: Option<Sink>,
 }
@@ -75,6 +93,39 @@ impl Drop for Sink {
     }
 }
 
+/// 1回だけ鳴る。鳴る前に捨てると、止まる。
+struct Timer(usize);
+
+thread_local! {
+    static TIMERS: RefCell<BTreeMap<usize, Weak<Service>>> = const { RefCell::new(BTreeMap::new()) };
+}
+
+impl Timer {
+    fn start(service: &Rc<Service>, after: Duration) -> Option<Self> {
+        let id = unsafe { SetTimer(None, 0, after.as_millis() as u32, Some(timer_fired)) };
+        (id != 0).then(|| {
+            TIMERS.with_borrow_mut(|timers| timers.insert(id, Rc::downgrade(service)));
+            Self(id)
+        })
+    }
+}
+
+impl Drop for Timer {
+    fn drop(&mut self) {
+        TIMERS.with_borrow_mut(|timers| timers.remove(&self.0));
+        let _ = unsafe { KillTimer(None, self.0) };
+    }
+}
+
+unsafe extern "system" fn timer_fired(_: HWND, _: u32, timer: usize, _: u32) {
+    catch((), || {
+        let service = TIMERS.with_borrow(|timers| timers.get(&timer).and_then(Weak::upgrade));
+        if let Some(service) = service {
+            service.guard.enter((), || service.consult());
+        }
+    });
+}
+
 impl Service {
     fn activate(self: &Rc<Self>, manager: &ITfThreadMgr, client: u32) -> Result<()> {
         self.deactivate();
@@ -82,11 +133,12 @@ impl Service {
         let object = TextService(Bound::new(self.clone()));
         let sinks: ITfThreadMgrEventSink = object.into();
         let open_close = compartment(manager, &GUID_COMPARTMENT_KEYBOARD_OPENCLOSE)?;
-        unsafe { open_close.SetValue(client, &VARIANT::from(1))? };
+        set(&open_close, client, true)?;
         let activation = Activation {
             manager: manager.clone(),
             client,
             attributes: Attributes::new()?,
+            icon: ModeIcon::add(manager, &open_close, client).ok(),
             _sinks: [
                 Sink::new(manager, &sinks)?,
                 Sink::new(manager, &sinks.cast::<ITfThreadFocusSink>()?)?,
@@ -122,7 +174,11 @@ impl Service {
 
     fn active(&self) -> Option<(Rc<Activation>, &'static Converter)> {
         if self.guard.is_stopped() {
+            trace(|| "stopped after a panic".into());
             return None;
+        }
+        if self.converter.is_none() {
+            trace(|| "no dictionary".into());
         }
         Some((self.activation.borrow().clone()?, self.converter?))
     }
@@ -131,31 +187,34 @@ impl Service {
         let (activation, _) = self.active()?;
         let is_composing = self.shown.borrow().is_some();
         if is_disabled(context) {
+            trace(|| "the app disabled the keyboard".into());
             return is_composing.then_some(Action::Leave);
         }
-        let action = if is_toggle(VIRTUAL_KEY(wparam.0 as u16)) {
-            Action::Toggle
+        let key = if let Some(switch) = switch(wparam) {
+            Err(switch)
         } else if is_set(&activation.open_close) {
             let key = pressed(wparam, lparam)?;
-            self.composer
-                .borrow()
-                .accepts(key)
-                .then_some(Action::Press(key))?
+            Ok(self.composer.borrow().accepts(key).then_some(key)?)
         } else {
+            trace(|| "turned off".into());
             return None;
         };
         // 許可をもらえなければ、キーを渡し、入力はそのまま残す。
-        let is_secret = edit_now(
+        let kind = edit_now(
             &self.guard,
             activation.client,
             context,
             TF_ES_READ,
-            |document| document.is_secret(),
-        )?;
-        if is_secret {
-            return is_composing.then_some(Action::Leave);
+            |document| document.field_kind(),
+        );
+        if kind.is_none() {
+            trace(|| "the app refused the edit".into());
         }
-        Some(action)
+        match (kind?, key) {
+            (FieldKind::Secret, _) => is_composing.then_some(Action::Leave),
+            (_, Err(switch)) => Some(Action::Switch(switch)),
+            (kind, Ok(key)) => Some(Action::Press(key, kind)),
+        }
     }
 
     /// キーを使ったら`true`。
@@ -168,15 +227,19 @@ impl Service {
         let Some((activation, converter)) = self.active() else {
             return false;
         };
-        let key = match self.action(context, wparam, lparam) {
+        let (key, kind) = match self.action(context, wparam, lparam) {
             None => return false,
             Some(Action::Leave) => {
                 self.leave_document();
                 return false;
             }
-            Some(Action::Toggle) => return self.toggle(&activation).is_ok(),
-            Some(Action::Press(key)) => key,
+            Some(Action::Switch(switch)) => return self.switch(&activation, switch).is_ok(),
+            Some(Action::Press(key, kind)) => (key, kind),
         };
+        self.is_private.set(kind == FieldKind::Private);
+        if self.composer.borrow().waits_for_answer(key) {
+            self.wait_for_answer(converter);
+        }
         let service = self.clone();
         let attributes = activation.attributes;
         let is_used = edit_now(
@@ -186,14 +249,101 @@ impl Service {
             TF_ES_READWRITE,
             move |document| service.press(&document, converter, attributes, key),
         );
-        self.show_list(&activation, context);
+        self.forget_if_private();
+        self.show_popup(&activation, context);
+        self.asked.take();
+        self.wake_after(PAUSE);
         is_used.unwrap_or(false)
     }
 
-    fn toggle(&self, activation: &Activation) -> Result<()> {
-        let is_open = is_set(&activation.open_close);
-        let value = VARIANT::from(i32::from(!is_open));
-        unsafe { activation.open_close.SetValue(activation.client, &value) }
+    fn forget_if_private(&self) {
+        if self.is_private.get() {
+            self.composer.borrow_mut().forget();
+        }
+    }
+
+    /// 表示中の文字を、確定したことにする。
+    fn terminated(&self) {
+        self.composer.borrow_mut().terminated();
+        self.forget_if_private();
+    }
+
+    fn wake_after(self: &Rc<Self>, after: Duration) {
+        let is_needed = self.advisor.is_some() && self.composer.borrow().question().is_some();
+        let timer = is_needed.then(|| Timer::start(self, after)).flatten();
+        self.timer.replace(timer);
+    }
+
+    fn ask(&self, converter: &'static Converter) -> Option<Asked> {
+        let question = self.composer.borrow().question()?;
+        let asked = self.asked.take();
+        (asked.filter(|asked| asked.question == question))
+            .or_else(|| Some(self.advisor?.ask(converter, question)))
+    }
+
+    fn wait_for_answer(&self, converter: &'static Converter) {
+        if let Some(asked) = self.ask(converter) {
+            let answer = asked.wait(LIMIT);
+            (self.composer.borrow_mut()).answer(converter, &asked.question, answer.as_ref());
+        }
+    }
+
+    fn consult(self: &Rc<Self>) {
+        self.timer.take();
+        let Some((activation, converter)) = self.active() else {
+            return;
+        };
+        let Some(asked) = self.ask(converter) else {
+            return;
+        };
+        let Some(answer) = asked.answer() else {
+            self.asked.replace(Some(asked));
+            self.wake_after(POLL);
+            return;
+        };
+        let is_changed =
+            (self.composer.borrow_mut()).answer(converter, &asked.question, answer.as_ref());
+        let shown = self.shown.borrow().clone();
+        let Some(shown) = shown.filter(|_| is_changed) else {
+            return;
+        };
+        let service = Rc::downgrade(self);
+        let attributes = activation.attributes;
+        let composition = shown.composition;
+        // 断られたら、次のキーで直る。
+        let _ = edit(
+            &self.guard,
+            activation.client,
+            &shown.context,
+            TF_ES_ASYNCDONTCARE | TF_ES_READWRITE,
+            move |document| {
+                let Some(service) = Weak::upgrade(&service) else {
+                    return;
+                };
+                // 許しが遅れて来る間に、別の入力が始まっていることがある。
+                let is_same = (service.shown.borrow().as_ref())
+                    .is_some_and(|shown| shown.composition == composition);
+                if is_same {
+                    let is_shown = service.show(&document, None, attributes);
+                    if !is_shown {
+                        service.popup.take();
+                    }
+                }
+            },
+        );
+    }
+
+    fn switch(&self, activation: &Activation, switch: Switch) -> Result<()> {
+        let was_open = is_set(&activation.open_close);
+        let is_open = match switch {
+            Switch::On => true,
+            Switch::Off => false,
+            Switch::Toggle => !was_open,
+        };
+        if is_open == was_open {
+            return Ok(());
+        }
+        set(&activation.open_close, activation.client, is_open)
     }
 
     fn press(
@@ -206,17 +356,25 @@ impl Service {
         let is_start = self.composer.borrow().is_empty();
         let context = is_start.then(|| document.preceding_text()).flatten();
         let response = (self.composer.borrow_mut()).press(converter, || context, key);
-        match self.write(document, response.commit, attributes) {
-            Ok(()) => !response.pass_key,
-            Err(_) => {
-                self.composer.take();
-                self.focus.take();
-                if let Some(shown) = self.shown.take() {
-                    let _ = document.end(&shown.composition);
-                }
-                false
+        self.show(document, response.commit, attributes) && !response.pass_key
+    }
+
+    /// 文書に書けなければ、入力をやめて`false`を返す。
+    fn show(
+        self: &Rc<Self>,
+        document: &Document,
+        commit: Option<String>,
+        attributes: Attributes,
+    ) -> bool {
+        let is_written = self.write(document, commit, attributes).is_ok();
+        if !is_written {
+            self.composer.take();
+            self.focus.take();
+            if let Some(shown) = self.shown.take() {
+                let _ = document.end(&shown.composition);
             }
         }
+        is_written
     }
 
     fn write(
@@ -270,9 +428,9 @@ impl Service {
     }
 
     fn end_input(&self) {
-        self.composer.borrow_mut().terminated();
+        self.terminated();
         self.focus.take();
-        self.list.take();
+        self.popup.take();
         let shown = self.shown.take();
         let activation = self.activation.borrow().clone();
         if let (Some(shown), Some(activation)) = (shown, activation) {
@@ -293,49 +451,58 @@ impl Service {
         self.composer.take();
     }
 
-    fn show_list(self: &Rc<Self>, activation: &Activation, context: &ITfContext) {
+    fn show_popup(self: &Rc<Self>, activation: &Activation, context: &ITfContext) {
         let current = |service: &Self| {
             let composer = service.composer.borrow();
-            composer.view().candidates.map(|candidates| List {
-                texts: candidates.texts.into_iter().map(str::to_owned).collect(),
-                selected: candidates.selected,
-            })
+            let view = composer.view();
+            match view.candidates {
+                Some(candidates) => Some(Content::List(List {
+                    keys: candidates.keys.to_owned(),
+                    texts: candidates.texts.into_iter().map(str::to_owned).collect(),
+                    selected: candidates.selected,
+                    meaning: candidates.meaning.to_vec(),
+                })),
+                None => (!view.keys.is_empty()).then(|| Content::keys(view.keys)),
+            }
         };
-        let Some(list) = current(self) else {
-            self.list.take();
+        let Some(content) = current(self) else {
+            self.popup.take();
             return;
         };
-        let open = self.list.borrow().clone();
-        match open {
-            Some(open) => open.candidates.update(list),
-            None => match self.open_list(activation, context, list) {
-                Ok(open) => drop(self.list.replace(Some(Rc::new(open)))),
-                Err(_) => return,
-            },
+        let open = self.popup.borrow().clone();
+        match open.filter(|open| open.popup.is_list() == content.is_list()) {
+            Some(open) => open.popup.update(content),
+            None => {
+                self.popup.take();
+                match self.open_popup(activation, context, content) {
+                    Ok(open) => drop(self.popup.replace(Some(Rc::new(open)))),
+                    Err(_) => return,
+                }
+            }
         }
         if current(self).is_none() {
             // 開いている途中で、アプリが入力を打ち切った。
-            self.list.take();
+            self.popup.take();
             return;
         }
-        self.place_list(activation.client);
+        self.place_popup(activation.client);
     }
 
-    fn open_list(
+    fn open_popup(
         self: &Rc<Self>,
         activation: &Activation,
         context: &ITfContext,
-        list: List,
-    ) -> Result<OpenList> {
-        let candidates = Candidates::open(
+        content: Content,
+    ) -> Result<OpenPopup> {
+        let popup = Popup::open(
             self.guard.clone(),
             activation.manager.cast()?,
-            unsafe { context.GetDocumentMgr()? },
-            list,
+            context.clone(),
+            content,
         )?;
         let sink: ITfTextLayoutSink = TextService(Bound::new(self.clone())).into();
-        Ok(OpenList {
-            candidates,
+        Ok(OpenPopup {
+            popup,
             context: context.clone(),
             _layout: Sink::new(context, &sink).ok(),
         })
@@ -345,16 +512,19 @@ impl Service {
         self.is_in_front.set(is_in_front);
         let activation = self.activation.borrow().clone();
         if let Some(activation) = activation {
-            self.place_list(activation.client);
+            if is_in_front && let Some(icon) = &activation.icon {
+                icon.refresh();
+            }
+            self.place_popup(activation.client);
         }
     }
 
-    fn place_list(self: &Rc<Self>, client: u32) {
-        let Some(open) = self.list.borrow().clone() else {
+    fn place_popup(self: &Rc<Self>, client: u32) {
+        let Some(open) = self.popup.borrow().clone() else {
             return;
         };
         if !self.is_in_front.get() {
-            open.candidates.place(None);
+            open.popup.place(None);
             return;
         }
         let service = Rc::downgrade(self);
@@ -367,19 +537,24 @@ impl Service {
                 let Some(service) = Weak::upgrade(&service) else {
                     return;
                 };
-                let focus = service.focus.borrow().clone();
-                let Some(open) = service.list.borrow().clone() else {
+                let Some(open) = service.popup.borrow().clone() else {
                     return;
                 };
-                let phrase = focus.and_then(|focus| document.position(&focus));
+                let range = if open.popup.is_list() {
+                    service.focus.borrow().clone()
+                } else {
+                    let shown = service.shown.borrow().clone();
+                    shown.and_then(|shown| unsafe { shown.composition.GetRange() }.ok())
+                };
+                let phrase = range.and_then(|range| document.position(&range));
                 let owner = document.window();
                 let phrase = phrase.filter(|_| service.is_in_front.get());
-                open.candidates
+                open.popup
                     .place(phrase.map(|phrase| Anchor { phrase, owner }));
             },
         );
         if asked.is_err() {
-            open.candidates.place(None);
+            open.popup.place(None);
         }
     }
 }
@@ -399,7 +574,7 @@ impl Service {
 pub struct TextService(Bound<Rc<Service>>);
 
 impl TextService {
-    pub fn new(converter: Option<&'static Converter>) -> Self {
+    pub fn new(converter: Option<&'static Converter>, advisor: Option<&'static Advisor>) -> Self {
         Self(Bound::new(Rc::new_cyclic(|service: &Weak<Service>| {
             let service = service.clone();
             Service {
@@ -409,11 +584,15 @@ impl TextService {
                     }
                 })),
                 converter,
+                advisor,
+                asked: RefCell::default(),
+                timer: RefCell::default(),
                 activation: RefCell::default(),
                 composer: RefCell::default(),
+                is_private: Cell::default(),
                 shown: RefCell::default(),
                 focus: RefCell::default(),
-                list: RefCell::default(),
+                popup: RefCell::default(),
                 is_in_front: Cell::new(true),
             }
         })))
@@ -535,12 +714,18 @@ impl ITfThreadFocusSink_Impl for TextService_Impl {
 }
 
 impl ITfCompartmentEventSink_Impl for TextService_Impl {
-    /// 半角/全角キーのほかに、アプリが切り替えたときにも来る。
+    /// キーで切り替えたときのほかに、アプリが切り替えたときにも来る。
     fn OnChange(&self, _: *const GUID) -> Result<()> {
         self.notified(|service| {
             let activation = service.activation.borrow().clone();
-            if activation.is_some_and(|activation| !is_set(&activation.open_close)) {
+            let Some(activation) = activation else {
+                return;
+            };
+            if !is_set(&activation.open_close) {
                 service.end_input();
+            }
+            if let Some(icon) = &activation.icon {
+                icon.refresh();
             }
         })
     }
@@ -557,14 +742,14 @@ impl ITfCompositionSink_Impl for TextService_Impl {
             if !is_ours {
                 return;
             }
-            service.composer.borrow_mut().terminated();
+            service.terminated();
             service.focus.take();
             if let Some(shown) = service.shown.take()
                 && let Ok(range) = unsafe { shown.composition.GetRange() }
             {
                 Document::with_cookie(shown.context, cookie).clear_attributes(&range);
             }
-            service.list.take();
+            service.popup.take();
         })
     }
 }
@@ -602,14 +787,14 @@ impl ITfTextLayoutSink_Impl for TextService_Impl {
     ) -> Result<()> {
         self.notified(|service| {
             if change == TF_LC_DESTROY {
-                if let Some(open) = service.list.borrow().clone() {
-                    open.candidates.place(None);
+                if let Some(open) = service.popup.borrow().clone() {
+                    open.popup.place(None);
                 }
                 return;
             }
             let activation = service.activation.borrow().clone();
             if let Some(activation) = activation {
-                service.place_list(activation.client);
+                service.place_popup(activation.client);
             }
         })
     }

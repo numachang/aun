@@ -67,13 +67,13 @@ mise install
 
 打鍵列を渡すと変換結果を表示するコマンドです。[仕様](spec.md)のうち、日英の区切りとかな漢字変換をまとめて解く部分だけが動きます。学習はまだ使いません。小型AIモデルは、`--model`を付けたときだけ使います。
 
-1. 辞書、語の並び、単語ベクトル、小型AIモデルを取得する。約830MBをダウンロードして、`data/`に約2.5GBを置く。展開に`xz`を使う（Git Bashには入っている。Macでは`brew install xz`）。WindowsではGit Bashで実行する
+1. 辞書、語の並び、単語ベクトル、候補の意味、小型AIモデルを取得する。約900MBをダウンロードして、`data/`に約2.7GBを置く。展開に`xz`を使う（Git Bashには入っている。Macでは`brew install xz`）。WindowsではGit Bashで実行する
 
    ```sh
    sh scripts/fetch-data.sh
    ```
 
-2. 取得した辞書、語の並び、単語ベクトルを、変換で使う約190MBのファイル（`data/aun.dict`）にまとめる。約8秒かかり、メモリを900MBほど使う。`convert`と`eval`は、小型AIモデルのほかはこのファイルだけを読む。最初に1回実行し、データを取得し直したときと、「辞書の形式の版が違う」と表示されたときに、もう一度実行する
+2. 取得した辞書、語の並び、単語ベクトルを、変換で使う約190MBのファイル（`data/aun.dict`）にまとめる。約8秒かかり、メモリを900MBほど使う。`convert`と`eval`は、小型AIモデルのほかはこのファイルだけを読む。候補の意味は、別の約4MBのファイル（`data/meanings.tsv`）にまとめる。最初に1回実行し、データを取得し直したときと、「辞書の形式の版が違う」と表示されたときに、もう一度実行する
 
    ```sh
    cargo run --release -- prepare
@@ -112,11 +112,18 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
-辞書は配布元から取得し、リポジトリには入れません。日本語は[Mozc](https://github.com/google/mozc/tree/master/src/data/dictionary_oss)、英語は[SCOWL](https://github.com/en-wl/wordlist)のデータです。
+辞書は配布元から取得し、リポジトリには入れません。日本語は[Mozc](https://github.com/google/mozc/tree/master/src/data/dictionary_oss)、英語は[SCOWL](https://github.com/en-wl/wordlist)のデータです。SCOWLにない技術用語は、[`src/technical-words.txt`](../src/technical-words.txt)に小文字で足し、`aun prepare`で辞書を作り直します。
 
 語の並びの頻度は、[日本語ウェブコーパス2010](https://www.s-yata.jp/corpus/nwc2010/ngrams/)の形態素N-gramのうち、頻度1000以上の2語と3語の並びです。利用の条件はなく、二次配布も自由です。
 
 単語ベクトルは、[chiVe](https://github.com/WorksApplications/chiVe) 1.3 mc90（Apache-2.0）です。Mozcの辞書か英単語の一覧にある語だけを、長さを1に揃えて8ビット整数にします。
+
+候補の意味は、次の2つから作ります。
+
+- [Japanese usage dictionary](https://github.com/hiroyuki-komatsu/japanese-usage-dictionary)（BSD 2-Clause）: 同音異義語の使い分けのために書かれた約1700語。先に使う。
+- [ウィクショナリー日本語版](https://ja.wiktionary.org/)（CC BY-SA 4.0）: [kaikki.org](https://kaikki.org/jawiktionary/)が取り出したデータ。Mozcの辞書にある、漢字を含む語だけを使う。配布元が作り直すので、内容は取得した日で変わる。新しくするときは、`data/wiktionary/ja.jsonl`を消してから取得し直す。
+
+`meanings.tsv`は、出典とライセンスを先頭に書いた、表記の順のテキストです。CC BY-SAのデータを含むので、`aun.dict`には混ぜません。
 
 小型AIモデルは、[zenz-v3.1](https://huggingface.co/Miwa-Keita/zenz-v3.1-small-gguf)のxsmallとsmall（CC BY-SA 4.0）です。
 
@@ -124,19 +131,29 @@ cargo test
 
 [Windows版の入力部分](windows.md)は、`windows/`にあります。Windowsだけでビルドできます。
 
-1. DLL（`target/release/aun_windows.dll`）を作る
+1. 本体のDLL（`aun_windows.dll`）と、Windowsに登録する入口のDLL（`aun_entry.dll`）を、`target/release/`に作る
 
    ```sh
-   cargo build --release -p aun-windows
+   cargo build --release -p aun-windows -p aun-entry
    ```
 
 2. テストする。DLLを登録せずに、画面に出ない専用のデスクトップで、本物のTSFの文書に打つ。PCの設定、画面、フォーカスには触れない
 
    ```sh
-   cargo test -p aun-windows
+   cargo test -p aun-windows -p aun-entry
    ```
 
-DLLは、同じフォルダーの`aun.dict`を読みます。なければ、すべてのキーをアプリに渡します。
+本体のDLLは、同じフォルダーの`aun.dict`と`meanings.tsv`を読みます。`aun.dict`がなければ、すべてのキーをアプリに渡します。`meanings.tsv`がなければ、候補の意味を出しません。
+
+小型AIモデルのプログラム（`aun_model.exe`）も、一緒に`target/release/`にできます。同じフォルダーの`model.gguf`を読み、終わらせるまで動き続けます。
+
+Visual C++のランタイムが入っていないPCでも読み込めるように、ランタイムをDLLに含めます（[.cargo/config.toml](../.cargo/config.toml)の`crt-static`）。環境変数`RUSTFLAGS`を使うとこの設定が無視され、DLLのビルドが止まります。
+
+アイコンの絵を変えるときは、[draw.py](../windows/src/icons/draw.py)を直して、作り直します。[uv](https://docs.astral.sh/uv/)と、Windows 11に入っているNoto Sans JPを使います。
+
+```sh
+uv run windows/src/icons/draw.py
+```
 
 > [!WARNING]
-> `regsvr32`でDLLを登録しないでください。PCの設定が変わります。登録は[段階3](windows.md#進め方)で、試すPCと元に戻す手順を決めてから行います。
+> `regsvr32`でDLLを直接登録しないでください。PCの設定が変わります。実際のアプリで試すときは、[使い捨てのサンドボックスから始める手順](windows-trial.md)に従います。

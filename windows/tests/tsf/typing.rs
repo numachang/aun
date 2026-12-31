@@ -2,7 +2,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::TextServices::*;
 use windows_core::{GUID, Interface};
 
-use crate::app::{ScopeAnswer, run, run_without_dictionary};
+use crate::app::{App, ScopeAnswer, run, run_without_dictionary};
 
 #[test]
 fn typing_shows_underlined_text_with_the_caret_after_it() {
@@ -184,7 +184,17 @@ fn asking_about_a_key_changes_nothing() {
             app.enter(keys);
             let before = (app.shown(), app.field.composing(), app.is_open());
             for key in [
-                VK_A, VK_SPACE, VK_RETURN, VK_ESCAPE, VK_BACK, VK_LEFT, VK_F5, VK_SHIFT, VK_KANJI,
+                VK_A,
+                VK_SPACE,
+                VK_RETURN,
+                VK_ESCAPE,
+                VK_BACK,
+                VK_LEFT,
+                VK_F5,
+                VK_SHIFT,
+                VK_KANJI,
+                VK_NONCONVERT,
+                VK_CONVERT,
             ] {
                 app.test_key(key);
                 let after = (app.shown(), app.field.composing(), app.is_open());
@@ -299,6 +309,31 @@ fn deactivating_keeps_the_text_and_activating_again_works() {
 }
 
 #[test]
+fn muhenkan_turns_aun_off_and_henkan_turns_it_on() {
+    run(|app| {
+        assert!(app.press(VK_CONVERT));
+        app.enter("kouen");
+        assert!(app.press(VK_CONVERT));
+        assert_eq!(app.shown(), "<公園>");
+        for _ in 0..2 {
+            assert!(app.press(VK_NONCONVERT));
+            assert!(!app.is_open());
+            assert_eq!(app.shown(), "公園");
+            assert_eq!(app.field.composing(), None);
+            assert!(!app.press(VK_A));
+        }
+        for _ in 0..2 {
+            assert!(app.press(VK_CONVERT));
+            assert!(app.is_open());
+        }
+        app.enter("make");
+        assert_eq!(app.shown(), "公園<負け>");
+        assert!(app.press(VK_NONCONVERT));
+        assert_eq!(app.shown(), "公園負け");
+    });
+}
+
+#[test]
 fn the_hankaku_key_turns_aun_off_and_on() {
     run(|app| {
         assert!(app.is_open());
@@ -340,7 +375,7 @@ fn a_field_that_refuses_input_gets_every_key() {
         run(move |app| {
             app.enter("kouen");
             app.field.set_compartment(&id, 1);
-            for key in [VK_A, VK_RETURN, VK_KANJI] {
+            for key in [VK_A, VK_RETURN, VK_KANJI, VK_NONCONVERT] {
                 assert!(!app.press(key), "{key:?}");
                 assert_eq!(app.shown(), "公園");
                 assert_eq!(app.field.composing(), None);
@@ -364,7 +399,7 @@ fn a_password_field_gets_every_key() {
             IS_ALPHANUMERIC_PIN_SET,
         ] {
             app.field.owner.scope.set(ScopeAnswer::Scope(scope));
-            for key in [VK_A, VK_1, VK_KANJI] {
+            for key in [VK_A, VK_1, VK_KANJI, VK_NONCONVERT] {
                 assert!(!app.press(key), "{scope:?} {key:?}");
             }
             assert_eq!(app.shown(), "");
@@ -374,6 +409,53 @@ fn a_password_field_gets_every_key() {
         app.enter("kouen");
         assert_eq!(app.shown(), "<公園>");
     });
+}
+
+#[test]
+fn a_private_or_unknown_field_converts_but_nothing_is_remembered() {
+    for (answer, second) in [
+        (ScopeAnswer::Nothing, "<講演>"),
+        (ScopeAnswer::Refused, "<公園>"),
+        (ScopeAnswer::Scope(IS_PRIVATE), "<公園>"),
+    ] {
+        run(move |app| {
+            app.field.owner.is_transitory.set(true);
+            app.field.owner.scope.set(answer);
+            app.enter("kyouju");
+            app.press(VK_RETURN);
+            app.field.clear();
+            app.enter("kouen");
+            assert_eq!(app.shown(), second, "{answer:?}");
+        });
+    }
+}
+
+#[test]
+fn a_private_input_is_forgotten_however_it_ends() {
+    let ends: [fn(&App); 3] = [
+        |app| {
+            app.press(VK_RETURN);
+        },
+        |app| {
+            app.press(VK_NONCONVERT);
+            app.press(VK_CONVERT);
+        },
+        |app| app.field.terminate_composition(),
+    ];
+    for end in ends {
+        run(move |app| {
+            app.field.owner.is_transitory.set(true);
+            app.field.owner.scope.set(ScopeAnswer::Scope(IS_PRIVATE));
+            app.enter("kyouju");
+            end(app);
+            app.settle();
+            assert_eq!(app.shown(), "教授");
+            app.field.owner.scope.set(ScopeAnswer::Nothing);
+            app.field.clear();
+            app.enter("kouen");
+            assert_eq!(app.shown(), "<公園>");
+        });
+    }
 }
 
 #[test]
@@ -392,7 +474,6 @@ fn the_input_ends_when_the_field_becomes_a_password_field() {
 fn a_field_of_an_unreadable_kind_gets_every_key() {
     run(|app| {
         for answer in [
-            ScopeAnswer::Refused,
             ScopeAnswer::WrongType,
             ScopeAnswer::NotAScope,
             ScopeAnswer::Unreadable,
@@ -463,7 +544,7 @@ fn after_a_panic_the_text_stays_and_every_key_goes_to_the_app() {
         assert_eq!(app.shown(), "公園");
         assert_eq!(app.field.composing(), None);
         app.repair_converter();
-        for key in [VK_A, VK_RETURN, VK_KANJI] {
+        for key in [VK_A, VK_RETURN, VK_KANJI, VK_NONCONVERT] {
             assert!(!app.press(key), "{key:?}");
         }
         assert_eq!(app.shown(), "公園");
@@ -484,7 +565,7 @@ fn a_call_from_another_thread_fails_without_ending_the_app() {
 #[test]
 fn without_a_dictionary_every_key_goes_to_the_app() {
     run_without_dictionary(|app| {
-        for key in [VK_A, VK_RETURN, VK_KANJI] {
+        for key in [VK_A, VK_RETURN, VK_KANJI, VK_NONCONVERT] {
             assert!(!app.press(key), "{key:?}");
         }
         assert_eq!(app.shown(), "");

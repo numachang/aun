@@ -4,6 +4,7 @@ use std::ops::Range;
 
 use crate::format::{self, SECTIONS, Section, StringsBuilder};
 use crate::sequences::{self, NO_WORD_ID, WordId, WordSequences};
+use crate::topic::is_hiragana;
 use crate::vectors::{self, WordVectors};
 
 pub(crate) type PosId = u16;
@@ -12,6 +13,7 @@ pub(crate) type PosId = u16;
 const WORD_LEN: usize = 5 + 5 + 2 + 2 + 2 + 3;
 /// 単語（位置と長さ）と段階。
 const ENGLISH_LEN: usize = 5 + 1;
+const SYMBOL_LEN: usize = 5 + 5;
 
 pub(crate) struct Word<'a> {
     pub reading: &'a str,
@@ -34,6 +36,7 @@ pub(crate) struct Tables<'a> {
     pub english: English<'a>,
     pub sequences: WordSequences<'a>,
     pub vectors: WordVectors<'a>,
+    pub symbols: Symbols<'a>,
 }
 
 #[derive(Clone, Copy)]
@@ -48,6 +51,8 @@ pub struct Sources<'a> {
     pub pairs: &'a str,
     /// `語 語 語<Tab>回数`の行。
     pub triples: &'a str,
+    /// `品詞<Tab>記号<Tab>空白で区切った読み`で始まる行。同じ読みの記号は、行の順に候補に出す。
+    pub symbols: &'a str,
 }
 
 impl Dictionary {
@@ -94,6 +99,11 @@ impl Dictionary {
             strings.push(&mut vector_records, word)?;
             vector_values.extend_from_slice(values);
         }
+        let mut symbol_records = Vec::new();
+        for (reading, symbol) in parse_symbols(sources.symbols) {
+            strings.push(&mut symbol_records, reading)?;
+            strings.push(&mut symbol_records, symbol)?;
+        }
         let (connection_size, connections) = build_connections(sources.connections)?;
         let mut meta = Vec::new();
         format::push_u32(&mut meta, connection_size)?;
@@ -112,6 +122,7 @@ impl Dictionary {
             (Section::Pairs, sequences.pairs),
             (Section::PairTriples, sequences.pair_triples),
             (Section::Triples, sequences.triples),
+            (Section::Symbols, symbol_records),
         ] {
             sections[section as usize] = bytes;
         }
@@ -158,6 +169,10 @@ impl Dictionary {
                 section(Section::VectorValues)?,
                 format::u32_at(meta, 4) as usize,
             )?,
+            symbols: Symbols {
+                strings,
+                records: format::records(section(Section::Symbols)?)?,
+            },
         })
     }
 }
@@ -191,6 +206,23 @@ fn parse_words(text: &str) -> Result<Vec<SourceWord<'_>>, String> {
         .collect::<Result<Vec<_>, String>>()?;
     words.sort_by_key(|word| word.reading);
     Ok(words)
+}
+
+/// かなで打てる読みだけを残す。変体仮名は、表示できないフォントが多いので除く。
+fn parse_symbols(text: &str) -> Vec<(&str, &str)> {
+    let mut symbols: Vec<(&str, &str)> = text
+        .lines()
+        .filter_map(|line| {
+            let mut columns = line.split('\t').skip(1);
+            Some((columns.next()?, columns.next()?))
+        })
+        .map(|(symbol, readings)| (symbol, readings.split(' ')))
+        .filter(|(_, readings)| !readings.clone().any(|reading| reading == "へんたいがな"))
+        .flat_map(|(symbol, readings)| readings.map(move |reading| (reading, symbol)))
+        .filter(|(reading, _)| !reading.is_empty() && reading.chars().all(is_hiragana))
+        .collect();
+    symbols.sort_by_key(|&(reading, _)| reading);
+    symbols
 }
 
 fn english_levels(lists: &[(u8, String)]) -> BTreeMap<&str, u8> {
@@ -333,6 +365,26 @@ impl English<'_> {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct Symbols<'a> {
+    strings: &'a [u8],
+    records: &'a [[u8; SYMBOL_LEN]],
+}
+
+impl<'a> Symbols<'a> {
+    pub(crate) fn read_as(&self, reading: &str) -> Vec<&'a str> {
+        let Self { strings, records } = *self;
+        let reading_of = |record: &[u8; SYMBOL_LEN]| format::string_at(strings, record, 0);
+        let start = records.partition_point(|record| reading_of(record) < reading.as_bytes());
+        records[start..]
+            .iter()
+            .take_while(|&record| reading_of(record) == reading.as_bytes())
+            .filter_map(|record| std::str::from_utf8(format::string_at(strings, record, 5)).ok())
+            .filter(|symbol| !symbol.is_empty())
+            .collect()
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -343,6 +395,7 @@ pub(crate) mod tests {
         english: &[],
         pairs: "",
         triples: "",
+        symbols: "",
     };
 
     pub(crate) const NO_VECTORS: &str = "0 1";
@@ -360,6 +413,7 @@ pub(crate) mod tests {
             english: &english,
             pairs: "橋 を\t100\nを 渡る\t100\n箸 を\t50",
             triples: "橋 を 渡る\t100",
+            symbols: "記号\t⌒\tはし",
         };
         let vectors = "3 2\n橋 1 0\n渡る 1 1\ngo 0 1\n";
         Dictionary::build(sources, vectors.as_bytes()).unwrap()
@@ -420,6 +474,22 @@ pub(crate) mod tests {
             ..EMPTY
         };
         assert!(Dictionary::build(short, NO_VECTORS.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn finds_symbols_by_reading_in_the_order_of_the_list() {
+        let symbols = "POS\tCHAR\tReading (space separated)\tdescription\n\
+                       記号\t￣\tうえ おーばーらいん\t上線\n\
+                       # 注釈\n\n\
+                       記号\t↑\tやじるし うえや ^ うえ\t矢印\n\
+                       記号\t𛀁\tえ へんたいがな うえ";
+        let dictionary = open(Sources { symbols, ..EMPTY }, NO_VECTORS);
+        let symbols = dictionary.tables().symbols;
+        assert_eq!(symbols.read_as("うえ"), ["￣", "↑"]);
+        assert_eq!(symbols.read_as("やじるし"), ["↑"]);
+        for reading in ["う", "うえや ", "^", "", "え"] {
+            assert!(symbols.read_as(reading).is_empty(), "{reading}");
+        }
     }
 
     #[test]

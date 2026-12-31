@@ -1,0 +1,84 @@
+﻿<#
+.SYNOPSIS
+DLLを作り、Windowsサンドボックスで試すためのフォルダーにまとめる。PCの設定は変えない。
+
+.PARAMETER Trace
+キーを素通しにした理由を、trace.ps1で見られる版を作る。
+#>
+param([switch]$Trace)
+
+$ErrorActionPreference = 'Stop'
+
+$root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
+$dictionaries = 'aun.dict', 'meanings.tsv' | ForEach-Object { Join-Path $root "data\$_" }
+$model = Join-Path $root 'data\zenz\zenz-v3.1-xsmall-Q5_K_M.gguf'
+foreach ($dictionary in $dictionaries + $model | Where-Object { -not (Test-Path -LiteralPath $_) }) {
+    throw "$dictionary がありません。docs/development.mdの手順で作ってください。"
+}
+
+function Invoke-Checked([string]$Program, [string[]]$Arguments) {
+    & $Program @Arguments
+    if ($LASTEXITCODE -ne 0) {
+        throw "$Program $Arguments が失敗しました。"
+    }
+}
+
+Push-Location $root
+try {
+    $metadata = Invoke-Checked cargo 'metadata', '--no-deps', '--format-version', '1' | ConvertFrom-Json
+    $features = if ($Trace) { '--features', 'aun-windows/trace' } else { @() }
+    Invoke-Checked cargo (@('build', '--release', '-p', 'aun-windows', '-p', 'aun-entry') + $features)
+    $commit = Invoke-Checked git 'rev-parse', '--short', 'HEAD'
+    # ビルドのたびにDLLの中身は少し変わるので、ソースで名前を決める。
+    $entrySources = Invoke-Checked git 'rev-parse', 'HEAD:windows/entry/src', 'HEAD:windows/src/guard.rs'
+    $entrySource = ($entrySources | ForEach-Object { $_.Substring(0, 7) }) -join '-'
+} finally {
+    Pop-Location
+}
+$version = ($metadata.packages | Where-Object name -eq 'aun-windows').version
+
+$trial = Join-Path $metadata.target_directory 'aun-trial'
+$package = Join-Path $trial 'package'
+$files = Join-Path $package "aun\$version-$commit$(if ($Trace) { '-trace' })"
+$entry = Join-Path $package "aun\entry-$entrySource"
+$log = Join-Path $trial 'log'
+New-Item -ItemType Directory -Force -Path $package, $log | Out-Null
+# このフォルダーを開いているPowerShellがあると、フォルダー自体は消せない。
+Get-ChildItem -LiteralPath $package | Remove-Item -Recurse
+New-Item -ItemType Directory -Path $files, $entry | Out-Null
+$release = Join-Path $metadata.target_directory 'release'
+Copy-Item -LiteralPath (Join-Path $release 'aun_windows.dll'), (Join-Path $release 'aun_model.exe') -Destination $files
+Copy-Item -LiteralPath $dictionaries -Destination $files
+Copy-Item -LiteralPath $model -Destination (Join-Path $files 'model.gguf')
+Copy-Item -LiteralPath (Join-Path $release 'aun_entry.dll') -Destination $entry
+foreach ($name in 'setup.ps1', 'trial.ps1', 'trace.ps1', 'fields.ps1', 'fields.html') {
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination $package
+}
+
+$escape = [Security.SecurityElement]
+$sandbox = Join-Path $trial 'aun.wsb'
+$configuration = @"
+<Configuration>
+  <Networking>Disable</Networking>
+  <AudioInput>Disable</AudioInput>
+  <MappedFolders>
+    <MappedFolder>
+      <HostFolder>$($escape::Escape($package))</HostFolder>
+      <SandboxFolder>C:\aun-trial\package</SandboxFolder>
+      <ReadOnly>true</ReadOnly>
+    </MappedFolder>
+    <MappedFolder>
+      <HostFolder>$($escape::Escape($log))</HostFolder>
+      <SandboxFolder>C:\aun-trial\log</SandboxFolder>
+      <ReadOnly>false</ReadOnly>
+    </MappedFolder>
+  </MappedFolders>
+  <LogonCommand>
+    <Command>cmd.exe /c start powershell.exe -NoExit -ExecutionPolicy Bypass -File C:\aun-trial\package\trial.ps1</Command>
+  </LogonCommand>
+</Configuration>
+"@
+[IO.File]::WriteAllText($sandbox, $configuration)
+
+"できました。これを開くと、サンドボックスで試せます: $sandbox"
+"記録は、ここに書き出されます: $log"

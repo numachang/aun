@@ -1,5 +1,6 @@
 //! WindowsへのIMEの登録と解除。管理者の権限が要り、PCの設定を変える。
 
+use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 
 use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, WIN32_ERROR};
@@ -32,13 +33,15 @@ pub fn register(dll: &Path) -> Result<()> {
 fn register_all(dll: &Path) -> Result<()> {
     register_class(dll)?;
     let name: Vec<u16> = NAME.encode_utf16().collect();
+    // aun.rcのアイコン。入口のDLLには1つしかないので、最初のものを指す。
+    let icon: Vec<u16> = dll.as_os_str().encode_wide().collect();
     unsafe {
         profiles()?.RegisterProfile(
             &TEXT_SERVICE,
             JAPANESE,
             &PROFILE,
             &name,
-            &[],
+            &icon,
             0,
             HKL::default(),
             0,

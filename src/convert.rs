@@ -3,6 +3,7 @@ use std::fmt;
 use std::ops::Range;
 
 use crate::dictionary::{Dictionary, PosId, Prefix, Tables};
+use crate::meanings::Meanings;
 use crate::romaji::{Kana, kana_at};
 use crate::sequences::{History, WordId};
 use crate::topic::{FirstPassWord, Topic};
@@ -12,6 +13,8 @@ const SENTENCE_EDGE: PosId = 0;
 const NOUN_VERBAL: PosId = 1841;
 const NOUN: PosId = 1851;
 const NUMBER: PosId = 2043;
+/// 「共」「旧」など。「各」「新」のように英語の前にもよく付く接頭辞は、別の番号を持つ。
+const RARE_PREFIX: PosId = 2600;
 const SYMBOL: PosId = 2644;
 const PERIOD: PosId = 2652;
 const COMMA: PosId = 2658;
@@ -19,11 +22,22 @@ const COMMA: PosId = 2658;
 const ENGLISH_BASE_COST: i32 = 4500;
 const ENGLISH_COST_PER_LEVEL: i32 = 50;
 const UNKNOWN_ENGLISH_BASE_COST: i32 = 5000;
-const UNKNOWN_ENGLISH_COST_PER_KEY: i32 = 1400;
+const UNKNOWN_ENGLISH_COST_PER_KEY: i32 = 1700;
 const UNKNOWN_ENGLISH_COST_PER_CASE_CHANGE: i32 = 3000;
 /// これより長い英単語は、英字の並びの終わりまで続くものだけを候補にする。
 const MAX_ENGLISH_LEN: usize = 40;
+/// 空白は英単語の間に打つので、その後の日本語は選ばれにくくする。
+const JAPANESE_AFTER_SPACE_COST: i32 = 4000;
+const OPTION_BASE_COST: i32 = 1500;
+const OPTION_COST_PER_KEY: i32 = 900;
+const FILE_EXTENSIONS: &[&str] = &[
+    "bat", "c", "cfg", "conf", "cpp", "cs", "css", "csv", "dll", "docx", "env", "exe", "gif",
+    "git", "go", "h", "html", "ini", "java", "jpg", "js", "json", "jsonl", "jsx", "kt", "lock",
+    "log", "md", "pdf", "php", "png", "pptx", "ps1", "py", "rb", "rs", "sh", "sql", "svg", "swift",
+    "tar", "toml", "ts", "tsv", "tsx", "txt", "xlsx", "xml", "yaml", "yml", "zip",
+];
 const UNKNOWN_KANA_COST: i32 = 12000;
+const ENGLISH_AFTER_RARE_PREFIX_COST: i32 = 500;
 const STRAY_SPACE_COST: i32 = 30000;
 const SEQUENCE_PENALTY: i32 = 1000;
 const BEAM_WIDTH: usize = 50;
@@ -71,6 +85,7 @@ impl std::error::Error for UnsupportedKey {}
 
 pub struct Converter {
     dictionary: Dictionary,
+    meanings: Option<Meanings>,
 }
 
 /// 打鍵の範囲。どの経路の語も、この両端をまたがない。
@@ -194,7 +209,28 @@ struct Paths<T> {
 
 impl Converter {
     pub fn new(dictionary: Dictionary) -> Self {
-        Self { dictionary }
+        Self {
+            dictionary,
+            meanings: None,
+        }
+    }
+
+    pub fn with_meanings(self, meanings: Meanings) -> Self {
+        Self {
+            meanings: Some(meanings),
+            ..self
+        }
+    }
+
+    pub(crate) fn meaning(&self, words: &[Segment]) -> Vec<&str> {
+        let Some(meanings) = &self.meanings else {
+            return Vec::new();
+        };
+        (words.iter())
+            .filter(|word| word.kind == Kind::Japanese)
+            .map(|word| meanings.of(&word.surface, &word.reading))
+            .find(|senses| !senses.is_empty())
+            .unwrap_or_default()
     }
 
     /// `context`は、カーソルの直前にある確定済みの文章。
@@ -215,6 +251,10 @@ impl Converter {
     /// 表記の違う変換結果を並べる。先頭は[`convert`](Self::convert)の結果で、残りはコストの安い順。
     pub fn candidates(&self, context: &str, keys: &str) -> Result<Vec<Conversion>, UnsupportedKey> {
         self.candidates_fixed(context, keys, &[])
+    }
+
+    pub(crate) fn symbols(&self, reading: &str) -> Vec<&str> {
+        self.dictionary.tables().symbols.read_as(reading)
     }
 
     pub(crate) fn candidates_fixed(
@@ -291,7 +331,13 @@ impl<'a> Tables<'a> {
     }
 
     fn nodes(&self, keys: &'a str, limits: &Limits<'a>) -> Vec<Node<'a>> {
-        let kana: Vec<_> = (0..keys.len()).map(|at| kana_at(keys, at)).collect();
+        let kana: Vec<_> = (0..keys.len())
+            .map(|at| {
+                let mut kana = kana_at(keys, at);
+                kana.retain(|kana| kana.text != "ー" || follows_kana(keys, at));
+                kana
+            })
+            .collect();
         let mut nodes = Vec::new();
         for start in 0..keys.len() {
             self.push_japanese(&kana, start, start, &self.japanese.all(), &mut nodes);
@@ -307,6 +353,8 @@ impl<'a> Tables<'a> {
             // 数字と長い英字の並びは途中で切ったノードを作らないので、区切りで終わりにする。
             let within = &keys[..limits.wall_after(start).unwrap_or(keys.len())];
             self.push_english(within, start, &mut nodes);
+            nodes.extend(option(within, start));
+            nodes.extend(self.file_name(within, start));
             nodes.extend(non_letter(within, start));
         }
         if !limits.walls.is_empty() {
@@ -354,11 +402,7 @@ impl<'a> Tables<'a> {
         let whole_run = (letters > MAX_ENGLISH_LEN).then_some(letters);
         for len in (1..=letters.min(MAX_ENGLISH_LEN)).chain(whole_run) {
             let word = &keys[start..start + len];
-            let cost = match self.english.level(word) {
-                Some(level) => ENGLISH_BASE_COST + ENGLISH_COST_PER_LEVEL * i32::from(level),
-                None => unknown_english_cost(word),
-            };
-            let noun = Node::noun(start, len, word, Kind::English, cost);
+            let noun = Node::noun(start, len, word, Kind::English, self.english_cost(word));
             nodes.push(Node {
                 left: NOUN_VERBAL,
                 right: NOUN_VERBAL,
@@ -366,6 +410,30 @@ impl<'a> Tables<'a> {
             });
             nodes.push(noun);
         }
+    }
+
+    fn english_cost(&self, word: &str) -> i32 {
+        match self.english.level(word) {
+            Some(level) => ENGLISH_BASE_COST + ENGLISH_COST_PER_LEVEL * i32::from(level),
+            None => unknown_english_cost(word),
+        }
+    }
+
+    fn file_name(&self, keys: &'a str, start: usize) -> Option<Node<'a>> {
+        if keys[..start].ends_with(is_name_key) {
+            return None;
+        }
+        let rest = &keys[start..];
+        let (name, after) = rest.split_once('.')?;
+        if name.is_empty() || !name.chars().all(is_name_key) {
+            return None;
+        }
+        let extension = (FILE_EXTENSIONS.iter())
+            .filter(|&&extension| after.starts_with(extension))
+            .max_by_key(|extension| extension.len())?;
+        let len = name.len() + 1 + extension.len();
+        let cost = self.english_cost(name);
+        Some(Node::noun(start, len, &rest[..len], Kind::English, cost))
     }
 
     fn shortest_path(&self, keys: &str, nodes: &[Node<'_>]) -> Conversion {
@@ -469,8 +537,12 @@ impl<'a> Tables<'a> {
     fn connection<T>(&self, previous: &State<T>, kind: Kind, left: PosId) -> Option<i32> {
         match (previous.kind, kind) {
             (Kind::English, Kind::English) => None,
+            (Kind::Space, Kind::Japanese) => Some(JAPANESE_AFTER_SPACE_COST),
             (Kind::English, Kind::Space) | (Kind::Space, _) => Some(0),
             (_, Kind::Space) => Some(STRAY_SPACE_COST),
+            (Kind::Japanese, Kind::English) if previous.right == RARE_PREFIX => {
+                Some(self.connections.cost(previous.right, left) + ENGLISH_AFTER_RARE_PREFIX_COST)
+            }
             _ => Some(self.connections.cost(previous.right, left)),
         }
     }
@@ -523,14 +595,17 @@ fn trace(keys: &str, nodes: &[Node<'_>], steps: &[Step], end: Arrival) -> Conver
 
 fn keep_ascii_punctuation(segments: &mut [Segment]) {
     let has = |kind| segments.iter().any(|segment| segment.kind == kind);
-    if has(Kind::Japanese) || !has(Kind::English) {
+    if has(Kind::Japanese) {
         return;
     }
+    let has_english = has(Kind::English);
     for segment in segments {
-        if matches!(
-            (segment.keys.as_str(), segment.surface.as_str()),
-            (".", "。") | (",", "、")
-        ) {
+        let is_kept = match (segment.keys.as_str(), segment.surface.as_str()) {
+            (".", "。") | (",", "、") => has_english,
+            ("?", "？") | ("!", "！") => true,
+            _ => false,
+        };
+        if is_kept {
             segment.surface.clone_from(&segment.keys);
             segment.reading.clone_from(&segment.keys);
         }
@@ -559,12 +634,37 @@ fn unknown_english_cost(word: &str) -> i32 {
         + UNKNOWN_ENGLISH_COST_PER_CASE_CHANGE * case_changes as i32
 }
 
+fn follows_kana(keys: &str, at: usize) -> bool {
+    keys[..at]
+        .trim_end_matches('-')
+        .ends_with(['a', 'i', 'u', 'e', 'o', 'n'])
+}
+
+fn is_name_key(key: char) -> bool {
+    key.is_ascii_alphanumeric() || matches!(key, '-' | '_')
+}
+
+fn option(keys: &str, start: usize) -> Option<Node<'_>> {
+    let rest = &keys[start..];
+    if !(start == 0 || keys[..start].ends_with(' ')) || !rest.starts_with('-') {
+        return None;
+    }
+    let len = rest.find(|key| !is_name_key(key)).unwrap_or(rest.len());
+    if !rest[..len].contains(|key: char| key.is_ascii_alphabetic()) {
+        return None;
+    }
+    let cost = OPTION_BASE_COST + OPTION_COST_PER_KEY * len as i32;
+    Some(Node::noun(start, len, &rest[..len], Kind::English, cost))
+}
+
 fn non_letter(keys: &str, start: usize) -> Option<Node<'_>> {
     let rest = &keys[start..];
     let (surface, pos, kind) = match rest.chars().next()? {
         ' ' => (" ", SYMBOL, Kind::Space),
         ',' => ("、", COMMA, Kind::Symbol),
         '.' => ("。", PERIOD, Kind::Symbol),
+        '?' => ("？", SYMBOL, Kind::Symbol),
+        '!' => ("！", SYMBOL, Kind::Symbol),
         '0'..='9' => (leading_number(rest), NUMBER, Kind::Symbol),
         key if key.is_ascii_alphabetic() => return None,
         _ => (&rest[..1], SYMBOL, Kind::Symbol),
@@ -658,6 +758,16 @@ mod tests {
     }
 
     #[test]
+    fn a_rare_prefix_needs_to_be_clearly_cheaper_before_english() {
+        for (cost, expected) in [(2800, "今日made"), (2000, "共made")] {
+            let words = format!("きょう 1 1 3000 今日\nきょう 2600 2600 {cost} 共");
+            assert_eq!(convert(&words, "kyoumade"), expected);
+        }
+        let words = "きょう 1 1 3000 今日\nきょう 2600 2600 2800 共\nしゃ 1 1 0 者";
+        assert_eq!(convert(words, "kyousya"), "共者");
+    }
+
+    #[test]
     fn breaks_ties_the_same_way_every_time() {
         let words = "はし 1 1 3000 橋\nはし 1 1 3000 箸";
         assert_eq!(convert(words, "hashi"), "橋");
@@ -728,6 +838,32 @@ mod tests {
     }
 
     #[test]
+    fn a_long_vowel_follows_kana() {
+        let words = "ー 1 1 0 ー\nらーめん 1 1 0 ラーメン\nか 1 1 0 か";
+        assert_eq!(convert(words, "ra-men"), "ラーメン");
+        assert_eq!(convert(words, "ka--"), "かーー");
+        assert_eq!(convert(words, "go -"), "go -");
+        assert_eq!(convert(words, "go 3-"), "go 3-");
+    }
+
+    #[test]
+    fn keeps_command_options_and_file_names() {
+        let words = "ぁ 1 1 5000 ァ\nを 1 1 0 を\nあ 1 1 0 あ\nした 1 1 0 した\nご 1 1 4000 後";
+        assert_eq!(convert(words, "go -la"), "go -la");
+        assert_eq!(convert(words, "go --in-go"), "go --in-go");
+        assert_eq!(convert(words, "go a.txt"), "go a.txt");
+        assert_eq!(convert(words, "a.txtwo"), "a.txtを");
+        assert_eq!(convert(words, "shita.go"), "した。後");
+    }
+
+    #[test]
+    fn prefers_english_after_a_space() {
+        let words = "で 1 1 0 デ\nの 1 1 0 の";
+        assert_eq!(convert(words, "go dev"), "go dev");
+        assert_eq!(convert(words, "go no"), "go の");
+    }
+
+    #[test]
     fn space_follows_english() {
         assert_eq!(convert("まで 1 1 0 まで", "made in"), "made in");
     }
@@ -742,6 +878,21 @@ mod tests {
     #[test]
     fn keeps_decimal_points() {
         assert_eq!(convert("", "1.5."), "1.5。");
+    }
+
+    #[test]
+    fn question_and_exclamation_marks_are_wide_only_with_japanese() {
+        let words = "あさ 1 1 3000 朝";
+        for (keys, expected) in [
+            ("asa?", "朝？"),
+            ("asa!?", "朝！？"),
+            ("made?asa", "made？朝"),
+            ("made?", "made?"),
+            ("go made!", "go made!"),
+            ("10?", "10?"),
+        ] {
+            assert_eq!(convert(words, keys), expected);
+        }
     }
 
     #[test]

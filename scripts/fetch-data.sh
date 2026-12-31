@@ -2,11 +2,15 @@
 set -eu
 cd "$(dirname "$0")/.."
 
-mozc=https://raw.githubusercontent.com/google/mozc/83e3c2bc7dd937cdfaeefc12dffce68a1e4a58bb/src/data/dictionary_oss
+mozc_data=https://raw.githubusercontent.com/google/mozc/83e3c2bc7dd937cdfaeefc12dffce68a1e4a58bb/src/data
+mozc=$mozc_data/dictionary_oss
+mozc_symbols=$mozc_data/symbol/symbol.tsv
 scowl=https://downloads.sourceforge.net/wordlist/scowl-2020.12.07.tar.gz
 nwc=https://s3-ap-northeast-1.amazonaws.com/nwc2010-ngrams/word/over999
 chive=chive-1.3-mc90
 chive_url=https://sudachi.s3-ap-northeast-1.amazonaws.com/chive/$chive.tar.gz
+usage=https://raw.githubusercontent.com/hiroyuki-komatsu/japanese-usage-dictionary/38d34621238afe66e8e669ff0a37bc84039b6b93
+wiktionary=https://kaikki.org/jawiktionary/raw-wiktextract-data.jsonl.gz
 zenz=https://huggingface.co/Miwa-Keita/zenz-v3.1
 zenz_xsmall=$zenz-xsmall-gguf/resolve/5c0c4db8c8cc66a6ef01520475bebd56b41f6236/ggml-model-Q5_K_M.gguf
 zenz_small=$zenz-small-gguf/resolve/ddf6e44b2e05ab7ea9a3e31559c5e7948761365c/ggml-model-Q5_K_M.gguf
@@ -26,7 +30,7 @@ fetch() {
   fi
 }
 
-mkdir -p data/mozc data/scowl data/nwc data/chive data/zenz
+mkdir -p data/mozc data/scowl data/nwc data/chive data/zenz data/usage data/wiktionary
 pids=
 fetch 07aa59453223ecbff74739b5219da7bfdc6a3691a6f8a13a56fc2d4d509432c5 data/mozc/connection_single_column.txt "$mozc/connection_single_column.txt" & pids="$pids $!"
 fetch 5b81c3daccdb4cd61606d61f136ed1f553df64ffde3f3ebcb586e389fb298f83 data/mozc/dictionary00.txt "$mozc/dictionary00.txt" & pids="$pids $!"
@@ -39,12 +43,15 @@ fetch f22dd6184e46e49ec302b42746626af3d4e0ecd269b3b96316e57343af777c34 data/mozc
 fetch d05ecfb3d4e4ae721637dba56ff63057255ebb8e350b0e2996796df9323a5755 data/mozc/dictionary07.txt "$mozc/dictionary07.txt" & pids="$pids $!"
 fetch b5446c22b68efed2f8b070abd8b127d352a74c21398e59ab40dbf5b4f8ae8906 data/mozc/dictionary08.txt "$mozc/dictionary08.txt" & pids="$pids $!"
 fetch 1258bf824c44186917a6501884f336b7c04aad1983e7d7e60573800ef39aa886 data/mozc/dictionary09.txt "$mozc/dictionary09.txt" & pids="$pids $!"
+fetch bc68b032a195f203dccba6f95667424199ba9b185fee2be64eeaa959253c097a data/mozc/symbol.tsv "$mozc_symbols" & pids="$pids $!"
 fetch 5587667caa20c4891390c2d42dbb4d5c4c3f41bee77af1457ece3ba23fb859cc data/scowl.tar.gz "$scowl" & pids="$pids $!"
 fetch 3f7899c3d7c28385423a5284f41c9a562be025015ce845df38caf9f9734e1187 data/nwc/2gm-0000.xz "$nwc/2gms/2gm-0000.xz" & pids="$pids $!"
 fetch 8dec643d02d5925567426c2468625c7b572cc3e45975c77b025660934ea682f6 data/nwc/3gm-0000.xz "$nwc/3gms/3gm-0000.xz" & pids="$pids $!"
 fetch 885c7db3b8cd8ad1311ac32eafc874007f45010791b3c1f1e934a2aa0c7d22b0 "data/chive/$chive.tar.gz" "$chive_url" & pids="$pids $!"
 fetch 189638370c43292fd54ba5e83854b24887ddd57e8914e19095514e663f60c7f5 data/zenz/zenz-v3.1-xsmall-Q5_K_M.gguf "$zenz_xsmall" & pids="$pids $!"
 fetch 4de930c06bef8c263aa1aa40684af206db4ce1b96375b3b8ed0ea508e0b14f6c data/zenz/zenz-v3.1-small-Q5_K_M.gguf "$zenz_small" & pids="$pids $!"
+fetch 9a5ff4ab0be399e01e6aeb8637a166d421299f92a3c39df93fab6bcbaf3e68b8 data/usage/usage_dict.txt "$usage/usage_dict.txt" & pids="$pids $!"
+fetch 91e74c9b189a60a3f5ba13b4aa28f87f25ee9252a64d547784e72752d089631a data/usage/LICENSE "$usage/LICENSE" & pids="$pids $!"
 for pid in $pids; do wait "$pid"; done
 
 tar xzf data/scowl.tar.gz -C data/scowl --strip-components=1 scowl-2020.12.07/Copyright scowl-2020.12.07/final
@@ -59,5 +66,13 @@ if [ ! -f "data/chive/$chive.txt" ]; then
   mv "data/chive/unpacking/$chive/LICENSE" data/chive/LICENSE
   mv "data/chive/unpacking/$chive/$chive.txt" "data/chive/$chive.txt"
   rm -rf data/chive/unpacking
+fi
+# 配布元が定期的に作り直すので、ハッシュは固定できない。新しくするときは、ja.jsonlを消してから実行する。
+if [ ! -f data/wiktionary/ja.jsonl ]; then
+  curl -sfL --retry 3 "$wiktionary" -o data/wiktionary/raw.jsonl.gz
+  gzip -t data/wiktionary/raw.jsonl.gz
+  gzip -dc data/wiktionary/raw.jsonl.gz | grep -F '"lang_code": "ja"' >data/wiktionary/ja.tmp
+  mv data/wiktionary/ja.tmp data/wiktionary/ja.jsonl
+  rm data/wiktionary/raw.jsonl.gz
 fi
 echo "data/に辞書を用意しました。続けて aun prepare を実行してください"

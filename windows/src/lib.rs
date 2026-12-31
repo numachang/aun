@@ -1,4 +1,4 @@
-//! WindowsのTSF（Text Services Framework）から使う、aunのDLL。
+//! WindowsのTSF（Text Services Framework）から使う、aunの本体のDLL。入口のDLL（`aun_entry.dll`）が読み込む。
 //!
 //! # `unsafe`の前提
 //!
@@ -6,13 +6,17 @@
 //! [`guard::Bound`]と`windows`クレートの参照カウントが守る。この前提だけで足りる`unsafe`には、
 //! 理由を書かない。ほかの前提が要るところには、`SAFETY`を書く。
 
+pub mod advisor;
 mod attributes;
-pub mod candidates;
 mod document;
 pub mod guard;
 mod keys;
-mod register;
+mod mode;
+pub mod model;
+pub mod popup;
 pub mod service;
+pub mod theme;
+mod trace;
 
 use std::ffi::{OsString, c_void};
 use std::fs::File;
@@ -20,7 +24,7 @@ use std::os::windows::ffi::OsStringExt;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
-use aun::{Converter, Dictionary};
+use aun::{Converter, Dictionary, Meanings};
 use memmap2::Mmap;
 use windows::Win32::Foundation::{
     CLASS_E_CLASSNOTAVAILABLE, CLASS_E_NOAGGREGATION, E_FAIL, E_POINTER, HMODULE, S_FALSE,
@@ -35,12 +39,18 @@ use windows_core::{
     BOOL, Error, GUID, HRESULT, IUnknown, Interface, PCWSTR, Ref, Result, implement,
 };
 
-pub use register::TEXT_SERVICE;
-
+use advisor::{Advisor, InstalledModel};
 use guard::catch;
+use model::pipe_name;
 use service::TextService;
 
+#[cfg(not(target_feature = "crt-static"))]
+compile_error!("Visual C++のランタイムがないPCでも読み込めるように、crt-staticを付けてビルドする");
+
+/// 入口のDLL（`aun_entry.dll`）が、同じ値で本体を探す。
+pub const TEXT_SERVICE: GUID = GUID::from_u128(0x3e3c8ae6_dd5d_4203_8d95_453a4c290ea2);
 const DICTIONARY_FILE: &str = "aun.dict";
+const MEANINGS_FILE: &str = "meanings.tsv";
 const MAX_PATH_UNITS: usize = 32_768;
 
 /// # Safety
@@ -73,22 +83,6 @@ pub extern "system" fn DllCanUnloadNow() -> HRESULT {
     S_FALSE
 }
 
-/// PCの設定を変える。`regsvr32`が、管理者の権限で呼ぶ。
-#[unsafe(no_mangle)]
-pub extern "system" fn DllRegisterServer() -> HRESULT {
-    catch(E_FAIL, || {
-        module_path()
-            .and_then(|path| register::register(&path))
-            .into()
-    })
-}
-
-/// PCの設定を変える。`regsvr32 /u`が、管理者の権限で呼ぶ。
-#[unsafe(no_mangle)]
-pub extern "system" fn DllUnregisterServer() -> HRESULT {
-    catch(E_FAIL, || register::unregister().into())
-}
-
 #[implement(IClassFactory)]
 struct Factory;
 
@@ -108,7 +102,8 @@ impl IClassFactory_Impl for Factory_Impl {
             return Err(CLASS_E_NOAGGREGATION.into());
         }
         catch(Err(E_FAIL.into()), || {
-            let service: ITfTextInputProcessorEx = TextService::new(installed_converter()).into();
+            let service: ITfTextInputProcessorEx =
+                TextService::new(installed_converter(), installed_advisor()).into();
             // SAFETY: 上でnullでないと確かめた。
             unsafe { service.query(interface, object).ok() }
         })
@@ -123,13 +118,31 @@ fn installed_converter() -> Option<&'static Converter> {
     static CONVERTER: OnceLock<Option<Converter>> = OnceLock::new();
     CONVERTER
         .get_or_init(|| {
-            let path = module_path().ok()?.with_file_name(DICTIONARY_FILE);
-            let file = File::open(path).ok()?;
-            // SAFETY: 辞書は版ごとのフォルダーに置き、書き換えない。
-            let bytes = unsafe { Mmap::map(&file) }.ok()?;
-            Some(Converter::new(Dictionary::open(bytes).ok()?))
+            let converter = Converter::new(Dictionary::open(installed(DICTIONARY_FILE)?).ok()?);
+            Some(match installed(MEANINGS_FILE) {
+                Some(bytes) => converter.with_meanings(Meanings::open(bytes)),
+                None => converter,
+            })
         })
         .as_ref()
+}
+
+fn installed_advisor() -> Option<&'static Advisor> {
+    static ADVISOR: OnceLock<Option<Advisor>> = OnceLock::new();
+    ADVISOR
+        .get_or_init(|| {
+            // 版のフォルダーが並ぶ場所。入れ替えの間は、別の版のモデルが動いていることがある。
+            let folder = module_path().ok()?.parent()?.parent()?.to_owned();
+            let pipe = pipe_name().ok()?;
+            Some(Advisor::new(InstalledModel { pipe, folder }))
+        })
+        .as_ref()
+}
+
+fn installed(name: &str) -> Option<Mmap> {
+    let file = File::open(module_path().ok()?.with_file_name(name)).ok()?;
+    // SAFETY: 辞書は版ごとのフォルダーに置き、書き換えない。
+    unsafe { Mmap::map(&file) }.ok()
 }
 
 fn module_path() -> Result<PathBuf> {

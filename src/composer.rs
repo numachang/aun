@@ -2,8 +2,8 @@ use std::collections::BTreeSet;
 use std::mem;
 use std::ops::Range;
 
-use crate::convert::{Converter, Fixed, Kind, Segment};
-use crate::rescore::katakana;
+use crate::convert::{Conversion, Converter, Fixed, Kind, Segment};
+use crate::form::{Form, cases};
 use crate::romaji::{kana_ends, read};
 use crate::topic::is_hiragana;
 
@@ -11,6 +11,8 @@ use crate::topic::is_hiragana;
 const MAX_KEYS: usize = 300;
 /// 一覧の1ページの行数。数字キーは、今のページの行を選ぶ。
 pub const CANDIDATES_PER_PAGE: usize = 9;
+/// 記号より前に出す変換の数。1ページの残りに記号を出し、入りきらない記号は変換の後に回す。
+const CONVERSIONS_BEFORE_SYMBOLS: usize = 3;
 const REMEMBERED_CHARS: usize = 200;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,10 +30,7 @@ pub enum Key {
     Down,
     ShiftLeft,
     ShiftRight,
-    /// F6
-    ToKana,
-    /// F10
-    ToLetters,
+    To(Form),
     /// CtrlやAltとの組み合わせを含む、ほかのキー。
     Other,
 }
@@ -56,6 +55,7 @@ const PASSED: Response = Response {
 /// 画面に出すもの。入力がなければ空。
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct View<'a> {
+    pub keys: &'a str,
     pub phrases: Vec<PhraseView<'a>>,
     pub candidates: Option<CandidatesView<'a>>,
 }
@@ -68,8 +68,29 @@ pub struct PhraseView<'a> {
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct CandidatesView<'a> {
+    /// 選んでいる文節の打鍵。
+    pub keys: &'a str,
     pub texts: Vec<&'a str>,
     pub selected: usize,
+    /// 選んでいる候補の意味。分からなければ空。
+    pub meaning: &'a [String],
+}
+
+/// 今の入力を、時間のかかる方法で変換し直すための材料。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Question {
+    pub context: String,
+    keys: String,
+    fixed: Vec<Fixed>,
+}
+
+impl Question {
+    /// 先頭は、今の表示の元になった変換。
+    pub fn candidates(&self, converter: &Converter) -> Vec<Conversion> {
+        converter
+            .candidates_fixed(&self.context, &self.keys, &self.fixed)
+            .unwrap_or_default()
+    }
 }
 
 /// 1つの入力欄の、確定前の入力。
@@ -91,6 +112,9 @@ struct Input {
     keys: String,
     context: String,
     fixed: Vec<Fixed>,
+    /// [`Question`]の答えのうち、辞書の変換と違うところ。続きを打っても残す。
+    advice: Vec<Fixed>,
+    is_answered: bool,
     phrases: Vec<Phrase>,
 }
 
@@ -124,6 +148,7 @@ struct List {
 struct Candidate {
     words: Vec<Segment>,
     text: String,
+    meaning: Vec<String>,
 }
 
 impl Composer {
@@ -167,6 +192,7 @@ impl Composer {
         };
         let phrases = input.phrases.iter().enumerate();
         View {
+            keys: &input.keys,
             phrases: phrases
                 .map(|(at, phrase)| PhraseView {
                     text: &phrase.text,
@@ -174,11 +200,56 @@ impl Composer {
                 })
                 .collect(),
             candidates: choice
-                .and_then(|choice| choice.list.as_ref())
-                .map(|list| CandidatesView {
+                .and_then(|choice| Some((choice, choice.list.as_ref()?)))
+                .map(|(choice, list)| CandidatesView {
+                    keys: &input.keys[input.phrases[choice.focus].keys.clone()],
                     texts: list.candidates.iter().map(|c| c.text.as_str()).collect(),
                     selected: list.selected,
+                    meaning: &list.candidates[list.selected].meaning,
                 }),
+        }
+    }
+
+    /// 打っている途中で、まだ答えをもらっていない入力。
+    pub fn question(&self) -> Option<Question> {
+        match &self.state {
+            State::Typing(input) if !input.is_answered => Some(Question {
+                context: input.context.clone(),
+                keys: input.keys.clone(),
+                fixed: input.fixed.clone(),
+            }),
+            _ => None,
+        }
+    }
+
+    /// `question`への答え。`None`なら、辞書の変換のままにする。
+    /// 入力が変わっていなければ使い、表示が変われば`true`を返す。
+    pub fn answer(
+        &mut self,
+        converter: &Converter,
+        question: &Question,
+        answer: Option<&Conversion>,
+    ) -> bool {
+        if self.question().as_ref() != Some(question) {
+            return false;
+        }
+        let State::Typing(input) = &mut self.state else {
+            return false;
+        };
+        let shown = input.text();
+        input.advise(converter, answer);
+        input.text() != shown
+    }
+
+    /// 表示を見て決めるキーか。答えを待ってから渡すと、速く打っても同じ結果になる。
+    pub fn waits_for_answer(&self, key: Key) -> bool {
+        match (&self.state, key) {
+            (State::Typing(input), Key::Space) => !input.takes_space(),
+            (
+                State::Typing(_),
+                Key::ShiftSpace | Key::Up | Key::Down | Key::Left | Key::Enter | Key::Other,
+            ) => true,
+            _ => false,
         }
     }
 
@@ -188,6 +259,11 @@ impl Composer {
             State::Empty => {}
             State::Typing(input) | State::Choosing(input, _) => self.remember(&input.text()),
         }
+    }
+
+    /// 確定した文を忘れる。入力の途中のものは残す。
+    pub fn forget(&mut self) {
+        self.committed.clear();
     }
 
     fn remember(&mut self, text: &str) {
@@ -211,6 +287,7 @@ fn typing(converter: &Converter, mut input: Input, key: Key) -> (State, Response
         Key::Char(c @ ' '..='~') => return append(converter, input, c),
         Key::Space if input.takes_space() => return append(converter, input, ' '),
         Key::Space | Key::ShiftSpace | Key::Up | Key::Down => {
+            input.solve_as_is(converter);
             let mut choice = Choice::new(&input, input.next_focus(None));
             choice.step(converter, &mut input, Direction::Next);
             return (State::Choosing(input, choice), USED);
@@ -219,26 +296,25 @@ fn typing(converter: &Converter, mut input: Input, key: Key) -> (State, Response
             let choice = Choice::new(&input, input.last_focus());
             return (State::Choosing(input, choice), USED);
         }
-        Key::ToKana => {
-            let last = input.last_focus();
-            if let Some(word) = input.kana(last) {
-                input.rewrite(converter, last, vec![word]);
-            }
-        }
-        Key::ToLetters => {
-            let last = input.last_focus();
-            input.rewrite(converter, last, vec![input.letters(last)]);
+        Key::To(form) => {
+            let all = 0..input.keys.len();
+            let words = input.words_in(converter, &all, form);
+            input.fix(converter, all, Some(words));
         }
         Key::Backspace => {
             if !input.pop(converter) {
                 return (State::Empty, USED);
             }
         }
+        Key::Escape if !input.fixed.is_empty() => {
+            input.fixed.clear();
+            input.solve(converter);
+        }
         Key::Escape => return (State::Empty, USED),
         Key::Enter => {
             let text = input.text();
-            let ascii = text.is_ascii();
-            return (State::Empty, commit(text, ascii));
+            let passes = text.is_ascii() && input.fixed.is_empty();
+            return (State::Empty, commit(text, passes));
         }
         Key::Char(_) | Key::Other => return (State::Empty, commit(input.text(), true)),
         Key::Right | Key::ShiftLeft | Key::ShiftRight | Key::Delete => {}
@@ -265,14 +341,12 @@ fn choosing(
             let end = input.longer_end(choice.focus);
             choice.focus_on(input.resize(converter, choice.focus, end));
         }
-        Key::ToKana => {
-            if let Some(word) = input.kana(choice.focus) {
-                choice.focus_on(input.rewrite(converter, choice.focus, vec![word]));
+        Key::To(form) => {
+            let phrase = &input.phrases[choice.focus];
+            let words = input.words_in(converter, &phrase.keys, form);
+            if words != phrase.words {
+                choice.focus_on(input.rewrite(converter, choice.focus, words));
             }
-        }
-        Key::ToLetters => {
-            let word = input.letters(choice.focus);
-            choice.focus_on(input.rewrite(converter, choice.focus, vec![word]));
         }
         Key::Enter => return (State::Empty, commit(input.text(), false)),
         Key::Escape => {
@@ -390,17 +464,46 @@ impl Input {
             keys: key.to_string(),
             context,
             fixed: Vec::new(),
+            advice: Vec::new(),
+            is_answered: false,
             phrases: Vec::new(),
         };
         input.solve(converter);
         input
     }
 
+    /// かな1文字だけの入力は、続きを打つか変換キーを押すまで、ひらがなのままにする。
     fn solve(&mut self, converter: &Converter) {
+        self.solve_as_is(converter);
+        if self.fixed.is_empty()
+            && let [phrase] = &mut self.phrases[..]
+            && let [word] = &mut phrase.words[..]
+            && word.kind == Kind::Japanese
+            && kana_ends(&word.keys, &word.reading).is_some_and(|ends| ends.len() == 1)
+        {
+            word.surface.clone_from(&word.reading);
+            phrase.text.clone_from(&word.reading);
+        }
+    }
+
+    fn solve_as_is(&mut self, converter: &Converter) {
         let conversion = converter
             .convert_fixed(&self.context, &self.keys, &self.fixed)
             .expect("打鍵には、表示できるASCIIしか入れない");
-        self.phrases = group(conversion.segments, &self.fixed);
+        self.is_answered = false;
+        let words = with_advice(conversion.segments, &self.advice, &self.fixed);
+        self.phrases = group(words, &self.fixed);
+    }
+
+    fn advise(&mut self, converter: &Converter, answer: Option<&Conversion>) {
+        self.advice.clear();
+        if let Some(answer) = answer {
+            self.solve_as_is(converter);
+            let words = self.phrases.iter().flat_map(|phrase| &phrase.words);
+            self.advice = differences(&words.cloned().collect::<Vec<_>>(), &answer.segments);
+        }
+        self.solve(converter);
+        self.is_answered = true;
     }
 
     fn text(&self) -> String {
@@ -440,7 +543,9 @@ impl Input {
         if self.keys.is_empty() {
             return false;
         }
-        self.fixed.retain(|fixed| fixed.keys.end <= self.keys.len());
+        for ranges in [&mut self.fixed, &mut self.advice] {
+            ranges.retain(|range| range.keys.end <= self.keys.len());
+        }
         self.solve(converter);
         true
     }
@@ -504,6 +609,50 @@ impl Input {
         self.fix(converter, keys.start..end, None)
     }
 
+    fn words_in(&self, converter: &Converter, keys: &Range<usize>, form: Form) -> Vec<Segment> {
+        if form.is_letters() {
+            let typed = &self.keys[keys.clone()];
+            return vec![Segment {
+                keys: typed.to_owned(),
+                reading: typed.to_owned(),
+                surface: form.write(&self.next_case(keys, form)),
+                kind: Kind::English,
+            }];
+        }
+        let phrases = (self.phrases.iter()).filter(|phrase| keys.contains(&phrase.keys.start));
+        let mut words = Vec::new();
+        for word in phrases.flat_map(|phrase| &phrase.words) {
+            if word.kind == Kind::English && read(&word.keys).is_none() {
+                // F10で1語にまとめた中に、かなで読める語があるかもしれない。
+                let conversion = converter.convert_fixed("", &word.keys, &[]);
+                let parts = conversion.map_or_else(|_| vec![word.clone()], |all| all.segments);
+                words.extend(parts.iter().map(|part| in_kana(part, form)));
+            } else {
+                words.push(in_kana(word, form));
+            }
+        }
+        words
+    }
+
+    /// 同じキーを続けて押したら、次の大文字と小文字の並びにする。全角と半角を替えたら、並びは残す。
+    fn next_case(&self, keys: &Range<usize>, form: Form) -> String {
+        let cases = cases(&self.keys[keys.clone()]);
+        let fixed = self.fixed.iter().find(|fixed| fixed.keys == *keys);
+        let shown = match fixed.and_then(|fixed| fixed.words.as_deref()) {
+            Some([word]) => &word.surface,
+            _ => return cases[0].clone(),
+        };
+        let shown_as = |form: Form| cases.iter().position(|case| form.write(case) == *shown);
+        let next = match shown_as(form) {
+            Some(at) => (at + 1) % cases.len(),
+            None => [Form::Letters, Form::WideLetters]
+                .into_iter()
+                .find_map(shown_as)
+                .unwrap_or(0),
+        };
+        cases[next].clone()
+    }
+
     fn letters(&self, at: usize) -> Segment {
         let keys = &self.keys[self.phrases[at].keys.clone()];
         Segment {
@@ -546,26 +695,110 @@ impl Input {
             .expect("打鍵には、表示できるASCIIしか入れない");
         let hiragana = self.kana(at);
         let in_katakana = hiragana.clone().map(|word| Segment {
-            surface: word.surface.chars().map(katakana).collect(),
+            surface: Form::Katakana.write(&word.surface),
             ..word
         });
+        let symbols: Vec<_> = (hiragana.iter())
+            .flat_map(|word| {
+                let symbols = converter.symbols(&word.reading).into_iter();
+                symbols.map(|symbol| Segment {
+                    surface: symbol.to_owned(),
+                    ..word.clone()
+                })
+            })
+            .collect();
         let as_typed = [hiragana, in_katakana, Some(self.letters(at))];
 
         let mut seen = BTreeSet::new();
-        std::iter::once(phrase.words.clone())
+        let mut unseen = |words: Vec<Segment>| {
+            let text: String = words.iter().map(|w| w.surface.as_str()).collect();
+            seen.insert(text.clone()).then(|| {
+                let meaning = converter.meaning(&words).into_iter();
+                Candidate {
+                    meaning: meaning.map(str::to_owned).collect(),
+                    words,
+                    text,
+                }
+            })
+        };
+        let mut candidates: Vec<_> = std::iter::once(phrase.words.clone())
             .chain(
                 conversions
                     .into_iter()
                     .map(|conversion| within(conversion.segments, &phrase.keys)),
             )
-            .chain(as_typed.into_iter().flatten().map(|word| vec![word]))
-            .filter_map(|words| {
-                let text: String = words.iter().map(|w| w.surface.as_str()).collect();
-                seen.insert(text.clone())
-                    .then_some(Candidate { words, text })
-            })
-            .collect()
+            .filter_map(&mut unseen)
+            .collect();
+        let mut symbols: Vec<_> = (symbols.into_iter().map(|word| vec![word]))
+            .filter_map(&mut unseen)
+            .collect();
+        let at = candidates.len().min(CONVERSIONS_BEFORE_SYMBOLS);
+        let later = symbols.split_off(symbols.len().min(CANDIDATES_PER_PAGE - at));
+        candidates.splice(at..at, symbols);
+        candidates.extend(later);
+        let as_typed = as_typed.into_iter().flatten().map(|word| vec![word]);
+        candidates.extend(as_typed.filter_map(unseen));
+        candidates
     }
+}
+
+fn in_kana(word: &Segment, form: Form) -> Segment {
+    let reading = match word.kind {
+        Kind::Japanese => Some(word.reading.clone()),
+        Kind::English => read(&word.keys),
+        _ => None,
+    };
+    match reading {
+        Some(reading) => Segment {
+            keys: word.keys.clone(),
+            surface: form.write(&reading),
+            reading,
+            kind: Kind::Japanese,
+        },
+        None => word.clone(),
+    }
+}
+
+fn differences(old: &[Segment], new: &[Segment]) -> Vec<Fixed> {
+    let old_ends: BTreeSet<_> = ends(old).collect();
+    let mut start = 0;
+    let mut differences = Vec::new();
+    for end in ends(new).filter(|end| old_ends.contains(end)) {
+        let keys = start..end;
+        let words = within(new.to_vec(), &keys);
+        if words != within(old.to_vec(), &keys) {
+            differences.push(Fixed {
+                keys,
+                words: Some(words),
+            });
+        }
+        start = end;
+    }
+    differences
+}
+
+fn ends(words: &[Segment]) -> impl Iterator<Item = usize> {
+    words.iter().scan(0, |end, word| {
+        *end += word.keys.len();
+        Some(*end)
+    })
+}
+
+/// 区切りが合うところに`advice`を当てる。使う人が直したところには当てない。
+fn with_advice(mut words: Vec<Segment>, advice: &[Fixed], fixed: &[Fixed]) -> Vec<Segment> {
+    for Fixed { keys, words: new } in advice {
+        let overlaps = |fixed: &Fixed| fixed.keys.start < keys.end && keys.start < fixed.keys.end;
+        let at = |end: usize| match end {
+            0 => Some(0),
+            _ => ends(&words).position(|known| known == end).map(|at| at + 1),
+        };
+        if let (Some(first), Some(last), Some(new)) = (at(keys.start), at(keys.end), new)
+            && !fixed.iter().any(overlaps)
+        {
+            words.splice(first..last, new.iter().cloned());
+        }
+    }
+    words
 }
 
 fn within(words: Vec<Segment>, keys: &Range<usize>) -> Vec<Segment> {
@@ -623,7 +856,7 @@ mod tests {
 
     const ENGLISH: &str = "make\ngit\nstatus\nmerge\nPR\ncd";
 
-    const KEYS: [Key; 15] = [
+    const KEYS: [Key; 18] = [
         Key::Space,
         Key::ShiftSpace,
         Key::Enter,
@@ -636,8 +869,11 @@ mod tests {
         Key::Down,
         Key::ShiftLeft,
         Key::ShiftRight,
-        Key::ToKana,
-        Key::ToLetters,
+        Key::To(Form::Hiragana),
+        Key::To(Form::Katakana),
+        Key::To(Form::HalfKatakana),
+        Key::To(Form::WideLetters),
+        Key::To(Form::Letters),
         Key::Other,
     ];
 
@@ -823,7 +1059,7 @@ mod tests {
     #[test]
     fn shift_space_up_and_down_open_candidates_even_after_english() {
         for key in [Key::ShiftSpace, Key::Up, Key::Down] {
-            let session = session("make").then(&[Key::ToLetters, key]);
+            let session = session("make").then(&[Key::To(Form::Letters), key]);
             assert_eq!(session.shown(), "[make]", "{key:?}");
             assert_eq!(session.list().unwrap().1, 0, "{key:?}");
             let session = Session::new().enter("git").then(&[key]);
@@ -841,6 +1077,205 @@ mod tests {
         }
         let distinct: BTreeSet<_> = texts.iter().collect();
         assert_eq!(distinct.len(), texts.len(), "{texts:?}");
+    }
+
+    #[test]
+    fn the_meaning_follows_the_selected_candidate() {
+        let entry = |surface: &str, sense: &str| crate::MeaningEntry {
+            surface: surface.to_owned(),
+            reading: "こうえん".to_owned(),
+            is_inflected: false,
+            senses: vec![sense.to_owned()],
+        };
+        let entries = [entry("公園", "広場。"), entry("講演", "話をすること。")];
+        let meanings = crate::Meanings::open(crate::Meanings::build(&[], entries));
+        let converter = converter_with(WORDS, "", NO_VECTORS).with_meanings(meanings);
+        let mut session = Session::with(converter).enter("kouende");
+        let mut meanings = Vec::new();
+        for _ in 0..2 {
+            session = session.then(&[Key::Space]);
+            meanings.push(session.composer.view().candidates.unwrap().meaning.to_vec());
+        }
+        assert_eq!(meanings, [["広場。"], ["話をすること。"]]);
+        let session = session.then(&[Key::To(Form::Hiragana), Key::Space]);
+        assert!(
+            session
+                .composer
+                .view()
+                .candidates
+                .unwrap()
+                .meaning
+                .is_empty()
+        );
+    }
+
+    fn answer(session: &mut Session, wanted: &str) -> bool {
+        let question = session.composer.question().unwrap();
+        let candidates = question.candidates(&session.converter);
+        let chosen = candidates.iter().find(|c| c.text().contains(wanted));
+        (session.composer).answer(&session.converter, &question, chosen)
+    }
+
+    #[test]
+    fn an_answer_changes_the_input_and_stays_while_typing_on() {
+        let mut typed = session("kouende");
+        assert!(answer(&mut typed, "講演"));
+        assert_eq!(typed.screen(), ("講演で".to_owned(), None));
+        assert_eq!(typed.composer.question(), None);
+        let mut typed = typed.enter("hanasu");
+        assert_eq!(typed.shown(), "講演で|話す");
+        assert!(answer(&mut typed, "公園"));
+        assert_eq!(typed.shown(), "公園で|話す");
+        assert!(!answer(&mut typed.enter("."), "公園"));
+    }
+
+    #[test]
+    fn an_answer_that_keeps_the_dictionary_drops_the_one_before() {
+        let mut typed = session("kouen");
+        assert!(answer(&mut typed, "講演"));
+        let mut typed = typed.enter("wo");
+        let question = typed.composer.question().unwrap();
+        assert!((typed.composer).answer(&typed.converter, &question, None));
+        assert_eq!(typed.shown(), "公園を");
+    }
+
+    #[test]
+    fn an_answer_to_an_older_input_is_ignored() {
+        let mut typed = session("kouen");
+        let question = typed.composer.question().unwrap();
+        let candidates = question.candidates(&typed.converter);
+        for key in [Key::Char('d'), Key::Backspace, Key::Space] {
+            typed = typed.then(&[key]);
+            let is_same = typed.composer.question().as_ref() == Some(&question);
+            let changed = (typed.composer).answer(&typed.converter, &question, candidates.get(1));
+            assert_eq!(changed, is_same, "{key:?}");
+            assert_eq!(is_same, key == Key::Backspace);
+        }
+    }
+
+    #[test]
+    fn an_answer_gives_way_to_the_user_and_leaves_the_rest() {
+        let mut typed = session("kouendekouende");
+        assert!(answer(&mut typed, "講演で講演で"));
+        let chosen = typed.then(&[Key::Space]);
+        assert_eq!(chosen.shown(), "[講演で]|講演で");
+        assert_eq!(chosen.list().unwrap().0[0], "講演で");
+        let chosen = chosen.then(&[Key::Space]);
+        assert_eq!(chosen.shown(), "[公園で]|講演で");
+        assert_eq!(chosen.then(&[Key::Escape]).shown(), "講演で|講演で");
+        let mut typed = session("kouen");
+        assert!(answer(&mut typed, "講演"));
+        let typed = typed.then(&[Key::Backspace]).enter("n");
+        assert_eq!(typed.shown(), "公園");
+    }
+
+    #[test]
+    fn keys_that_depend_on_what_is_shown_wait_for_the_answer() {
+        let typed = session("kouen");
+        for key in [Key::Space, Key::Enter, Key::Down, Key::Other] {
+            assert!(typed.composer.waits_for_answer(key), "{key:?}");
+        }
+        for key in [Key::Char('a'), Key::Backspace, Key::Escape] {
+            assert!(!typed.composer.waits_for_answer(key), "{key:?}");
+        }
+        assert!(!session("git").composer.waits_for_answer(Key::Space));
+        assert!(!Session::new().composer.waits_for_answer(Key::Enter));
+        let chosen = typed.then(&[Key::Space]);
+        assert!(!chosen.composer.waits_for_answer(Key::Enter));
+        assert_eq!(chosen.composer.question(), None);
+    }
+
+    fn arrows(count: usize) -> (Session, Vec<String>) {
+        let arrows: Vec<_> = (0..count).map(|at| format!("矢{at}")).collect();
+        let symbols: String = (arrows.iter())
+            .map(|arrow| format!("記号\t{arrow}\tやじるし こうえん\n"))
+            .collect();
+        let words = WORDS.replace(' ', "\t");
+        let sources = Sources {
+            words: &words,
+            symbols: &symbols,
+            ..EMPTY
+        };
+        let converter = Converter::new(open(sources, NO_VECTORS));
+        (Session::with(converter), arrows)
+    }
+
+    #[test]
+    fn symbols_with_the_same_reading_follow_the_first_conversions() {
+        let (session, arrows) = arrows(2);
+        let session = session.enter("kouen").then(&[Key::Space]);
+        let (texts, _) = session.list().unwrap();
+        assert_eq!(texts[..2], ["公園", "講演"]);
+        assert_eq!(texts[3..5], arrows[..]);
+        let mut session = session.then(&[Key::Char('4')]);
+        assert_eq!(session.shown(), "[矢0]");
+        assert_eq!(session.press(Key::Enter), committed("矢0", false));
+    }
+
+    #[test]
+    fn symbols_beyond_the_first_page_come_after_every_conversion() {
+        let (session, arrows) = arrows(20);
+        let (texts, _) = (session.enter("kouen").then(&[Key::Space]).list()).unwrap();
+        assert_eq!(texts[3..9], arrows[..6]);
+        let rest = texts.iter().position(|text| *text == arrows[6]).unwrap();
+        assert_eq!(texts[rest..rest + 14], arrows[6..]);
+        assert_eq!(texts[rest + 14..], ["コウエン"]);
+    }
+
+    #[test]
+    fn a_phrase_that_only_contains_the_reading_offers_no_symbols() {
+        let (session, arrows) = arrows(2);
+        let (texts, _) = (session.enter("kouende").then(&[Key::Space]).list()).unwrap();
+        assert!(!texts.iter().any(|text| arrows.contains(text)), "{texts:?}");
+    }
+
+    fn one_kana() -> Session {
+        let words = "け 1 1 0 家\nけ 1 1 100 け\nけさ 1 1 100 今朝\nきょ 1 1 0 虚\n\
+                     と 1 1 0 戸\nけ 1 1 200 毛";
+        Session::with(converter_with(words, "", NO_VECTORS))
+    }
+
+    #[test]
+    fn a_single_kana_stays_hiragana_until_more_is_typed() {
+        let session = one_kana().enter("ke");
+        assert_eq!(session.shown(), "け");
+        assert_eq!(one_kana().enter("kyo").shown(), "きょ");
+        let session = session.enter("sa");
+        assert_eq!(session.shown(), "今朝");
+        let session = session.then(&[Key::Backspace, Key::Backspace]);
+        assert_eq!(session.shown(), "け");
+        assert_eq!(one_kana().enter("keto").shown(), "家|戸");
+        let mut session = one_kana().enter("ke");
+        assert_eq!(session.press(Key::Enter), committed("け", false));
+    }
+
+    #[test]
+    fn space_converts_a_single_kana_at_once() {
+        for key in [Key::Space, Key::ShiftSpace, Key::Down, Key::Up] {
+            let session = one_kana().enter("ke").then(&[key]);
+            assert_eq!(session.shown(), "[家]", "{key:?}");
+            let (texts, selected) = session.list().unwrap();
+            assert_eq!(
+                (&texts[..2], selected),
+                (&["家", "け"].map(str::to_owned)[..], 0)
+            );
+            assert_eq!(session.then(&[Key::Escape]).shown(), "け");
+        }
+        let mut session = one_kana().enter("ke").then(&[Key::Space, Key::Space]);
+        assert_eq!(session.shown(), "[け]");
+        assert_eq!(session.press(Key::Enter), committed("け", false));
+    }
+
+    #[test]
+    fn the_view_has_every_key_of_the_input() {
+        let session = session("kouendeha");
+        assert_eq!(session.composer.view().keys, "kouendeha");
+        let session = session.then(&[Key::Backspace, Key::Backspace, Key::Space]);
+        assert_eq!(session.composer.view().keys, "kouende");
+        let session = session.then(&[Key::Escape]).enter("hanasu");
+        let session = session.then(&[Key::Space, Key::Right, Key::Space]);
+        let view = session.composer.view();
+        assert_eq!(view.candidates.unwrap().keys, "hanasu");
     }
 
     #[test]
@@ -922,9 +1357,9 @@ mod tests {
 
     #[test]
     fn resizing_drops_the_rewrite_it_overlaps() {
-        let typed = session("kouendehanasu").then(&[Key::ToLetters]);
-        assert_eq!(typed.shown(), "公園で|hanasu");
-        let chosen = typed.then(&[Key::Left, Key::Left, Key::ShiftRight]);
+        let typed = session("kouendehanasu").then(&[Key::Left, Key::To(Form::Letters)]);
+        assert_eq!(typed.shown(), "公園で|[hanasu]");
+        let chosen = typed.then(&[Key::Left, Key::ShiftRight]);
         assert_eq!(chosen.shown(), "[公園では]|nasu");
     }
 
@@ -958,30 +1393,78 @@ mod tests {
     }
 
     #[test]
-    fn f6_and_f10_rewrite_the_last_phrase_while_typing() {
-        let typed = session("kouendehanasu").then(&[Key::ToLetters]);
-        assert_eq!(typed.screen(), ("公園で|hanasu".to_owned(), None));
-        let typed = typed.then(&[Key::ToKana]);
-        assert_eq!(typed.shown(), "公園で|はなす");
-        assert_eq!(session("make").then(&[Key::ToKana]).shown(), "まけ");
-        let typed = session("make").then(&[Key::ToLetters]).enter("de");
+    fn function_keys_rewrite_the_whole_input_while_typing() {
+        for (form, expected) in [
+            (Form::Hiragana, "こうえんではなす"),
+            (Form::Katakana, "コウエンデハナス"),
+            (Form::HalfKatakana, "ｺｳｴﾝﾃﾞﾊﾅｽ"),
+            (Form::WideLetters, "ｋｏｕｅｎｄｅｈａｎａｓｕ"),
+            (Form::Letters, "kouendehanasu"),
+        ] {
+            let typed = session("kouendehanasu").then(&[Key::To(form)]);
+            assert_eq!(typed.screen(), (expected.to_owned(), None));
+        }
+        let typed = session("make").then(&[Key::To(Form::Letters)]).enter("de");
         assert_eq!(typed.shown(), "make|で");
     }
 
     #[test]
+    fn f9_and_f10_change_the_case_each_time() {
+        let mut typed = session("make");
+        for (form, expected) in [
+            (Form::Letters, "make"),
+            (Form::Letters, "MAKE"),
+            (Form::WideLetters, "ＭＡＫＥ"),
+            (Form::WideLetters, "Ｍａｋｅ"),
+            (Form::Letters, "Make"),
+            (Form::Letters, "make"),
+            (Form::Katakana, "マケ"),
+            (Form::Letters, "make"),
+        ] {
+            typed = typed.then(&[Key::To(form)]);
+            assert_eq!(typed.shown(), expected);
+        }
+        let mut chosen = session("kouende").then(&[Key::Space]);
+        for expected in ["[kouende]", "[KOUENDE]", "[Kouende]"] {
+            chosen = chosen.then(&[Key::To(Form::Letters)]);
+            assert_eq!(chosen.shown(), expected);
+        }
+    }
+
+    #[test]
+    fn f6_returns_to_kana_even_past_words_without_a_reading() {
+        let keys = [Key::To(Form::Letters), Key::To(Form::Hiragana)];
+        let typed = session("PRwomake.").then(&keys);
+        assert_eq!(typed.shown(), "PRをまけ。");
+    }
+
+    #[test]
+    fn escape_undoes_a_function_key_before_it_clears_the_input() {
+        let typed = session("make").then(&[Key::To(Form::Letters), Key::Escape]);
+        assert_eq!(typed.shown(), "負け");
+        assert!(typed.then(&[Key::Escape]).composer.is_empty());
+    }
+
+    #[test]
+    fn enter_only_commits_letters_made_by_a_function_key() {
+        let mut typed = session("make").then(&[Key::To(Form::Letters)]);
+        assert_eq!(typed.press(Key::Enter), commit("make".to_owned(), false));
+    }
+
+    #[test]
     fn f6_and_f10_rewrite_the_chosen_phrase() {
-        let chosen = session("kouendehanasu").then(&[Key::Space, Key::ToLetters]);
+        let chosen = session("kouendehanasu").then(&[Key::Space, Key::To(Form::Letters)]);
         assert_eq!(chosen.screen(), ("[kouende]|話す".to_owned(), None));
-        let chosen = chosen.then(&[Key::ToKana]);
+        let chosen = chosen.then(&[Key::To(Form::Hiragana)]);
         assert_eq!(chosen.screen(), ("[こうえんで]|話す".to_owned(), None));
     }
 
     #[test]
     fn f6_does_nothing_when_the_keys_have_no_reading() {
-        assert_eq!(session("PR").then(&[Key::ToKana]).shown(), "PR");
+        assert_eq!(session("PR").then(&[Key::To(Form::Hiragana)]).shown(), "PR");
         let chosen = session("PR").then(&[Key::ShiftSpace]);
         let before = chosen.screen();
-        assert_eq!(chosen.then(&[Key::ToKana]).screen(), before);
+        assert_eq!(chosen.then(&[Key::To(Form::Hiragana)]).screen(), before);
     }
 
     #[test]
@@ -995,9 +1478,9 @@ mod tests {
 
     #[test]
     fn backspace_drops_a_rewrite_that_lost_a_key() {
-        let typed = session("make").then(&[Key::ToLetters, Key::Backspace]);
+        let typed = session("make").then(&[Key::To(Form::Letters), Key::Backspace]);
         assert_eq!(typed.enter("e").shown(), "負け");
-        let typed = session("make").then(&[Key::ToLetters]).enter("de");
+        let typed = session("make").then(&[Key::To(Form::Letters)]).enter("de");
         let typed = typed.then(&[Key::Backspace, Key::Backspace]);
         assert_eq!(typed.shown(), "make");
     }
@@ -1043,7 +1526,7 @@ mod tests {
 
     #[test]
     fn escape_while_choosing_returns_to_what_was_typed() {
-        let session = session("make").then(&[Key::ToKana, Key::Space, Key::Space]);
+        let session = session("make").then(&[Key::To(Form::Hiragana), Key::Space, Key::Space]);
         assert_ne!(session.shown(), "[まけ]");
         let session = session.then(&[Key::Escape]);
         assert_eq!(session.screen(), ("まけ".to_owned(), None));
@@ -1206,7 +1689,7 @@ mod tests {
 
     #[test]
     fn symbols_and_spaces_are_skipped_when_choosing_a_phrase() {
-        assert_eq!(session("make.").then(&[Key::ToLetters]).shown(), "make|.");
+        assert_eq!(session("make.").then(&[Key::Left]).shown(), "[負け]|。");
         let mut session = session("kouenwohanasu,watashiha.").then(&[Key::Left]);
         assert_eq!(session.shown(), "公園を|話す|、|[私は]|。");
         session = session.then(&[Key::Right, Key::Left]);

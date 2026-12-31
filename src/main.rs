@@ -1,3 +1,5 @@
+mod meaning_sources;
+
 use std::collections::BTreeMap;
 use std::io::BufReader;
 use std::path::Path;
@@ -5,7 +7,7 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 use std::{env, fs, process};
 
-use aun::{Conversion, Converter, Dictionary, Rescorer, Sources};
+use aun::{Conversion, Converter, Dictionary, Meanings, Rescorer, Sources};
 use memmap2::Mmap;
 use serde::Deserialize;
 
@@ -32,8 +34,12 @@ const SCOWL_LISTS: &[&str] = &[
 
 const MAX_SCOWL_LEVEL: u8 = 60;
 
+const TECHNICAL_WORDS: &str = include_str!("technical-words.txt");
+const TECHNICAL_LEVEL: u8 = 20;
+
 const VECTOR_TEXT: &str = "chive/chive-1.3-mc90.txt";
 const DICTIONARY_FILE: &str = "aun.dict";
+const MEANINGS_FILE: &str = "meanings.tsv";
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
 
@@ -281,9 +287,11 @@ fn prepare(data: &Path) -> Result<(), Error> {
         words += &read(&data.join(format!("mozc/dictionary{index:02}.txt")))?;
     }
     let connections = read(&data.join("mozc/connection_single_column.txt"))?;
-    let english = read_english(&data.join("scowl/final"))?;
+    let mut english = read_english(&data.join("scowl/final"))?;
+    english.push((TECHNICAL_LEVEL, TECHNICAL_WORDS.to_owned()));
     let pairs = read(&data.join("nwc/2gm-0000"))?;
     let triples = read(&data.join("nwc/3gm-0000"))?;
+    let symbols = read(&data.join("mozc/symbol.tsv"))?;
     let source = data.join(VECTOR_TEXT);
     let vectors =
         BufReader::new(fs::File::open(&source).map_err(|error| missing(&source, &error))?);
@@ -294,11 +302,33 @@ fn prepare(data: &Path) -> Result<(), Error> {
         english: &english,
         pairs: &pairs,
         triples: &triples,
+        symbols: &symbols,
     };
     let bytes = Dictionary::build(sources, vectors)?;
     let target = data.join(DICTIONARY_FILE);
     replace(&target, &bytes)?;
     println!("{}を書いた（{}バイト）", target.display(), bytes.len());
+    prepare_meanings(data, &words)
+}
+
+fn prepare_meanings(data: &Path, words: &str) -> Result<(), Error> {
+    let usage = read(&data.join("usage/usage_dict.txt"))?;
+    let source = data.join("wiktionary/ja.jsonl");
+    let articles =
+        BufReader::new(fs::File::open(&source).map_err(|error| missing(&source, &error))?);
+    let readings = meaning_sources::readings(words);
+    let wiktionary = meaning_sources::from_wiktionary(articles, &readings)?;
+    // 使い分けのために書かれた説明を優先する。
+    let entries = meaning_sources::from_usage(&usage).chain(wiktionary);
+    let license = read(&data.join("usage/LICENSE"))?;
+    let credits: Vec<&str> = (meaning_sources::CREDITS.iter().copied())
+        .chain(license.lines())
+        .collect();
+    let text = Meanings::build(&credits, entries);
+    let target = data.join(MEANINGS_FILE);
+    replace(&target, text.as_bytes())?;
+    let words = text.lines().count() - credits.len();
+    println!("{}を書いた（{words}語）", target.display());
     Ok(())
 }
 
