@@ -3,7 +3,7 @@ use std::mem;
 use std::ops::Range;
 
 use crate::convert::{Conversion, Converter, Fixed, Kind, Segment, is_bracket, wide_symbol};
-use crate::form::{Form, cases};
+use crate::form::{Form, cases, numerals};
 use crate::romaji::{kana_ends, keep_last_tsu, read, without_last_kana};
 use crate::topic::is_hiragana;
 
@@ -547,6 +547,9 @@ impl Input {
     }
 
     fn takes_space(&self) -> bool {
+        if self.keys.bytes().all(|key| key.is_ascii_digit()) {
+            return false;
+        }
         let mut words = self.phrases.iter().flat_map(|phrase| &phrase.words);
         words
             .clone()
@@ -740,6 +743,12 @@ impl Input {
             surface: Form::Katakana.write(&word.surface),
             ..word
         });
+        let typed = self.letters(at);
+        let numbers = numerals(&typed.keys).into_iter().map(|surface| Segment {
+            surface,
+            kind: Kind::Symbol,
+            ..typed.clone()
+        });
         let symbols: Vec<_> = (hiragana.iter())
             .flat_map(|word| {
                 let symbols = converter.symbols(&word.reading).into_iter();
@@ -748,8 +757,9 @@ impl Input {
                     ..word.clone()
                 })
             })
+            .chain(numbers)
             .collect();
-        let as_typed = [hiragana, in_katakana, Some(self.letters(at))];
+        let as_typed = [hiragana, in_katakana, Some(typed.clone())];
 
         let mut seen = BTreeSet::new();
         let mut unseen = |words: Vec<Segment>| {
@@ -784,7 +794,7 @@ impl Input {
     }
 }
 
-/// 最後のかなか英字を1つ消した語。漢字は読みに、「Visual Studio」のように空白を足した名前は打鍵に戻し、カタカナとほかの英字はそのまま残す。打鍵との対応が分からなければ`None`。
+/// 最後のかなか英字を1つ消した語。漢字は読みに、「Visual Studio」のように空白を足した名前と、「⑫」のような数字は打鍵に戻し、カタカナとほかの英字はそのまま残す。打鍵との対応が分からなければ`None`。
 fn without_last(word: &Segment) -> Option<Segment> {
     let mut shorter = word.clone();
     if word.kind == Kind::Japanese {
@@ -801,7 +811,7 @@ fn without_last(word: &Segment) -> Option<Segment> {
     } else {
         shorter.keys.pop();
         shorter.reading.pop();
-        if word.surface.chars().count() == word.keys.len() {
+        if word.kind == Kind::English && word.surface.chars().count() == word.keys.len() {
             shorter.surface.pop();
         } else {
             shorter.surface.clone_from(&shorter.keys);
@@ -1162,10 +1172,37 @@ mod tests {
 
     #[test]
     fn space_is_typed_when_nothing_is_japanese() {
-        for keys in ["123", ".", "1.5"] {
+        for keys in [".", "1.", "1.5", "10-20"] {
             let session = session(keys).enter(" ");
             assert_eq!(session.list(), None, "{keys}");
             assert!(session.shown().ends_with("| "), "{}", session.shown());
+        }
+    }
+
+    #[test]
+    fn space_opens_the_candidates_of_a_number() {
+        let chosen = session("12").then(&[Key::Space]);
+        assert_eq!(chosen.shown(), "[12]");
+        let (texts, selected) = chosen.list().unwrap();
+        assert_eq!(texts, ["12", "⑫", "１２", "十二", "Ⅻ", "ⅻ", "⑿"]);
+        assert_eq!(selected, 0);
+        let mut chosen = chosen.then(&[Key::Space]);
+        assert_eq!(chosen.press(Key::Enter), committed("⑫", false));
+    }
+
+    #[test]
+    fn a_number_beside_japanese_offers_the_same_candidates() {
+        let chosen = session("kouen1").then(&[Key::Space, Key::Right, Key::Space, Key::Space]);
+        assert_eq!(chosen.shown(), "公園|[①]");
+    }
+
+    #[test]
+    fn backspace_after_choosing_a_number_leaves_the_typed_digits() {
+        for (steps, shown) in [(2, "⑫"), (4, "十二")] {
+            let chosen = session("12").then(&vec![Key::Space; steps]);
+            assert_eq!(chosen.shown(), format!("[{shown}]"));
+            let typed = chosen.then(&[Key::Backspace, Key::Backspace]);
+            assert_eq!(typed.shown(), "1", "{shown}");
         }
     }
 
@@ -1786,7 +1823,7 @@ mod tests {
 
     #[test]
     fn a_full_input_is_committed_before_the_next_key() {
-        let full = "1".repeat(MAX_KEYS);
+        let full = "1".repeat(MAX_KEYS - 1) + "-";
         for (key, pass_key, next) in [
             (Key::Char('2'), false, "2"),
             (Key::Char('/'), true, ""),
