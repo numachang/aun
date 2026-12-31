@@ -1,4 +1,5 @@
 use std::collections::{BTreeSet, HashMap};
+use std::ops::Range;
 
 use crate::format;
 
@@ -17,8 +18,9 @@ pub(crate) const NO_WORD_ID: WordId = 0xff_ffff;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct History {
-    pub second_last: Option<WordId>,
-    pub last: Option<WordId>,
+    /// 2語前と直前の語の、`pairs`の行。3語の並びが続くときだけ入る。
+    pair: Option<usize>,
+    last: Option<WordId>,
 }
 
 /// 語の並びのコストの表。
@@ -53,32 +55,31 @@ impl<'a> WordSequences<'a> {
         Ok(sequences)
     }
 
+    /// `word`を続けたときの、次の語のための履歴と、並びにあれば`word`のコスト。
+    ///
     /// 後の語のコストに影響しない語は残さず、同じ結果になる経路をまとめられるようにする。
-    pub(crate) fn history_after(&self, history: History, word: Option<WordId>) -> History {
+    pub(crate) fn follow(&self, history: History, word: Option<WordId>) -> (History, Option<i32>) {
         let Some(word) = word else {
-            return History::default();
+            return (History::default(), None);
         };
-        History {
-            second_last: history.last.filter(|&last| self.pair(last, word).is_some()),
+        // 頻度で足切りしたデータでは、3語の並びがあれば後ろの2語の並びもある。
+        let pair = history.last.and_then(|last| self.pair(last, word));
+        let next = History {
+            pair: pair.filter(|&pair| !self.triples_after(pair).is_empty()),
             last: Some(word).filter(|&word| {
                 self.words
                     .get(word as usize)
                     .is_some_and(|record| record[4] != 0)
             }),
-        }
-    }
-
-    pub(crate) fn cost(&self, history: History, word: Option<WordId>) -> Option<i32> {
-        let (word, last) = (word?, history.last?);
-        // 頻度で足切りしたデータでは、3語の並びがあれば後ろの2語の並びもある。
-        let pair = self.pair(last, word)?;
-        if let Some(second_last) = history.second_last
-            && let Some(context) = self.pair(second_last, last)
-            && let Some(triple) = self.triple(context, word)
-        {
-            return Some(cost_in(&self.triples[triple]));
-        }
-        Some(cost_in(&self.pairs[pair]) + BACKOFF_COST)
+        };
+        let cost = pair.map(|pair| {
+            let triple = history.pair.and_then(|context| self.triple(context, word));
+            match triple {
+                Some(triple) => cost_in(&self.triples[triple]),
+                None => cost_in(&self.pairs[pair]) + BACKOFF_COST,
+            }
+        });
+        (next, cost)
     }
 
     fn pair(&self, first: WordId, second: WordId) -> Option<usize> {
@@ -88,8 +89,13 @@ impl<'a> WordSequences<'a> {
     }
 
     fn triple(&self, pair: usize, third: WordId) -> Option<usize> {
-        let start = |at: usize| Some(u32::from_le_bytes(*self.pair_triples.get(at)?) as usize);
-        search(self.triples, start(pair)?, start(pair + 1)?, third)
+        let Range { start, end } = self.triples_after(pair);
+        search(self.triples, start, end, third)
+    }
+
+    fn triples_after(&self, pair: usize) -> Range<usize> {
+        let start = |at: usize| u32::from_le_bytes(self.pair_triples[at]) as usize;
+        start(pair)..start(pair + 1)
     }
 }
 
@@ -275,11 +281,11 @@ mod tests {
         );
         let tables = dictionary.tables();
         let cost = |second_last: Option<&str>, last: Option<&str>, word| {
-            let history = History {
-                second_last: second_last.and_then(|reading| id(&tables, reading)),
-                last: last.and_then(|reading| id(&tables, reading)),
-            };
-            tables.sequences.cost(history, id(&tables, word))
+            let words = [second_last, last].into_iter().flatten();
+            let history = words.fold(History::default(), |history, reading| {
+                tables.sequences.follow(history, id(&tables, reading)).0
+            });
+            tables.sequences.follow(history, id(&tables, word)).1
         };
         assert_eq!(cost(Some("a"), Some("b"), "c"), Some(0));
         assert!(cost(None, Some("b"), "c") > cost(None, Some("b"), "d"));
@@ -301,14 +307,36 @@ mod tests {
                 NO_VECTORS,
             );
             let tables = dictionary.tables();
-            let after_a = tables
+            let (after_a, _) = tables
                 .sequences
-                .history_after(History::default(), id(&tables, "a"));
+                .follow(History::default(), id(&tables, "a"));
             assert_eq!(after_a.last, id(&tables, "a"));
-            tables.sequences.cost(after_a, id(&tables, "b"))
+            tables.sequences.follow(after_a, id(&tables, "b")).1
         };
         assert!(cost("a b\t1\na x\t99") > cost("a b\t1"));
         assert_eq!(cost("a x\t99"), None);
+    }
+
+    #[test]
+    fn forgets_the_second_last_word_when_no_three_words_follow() {
+        let words = "a\t0\t0\t0\ta\nb\t0\t0\t0\tb\nc\t0\t0\t0\tc\nd\t0\t0\t0\td";
+        let dictionary = open(
+            Sources {
+                words,
+                pairs: "a c\t10\nb c\t10\nd c\t10\nc d\t10",
+                triples: "d c d\t10",
+                ..EMPTY
+            },
+            NO_VECTORS,
+        );
+        let tables = dictionary.tables();
+        let after = |words: [&str; 2]| {
+            words.iter().fold(History::default(), |history, word| {
+                tables.sequences.follow(history, id(&tables, word)).0
+            })
+        };
+        assert_eq!(after(["a", "c"]), after(["b", "c"]));
+        assert_ne!(after(["a", "c"]), after(["d", "c"]));
     }
 
     #[test]

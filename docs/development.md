@@ -67,13 +67,13 @@ mise install
 
 打鍵列を渡すと変換結果を表示するコマンドです。[仕様](spec.md)のうち、日英の区切りとかな漢字変換をまとめて解く部分だけが動きます。学習はまだ使いません。小型AIモデルは、`--model`を付けたときだけ使います。
 
-1. 辞書、語の並び、単語ベクトル、候補の意味、小型AIモデルを取得する。約900MBをダウンロードして、`data/`に約2.7GBを置く。展開に`xz`を使う（Git Bashには入っている。Macでは`brew install xz`）。WindowsではGit Bashで実行する
+1. 辞書、語の並び、単語ベクトル、候補の意味、小型AIモデルを取得する。約1.2GBをダウンロードして、`data/`に約4.5GBを置く。展開に`xz`を使う（Git Bashには入っている。Macでは`brew install xz`）。WindowsではGit Bashで実行する
 
    ```sh
    sh scripts/fetch-data.sh
    ```
 
-2. 取得した辞書、語の並び、単語ベクトルを、変換で使う約190MBのファイル（`data/aun.dict`）にまとめる。約8秒かかり、メモリを900MBほど使う。`convert`と`eval`は、小型AIモデルのほかはこのファイルだけを読む。候補の意味は、別の約4MBのファイル（`data/meanings.tsv`）にまとめる。最初に1回実行し、データを取得し直したときと、「辞書の形式の版が違う」と表示されたときに、もう一度実行する
+2. 取得した辞書、語の並び、単語ベクトルを、変換で使う約480MBのファイル（`data/aun.dict`）にまとめる。約30秒かかり、メモリを3.5GBほど使う。`convert`と`eval`は、小型AIモデルのほかはこのファイルだけを読む。候補の意味は、別の約4MBのファイル（`data/meanings.tsv`）にまとめる。最初に1回実行し、データを取得し直したときと、「辞書の形式の版が違う」と表示されたときに、もう一度実行する
 
    ```sh
    cargo run --release -- prepare
@@ -104,6 +104,12 @@ mise install
    cargo run --release -- eval --summary eval/holdout.jsonl
    ```
 
+   同音異義語は、公開の[問題集](../eval/README.md#同音異義語の問題集)でも測る
+
+   ```sh
+   uv run eval/homophones.py
+   ```
+
 変更したら、次の3つを通します。辞書がなくても実行できます。Windowsでは、`clippy`と`test`に`--workspace`を付けて、[DLL](#windowsのdll)も確かめます。
 
 ```sh
@@ -129,7 +135,7 @@ PRと`main`では、GitHub Actions（[ci.yml](../.github/workflows/ci.yml)）が
 
 辞書は配布元から取得し、リポジトリには入れません。日本語は[Mozc](https://github.com/google/mozc/tree/master/src/data/dictionary_oss)、英語は[SCOWL](https://github.com/en-wl/wordlist)のデータです。SCOWLにない技術用語や製品名は、[`src/technical-words.txt`](../src/technical-words.txt)に1行に1つ、正しい大文字と小文字で足し、`aun prepare`で辞書を作り直します。ふつうの英単語でもある名前には、`Slack?`のように`?`を付けます。付けると、打ったとおりの綴りを先に出します。
 
-語の並びの頻度は、[日本語ウェブコーパス2010](https://www.s-yata.jp/corpus/nwc2010/ngrams/)の形態素N-gramのうち、頻度1000以上の2語と3語の並びです。利用の条件はなく、二次配布も自由です。
+語の並びの頻度は、[日本語ウェブコーパス2010](https://www.s-yata.jp/corpus/nwc2010/ngrams/)の形態素N-gramのうち、頻度100以上の2語と3語の並びです。利用の条件はなく、二次配布も自由です。
 
 単語ベクトルは、[chiVe](https://github.com/WorksApplications/chiVe) 1.3 mc90（Apache-2.0）です。Mozcの辞書か英単語の一覧にある語だけを、長さを1に揃えて8ビット整数にします。
 

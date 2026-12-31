@@ -95,7 +95,12 @@ pub(crate) fn is_hiragana(c: char) -> bool {
 
 fn clue_vector<'a>(vectors: WordVectors<'a>, word: &str) -> Option<Vector<'a>> {
     let meaningful = word.chars().any(|c| c.is_alphabetic() && !is_hiragana(c));
-    vectors.get(word).filter(|_| meaningful)
+    // 大文字に直した名前も、小文字の綴りのベクトルで引けるようにする。
+    let vector = || {
+        let lowercase = || vectors.get(&word.to_ascii_lowercase());
+        vectors.get(word).or_else(lowercase)
+    };
+    meaningful.then(vector).flatten()
 }
 
 fn context_clues<'a>(vectors: WordVectors<'a>, context: &'a str) -> Vec<Clue<'a>> {

@@ -323,11 +323,7 @@ impl<'a> Tables<'a> {
                 end += segment.keys.len();
                 FirstPassWord {
                     keys: start..end,
-                    // ベクトルは、大文字に直す前の綴りで引く。
-                    surface: match segment.kind {
-                        Kind::English => &segment.keys,
-                        _ => &segment.surface,
-                    },
+                    surface: &segment.surface,
                 }
             })
             .collect();
@@ -604,8 +600,8 @@ impl<'a> Tables<'a> {
                 continue;
             };
             let mut added = node.cost + connection;
-            let history = self.sequences.history_after(state.history, node.word);
-            if let Some(sequence) = self.sequences.cost(state.history, node.word) {
+            let (history, sequence) = self.sequences.follow(state.history, node.word);
+            if let Some(sequence) = sequence {
                 added = added.min(sequence + SEQUENCE_PENALTY);
             }
             let total = Arrival {
@@ -1126,6 +1122,7 @@ mod tests {
         let converter = with_vectors(words, &vectors);
         assert_eq!(text(&converter, "", "nokousei"), "の公正");
         assert_eq!(text(&converter, "", "kafkanokousei"), "Kafkaの構成");
+        assert_eq!(text(&converter, "Kafka", "nokousei"), "の構成");
     }
 
     #[test]
