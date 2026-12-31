@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::mem;
 use std::ops::Range;
 
-use crate::convert::{Conversion, Converter, Fixed, Kind, Segment};
+use crate::convert::{Conversion, Converter, Fixed, Kind, Segment, is_bracket, wide_symbol};
 use crate::form::{Form, cases};
 use crate::romaji::{kana_ends, keep_last_tsu, read, without_last_kana};
 use crate::topic::is_hiragana;
@@ -156,9 +156,10 @@ impl Composer {
         matches!(self.state, State::Empty)
     }
 
-    /// [`press`](Self::press)がこのキーを使うか。状態は変えない。
+    /// [`press`](Self::press)に渡すキーか。状態は変えない。
+    /// アプリに渡す括弧も、閉じる側の幅を合わせるために覚えるので、`press`で見る。
     pub fn accepts(&self, key: Key) -> bool {
-        !self.is_empty() || matches!(key, Key::Char(c) if starts_input(c))
+        !self.is_empty() || matches!(key, Key::Char(c) if starts_input(c) || is_bracket(c))
     }
 
     /// `context`は、カーソルの直前にある文章。入力がないところから始めるときにだけ呼ぶ。
@@ -180,6 +181,12 @@ impl Composer {
         self.state = state;
         if let Some(text) = &response.commit {
             self.remember(text);
+        }
+        if let Key::Char(bracket) = key
+            && is_bracket(bracket)
+            && response.pass_key
+        {
+            self.remember(bracket.encode_utf8(&mut [0; 4]));
         }
         response
     }
@@ -273,13 +280,26 @@ impl Composer {
 }
 
 fn start(converter: &Converter, context: impl FnOnce() -> String, key: Key) -> (State, Response) {
-    match key {
-        Key::Char(c) if starts_input(c) => {
-            let input = Input::new(converter, context(), c);
-            (State::Typing(input), USED)
-        }
-        _ => (State::Empty, PASSED),
+    let input = match key {
+        Key::Char(key) if starts_input(key) => first_input(converter, context, key),
+        _ => None,
+    };
+    match input {
+        Some(input) => (State::Typing(input), USED),
+        None => (State::Empty, PASSED),
     }
+}
+
+/// `key`で始まる入力。アプリに渡すキーなら`None`。
+fn first_input(
+    converter: &Converter,
+    context: impl FnOnce() -> String,
+    key: char,
+) -> Option<Input> {
+    let input = Input::new(converter, context(), key);
+    // 半角の記号はアプリに渡し、閉じ括弧の補完などを妨げない。
+    let passes = wide_symbol(key).is_some() && input.text().is_ascii();
+    (!passes).then_some(input)
 }
 
 fn typing(converter: &Converter, mut input: Input, key: Key) -> (State, Response) {
@@ -378,13 +398,14 @@ fn append(converter: &Converter, mut input: Input, key: char) -> (State, Respons
 
 fn commit_and_start(converter: &Converter, input: Input, key: char) -> (State, Response) {
     let text = input.text();
-    if !starts_input(key) {
-        return (State::Empty, commit(text, true));
-    }
     // 確定する文字列は、まだアプリに書かれていない。
-    let context = recent(input.context + &text);
-    let next = Input::new(converter, context, key);
-    (State::Typing(next), commit(text, false))
+    let context = || recent(input.context + &text);
+    let continues = starts_input(key) || wide_symbol(key).is_some();
+    let next = continues.then(|| first_input(converter, context, key));
+    match next.flatten() {
+        Some(next) => (State::Typing(next), commit(text, false)),
+        None => (State::Empty, commit(text, true)),
+    }
 }
 
 fn commit(text: String, pass_key: bool) -> Response {
@@ -395,7 +416,7 @@ fn commit(text: String, pass_key: bool) -> Response {
 }
 
 fn starts_input(key: char) -> bool {
-    key.is_ascii_alphanumeric() || key == '.' || key == ','
+    key.is_ascii_alphanumeric() || key == '.' || key == ',' || matches!(key, '[' | ']')
 }
 
 fn recent(mut text: String) -> String {
@@ -797,6 +818,7 @@ fn in_kana(word: &Segment, form: Form) -> Segment {
     let reading = match word.kind {
         Kind::Japanese => Some(word.reading.clone()),
         Kind::English => read(&word.keys),
+        Kind::Symbol if word.surface == "ー" => Some(word.surface.clone()),
         _ => None,
     };
     match reading {
@@ -1025,6 +1047,49 @@ mod tests {
 
     fn committed(text: &str, pass_key: bool) -> Response {
         commit(text.to_owned(), pass_key)
+    }
+
+    #[test]
+    fn a_square_bracket_starts_an_input_only_as_a_japanese_quote() {
+        for (context, response, shown) in
+            [("", USED, "「"), ("私は", USED, "「"), ("arr", PASSED, "")]
+        {
+            let mut session = Session::new();
+            session.context = Some(context.into());
+            assert_eq!(session.press(Key::Char('[')), response, "{context}");
+            assert_eq!(session.shown(), shown);
+        }
+        let mut chosen = session("git").then(&[Key::ShiftSpace]);
+        assert_eq!(chosen.press(Key::Char('[')), committed("git", true));
+        let mut quote = session("[");
+        assert_eq!(quote.press(Key::Enter), committed("「", false));
+        assert_eq!(session("[kouen]").shown(), "「|公園|」");
+    }
+
+    #[test]
+    fn a_passed_bracket_is_remembered_when_the_app_shows_no_text() {
+        let mut session = session("git");
+        session.context = None;
+        assert_eq!(session.press(Key::Enter), committed("git", true));
+        assert_eq!(session.press(Key::Char('[')), PASSED);
+        let mut session = session.enter("kouen");
+        assert_eq!(session.press(Key::Enter), committed("公園", false));
+        assert_eq!(session.press(Key::Char(']')), PASSED);
+
+        for (opening, keys, shown) in [
+            ('(', "kouen)", "公園|)"),
+            ('{', "kouen}", "公園|}"),
+            ('<', "kouen>", "公園|>"),
+        ] {
+            assert!(session.composer.accepts(Key::Char(opening)), "{opening}");
+            assert_eq!(session.press(Key::Char(opening)), PASSED, "{opening}");
+            session = session.enter(keys);
+            assert_eq!(session.shown(), shown);
+            session.press(Key::Enter);
+        }
+        assert_eq!(session.press(Key::Char('(')), PASSED);
+        assert_eq!(session.press(Key::Char(')')), PASSED);
+        assert_eq!(session.enter("kouen)").shown(), "公園|）");
     }
 
     #[test]
@@ -1683,9 +1748,45 @@ mod tests {
 
     #[test]
     fn a_symbol_while_choosing_commits_and_goes_to_the_app() {
+        for (keys, text, symbol) in [("kouen", "公園", '@'), ("git", "git", '/')] {
+            let mut session = session(keys).then(&[Key::ShiftSpace]);
+            assert_eq!(session.press(Key::Char(symbol)), committed(text, true));
+            assert!(session.composer.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_wide_symbol_can_be_turned_back_into_the_typed_key() {
+        let typed = session("kouen-");
+        assert_eq!(typed.shown(), "公園|ー");
+        let mut typed = typed.then(&[Key::To(Form::Letters)]);
+        assert_eq!(typed.press(Key::Enter), committed("kouen-", false));
+    }
+
+    #[test]
+    fn a_long_vowel_mark_takes_the_same_form_as_the_kana_before_it() {
+        for (form, expected) in [
+            (Form::Hiragana, "こうえんー"),
+            (Form::Katakana, "コウエンー"),
+            (Form::HalfKatakana, "ｺｳｴﾝｰ"),
+        ] {
+            let typed = session("kouen-").then(&[Key::To(form)]);
+            assert_eq!(typed.shown().replace('|', ""), expected);
+            let typed = session("kouen-").then(&[Key::To(Form::Letters), Key::To(form)]);
+            assert_eq!(typed.shown().replace('|', ""), expected);
+        }
+        let typed = session("kouen-").then(&[Key::To(Form::HalfKatakana)]);
+        let typed = typed.then(&[Key::Backspace]);
+        assert_eq!(typed.shown().replace('|', ""), "ｺｳｴﾝ");
+        let typed = session("10-20").then(&[Key::To(Form::HalfKatakana)]);
+        assert_eq!(typed.shown().replace('|', ""), "10-20");
+    }
+
+    #[test]
+    fn a_wide_symbol_while_choosing_commits_and_starts_an_input() {
         let mut session = session("kouen").then(&[Key::Space]);
-        assert_eq!(session.press(Key::Char('/')), committed("公園", true));
-        assert!(session.composer.is_empty());
+        assert_eq!(session.press(Key::Char('/')), committed("公園", false));
+        assert_eq!(session.screen(), ("／".to_owned(), None));
     }
 
     #[test]

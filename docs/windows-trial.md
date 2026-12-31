@@ -140,6 +140,9 @@ powershell -ExecutionPolicy Bypass -File "C:\Program Files\aun\setup\setup.ps1" 
 | 打鍵の表示 | `kesa`と、1文字ずつ打つ | 入力のすぐ下に、打ったローマ字が出る。`ke`では「け」のまま、`kesa`で「今朝」になる |
 | 記号 | `ue`と打ち、Spaceで一覧を開く | 1ページ目に「↑」がある |
 | 選ぶ | `kouen`と打ち、Spaceと数字キーで選ぶ | 候補の窓が文字の近くに出て、選んだ候補に変わる |
+| 名前 | `snowflakewotsukau`、`Metawotsukau`と打つ | 「Snowflakeを使う」「Metaを使う」になる |
+| かぎ括弧 | 何もない行で`[`を打つ。`list`の後ろでも打つ | 何もない行では「、`list`の後ろでは`[`になる |
+| 記号の幅 | `insuto-`、`ashita(kinyou)`、`snowflake(kaisha)`と打つ | 「インストー」「明日（金曜）」「Snowflake(会社)」になる |
 | 候補の意味 | `hayai`と打ち、Spaceで「早い」と「速い」を選ぶ | 一覧の右に、選んだ候補の意味が出る。候補を変えても、一覧は動かない |
 | 小型AIモデル | `kakusinganai`と打ち、手を止める | 少し後に、「革新がない」が「確信がない」に変わる |
 | 消す | `eikyou`と打ち、Backspaceを1回ずつ押す | 「影響」「えいきょ」「えい」「え」と、かなが1つずつ消える |

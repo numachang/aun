@@ -40,6 +40,34 @@ fn enter_goes_on_to_the_app_after_committing_english() {
 }
 
 #[test]
+fn a_square_bracket_becomes_a_japanese_quote_unless_it_follows_ascii() {
+    run(|app| {
+        app.enter("[kouen]");
+        assert_eq!(app.shown(), "<「公園」>");
+    });
+    run(|app| {
+        app.field.write("教授は");
+        app.enter("[");
+        assert_eq!(app.shown(), "教授は<「>");
+    });
+    run(|app| {
+        app.field.write("list");
+        assert!(!app.press_character('['));
+        assert_eq!(app.shown(), "list");
+    });
+}
+
+#[test]
+fn a_parenthesis_left_to_an_unreadable_app_still_decides_its_closing_one() {
+    run(|app| {
+        app.field.owner.is_transitory.set(true);
+        assert!(!app.press_character('('));
+        app.enter("kouen)");
+        assert_eq!(app.shown(), "<公園)>");
+    });
+}
+
+#[test]
 fn the_text_before_the_caret_changes_the_homophone() {
     run(|app| {
         app.enter("kouen");
