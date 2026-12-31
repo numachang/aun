@@ -1,0 +1,90 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  windows:
+    name: Windows
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup target add i686-pc-windows-msvc
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+      - run: cargo test --locked --workspace
+      - run: cargo test --locked --workspace --target i686-pc-windows-msvc
+
+  core:
+    name: 変換コア（${{ matrix.os }}）
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+
+  compare:
+    name: 正解数と応答時間
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      # PRでは、PRをbaseにマージしたコミットを取り出す。1つ目の親が、変更前になる。
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - run: git worktree add --detach before HEAD^1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            .
+            before
+      - run: cargo build --release --locked
+      - run: cargo build --release --locked
+        working-directory: before
+      - name: 辞書の元データを戻す
+        id: data
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: data
+          key: data-${{ hashFiles('scripts/fetch-data.sh') }}
+      - name: 辞書の元データを取得する
+        if: steps.data.outputs.cache-hit != 'true'
+        run: |
+          sh scripts/fetch-data.sh
+          rm -f data/scowl.tar.gz data/nwc/*.xz data/chive/*.tar.gz data/zenz/zenz-v3.1-small-*
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.data.outputs.cache-hit != 'true'
+        with:
+          path: data
+          key: data-${{ hashFiles('scripts/fetch-data.sh') }}
+      - name: 辞書を作る
+        run: |
+          mkdir before/data
+          ln -s "$PWD"/data/* before/data/
+          (cd before && ./target/release/aun prepare)
+          ./target/release/aun prepare
+      - name: 比べる
+        shell: bash
+        run: sh scripts/compare.sh before . | tee -a "$GITHUB_STEP_SUMMARY"
