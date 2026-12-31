@@ -3,12 +3,36 @@
 //! そのために、積和は16レーンに分けて決まった順で足し、FMAは使わず、OSごとに結果が違う
 //! `exp`や`ln`の代わりに自前の式を使う。
 
+use std::ops::Range;
 use std::sync::Arc;
 use std::sync::mpsc::{Sender, channel};
 use std::thread;
 
 const LANES: usize = 16;
 const ROWS: usize = 4;
+/// 重みをこの行数ずつ使い回し、入力と一緒にキャッシュに収める。
+const BLOCK: usize = 16;
+
+/// 関数`name`を、使えるCPUではAVX2の命令で動くように作る。結果は`portable`と変わらない。
+macro_rules! vectorized {
+    ($vis:vis fn $name:ident = $portable:ident($($arg:ident: $type:ty),* $(,)?) -> $out:ty) => {
+        $vis fn $name($($arg: $type),*) -> $out {
+            #[cfg(target_arch = "x86_64")]
+            {
+                #[target_feature(enable = "avx2")]
+                fn with_avx2($($arg: $type),*) -> $out {
+                    $portable($($arg),*)
+                }
+                if std::arch::is_x86_feature_detected!("avx2") {
+                    // SAFETY: このCPUにAVX2があることを、直前に確かめた。
+                    return unsafe { with_avx2($($arg),*) };
+                }
+            }
+            $portable($($arg),*)
+        }
+    };
+}
+pub(crate) use vectorized;
 
 #[inline(always)]
 pub(crate) fn dot<const N: usize>(weights: &[f32], inputs: [&[f32]; N]) -> [f32; N] {
@@ -16,11 +40,9 @@ pub(crate) fn dot<const N: usize>(weights: &[f32], inputs: [&[f32]; N]) -> [f32;
     let blocks = inputs.map(|input| &input.as_chunks::<LANES>().0[..weight_blocks.len()]);
     let mut sums = [[0.0f32; LANES]; N];
     for (at, weight) in weight_blocks.iter().enumerate() {
-        for n in 0..N {
-            let input = &blocks[n][at];
-            for lane in 0..LANES {
-                sums[n][lane] += weight[lane] * input[lane];
-            }
+        for (sum, block) in sums.iter_mut().zip(&blocks) {
+            let (before, input) = (*sum, block[at]);
+            *sum = std::array::from_fn(|lane| before[lane] + weight[lane] * input[lane]);
         }
     }
     let mut totals = sums.map(|lanes| lanes.iter().fold(0.0, |total, sum| total + sum));
@@ -97,46 +119,52 @@ impl Linear {
         self.bias.len()
     }
 
-    #[inline(always)]
-    fn apply_rows(&self, x: &[f32], first: usize, activation: Activation, out: &mut [f32]) {
-        let inputs: Vec<&[f32]> = x.chunks_exact(self.inputs).collect();
-        let (groups, rest) = inputs.as_chunks::<ROWS>();
-        for (j, out) in (first..).zip(out.chunks_exact_mut(inputs.len())) {
-            let weights = &self.weights[j * self.inputs..][..self.inputs];
-            let (grouped, single) = out.split_at_mut(groups.len() * ROWS);
-            for (&group, out) in groups.iter().zip(grouped.as_chunks_mut::<ROWS>().0) {
-                *out = dot(weights, group);
-            }
-            for (&input, out) in rest.iter().zip(single) {
-                [*out] = dot(weights, [input]);
-            }
-            for value in out {
-                *value += self.bias[j];
-                if let Activation::Gelu = activation {
-                    *value = gelu(*value);
+    fn row(&self, output: usize) -> &[f32] {
+        &self.weights[output * self.inputs..][..self.inputs]
+    }
+}
+
+/// 出力のうち`range`の分を、入力ごとにまとめて返す。
+#[inline(always)]
+fn portable_columns(
+    layer: &Linear,
+    x: &[f32],
+    range: Range<usize>,
+    activation: Activation,
+) -> Vec<f32> {
+    let inputs: Vec<&[f32]> = x.chunks_exact(layer.inputs).collect();
+    let (groups, rest) = inputs.as_chunks::<ROWS>();
+    let width = range.len();
+    let mut out = vec![0.0; inputs.len() * width];
+    let (grouped, single) = out.split_at_mut(groups.len() * ROWS * width);
+    for block in (0..width).step_by(BLOCK) {
+        let block = block..(block + BLOCK).min(width);
+        for (&group, out) in groups.iter().zip(grouped.chunks_exact_mut(ROWS * width)) {
+            for column in block.clone() {
+                let values = dot(layer.row(range.start + column), group);
+                for (n, value) in values.into_iter().enumerate() {
+                    out[n * width + column] = value;
                 }
             }
         }
-    }
-
-    #[cfg(target_arch = "x86_64")]
-    #[target_feature(enable = "avx2")]
-    fn apply_rows_avx2(&self, x: &[f32], first: usize, activation: Activation, out: &mut [f32]) {
-        self.apply_rows(x, first, activation, out);
-    }
-
-    fn rows(&self, x: &[f32], first: usize, count: usize, activation: Activation) -> Vec<f32> {
-        let mut out = vec![0.0; count * (x.len() / self.inputs)];
-        #[cfg(target_arch = "x86_64")]
-        if std::arch::is_x86_feature_detected!("avx2") {
-            // SAFETY: このCPUにAVX2があることを、直前に確かめた。
-            unsafe { self.apply_rows_avx2(x, first, activation, &mut out) };
-            return out;
+        for (&input, out) in rest.iter().zip(single.chunks_exact_mut(width)) {
+            for column in block.clone() {
+                [out[column]] = dot(layer.row(range.start + column), [input]);
+            }
         }
-        self.apply_rows(x, first, activation, &mut out);
-        out
     }
+    for out in out.chunks_exact_mut(width) {
+        for (value, bias) in out.iter_mut().zip(&layer.bias[range.clone()]) {
+            *value += bias;
+            if let Activation::Gelu = activation {
+                *value = gelu(*value);
+            }
+        }
+    }
+    out
 }
+
+vectorized!(fn columns = portable_columns(layer: &Linear, x: &[f32], range: Range<usize>, activation: Activation) -> Vec<f32>);
 
 type Job = Box<dyn FnOnce() + Send>;
 
@@ -156,35 +184,50 @@ impl Pool {
         Self { workers }
     }
 
+    /// `0..count`を分けて並べて計算し、結果を範囲の順に返す。
+    pub fn split<T: Send + 'static>(
+        &self,
+        count: usize,
+        work: impl Fn(Range<usize>) -> T + Send + Sync + 'static,
+    ) -> Vec<(Range<usize>, T)> {
+        let share = count.div_ceil(self.workers.len() + 1).max(1);
+        let mut ranges = (0..count)
+            .step_by(share)
+            .map(|start| start..(start + share).min(count));
+        let Some(own) = ranges.next() else {
+            return Vec::new();
+        };
+        let work = Arc::new(work);
+        let (sender, finished) = channel();
+        for (range, worker) in ranges.zip(&self.workers) {
+            let (work, sender) = (Arc::clone(&work), sender.clone());
+            let job = Box::new(move || {
+                let part = work(range.clone());
+                let _ = sender.send((range, part));
+            });
+            worker.send(job).expect(STOPPED);
+        }
+        drop(sender);
+        let mut parts = vec![(own.clone(), work(own))];
+        parts.extend(finished);
+        assert_eq!(
+            parts.iter().map(|(range, _)| range.len()).sum::<usize>(),
+            count,
+            "{STOPPED}"
+        );
+        parts.sort_by_key(|(range, _)| range.start);
+        parts
+    }
+
     pub fn apply(&self, layer: &Arc<Linear>, x: Vec<f32>, activation: Activation) -> Vec<f32> {
         let count = x.len() / layer.inputs;
         let outputs = layer.outputs();
-        if count == 0 {
-            return Vec::new();
-        }
-        let share = outputs.div_ceil(self.workers.len() + 1);
-        let x = Arc::new(x);
-        let (sender, finished) = channel();
-        let mut waiting = 0;
-        for (first, worker) in (share..outputs).step_by(share).zip(&self.workers) {
-            let (layer, x, sender) = (Arc::clone(layer), Arc::clone(&x), sender.clone());
-            let job = Box::new(move || {
-                let rows = layer.rows(&x, first, share.min(outputs - first), activation);
-                let _ = sender.send((first, rows));
-            });
-            worker.send(job).expect(STOPPED);
-            waiting += 1;
-        }
-        drop(sender);
-        let own = (0, layer.rows(&x, 0, share.min(outputs), activation));
-
-        let mut result = vec![0.0; count * outputs];
-        let others = (0..waiting).map(|_| finished.recv().expect(STOPPED));
-        for (first, rows) in std::iter::once(own).chain(others) {
-            for (j, column) in (first..).zip(rows.chunks_exact(count)) {
-                for (i, &value) in column.iter().enumerate() {
-                    result[i * outputs + j] = value;
-                }
+        let layer = Arc::clone(layer);
+        let parts = self.split(outputs, move |range| columns(&layer, &x, range, activation));
+        let mut result = Vec::with_capacity(count * outputs);
+        for at in 0..count {
+            for (range, part) in &parts {
+                result.extend_from_slice(&part[at * range.len()..][..range.len()]);
             }
         }
         result
@@ -237,9 +280,8 @@ pub(crate) mod tests {
             ));
             let x = noise(3, inputs * count);
             for activation in [Activation::Identity, Activation::Gelu] {
-                let mut portable = vec![0.0; outputs * count];
-                layer.apply_rows(&x, 0, activation, &mut portable);
-                let widest = layer.rows(&x, 0, outputs, activation);
+                let portable = portable_columns(&layer, &x, 0..outputs, activation);
+                let widest = columns(&layer, &x, 0..outputs, activation);
                 assert_eq!(bits(&widest), bits(&portable));
                 let expected = Pool::new(1).apply(&layer, x.clone(), activation);
                 for threads in [2, 3, 4, 9] {

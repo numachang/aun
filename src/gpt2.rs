@@ -1,8 +1,9 @@
 use std::collections::HashMap;
+use std::ops::Range;
 use std::sync::Arc;
 
 use crate::gguf::Gguf;
-use crate::kernel::{Activation, Linear, Pool, dot, exp, ln};
+use crate::kernel::{Activation, Linear, Pool, dot, exp, ln, vectorized};
 
 const MAX_WIDTH: usize = 4096;
 const MAX_FEED_FORWARD: usize = 4 * MAX_WIDTH;
@@ -122,7 +123,7 @@ impl Gpt2 {
             })
             .collect();
 
-        let states = self.forward(&nodes);
+        let states = self.forward(nodes.into());
         let mut needed: Vec<usize> = targets.iter().flatten().map(|&(node, _)| node).collect();
         needed.sort_unstable();
         needed.dedup();
@@ -165,7 +166,7 @@ impl Gpt2 {
         self.token_embeddings.len() / self.width
     }
 
-    fn forward(&self, nodes: &[Node]) -> Vec<f32> {
+    fn forward(&self, nodes: Arc<[Node]>) -> Vec<f32> {
         let width = self.width;
         let mut x: Vec<f32> = nodes
             .iter()
@@ -180,7 +181,7 @@ impl Gpt2 {
             let qkv = self
                 .pool
                 .apply(&block.qkv, normalized, Activation::Identity);
-            let attended = self.attend(nodes, &qkv);
+            let attended = self.attend(&nodes, qkv);
             let out = self
                 .pool
                 .apply(&block.attention_out, attended, Activation::Identity);
@@ -196,57 +197,74 @@ impl Gpt2 {
         x
     }
 
-    fn attend(&self, nodes: &[Node], qkv: &[f32]) -> Vec<f32> {
-        let (width, head_width) = (self.width, self.width / self.heads);
-        let scale = 1.0 / (head_width as f32).sqrt();
-        let row = |node: usize| &qkv[node * 3 * width..][..3 * width];
-        let mut out = vec![0.0; nodes.len() * width];
-        let mut visible = Vec::new();
-        let mut weights = Vec::new();
-        for (node, out) in out.chunks_exact_mut(width).enumerate() {
-            visible.clear();
-            visible.extend(std::iter::successors(Some(node), |&at| nodes[at].parent));
-            for (head, out) in out.chunks_exact_mut(head_width).enumerate() {
-                let at = head * head_width;
-                let query = &row(node)[at..][..head_width];
-                weights.clear();
-                weights.extend(visible.iter().map(|&other| {
-                    let key = &row(other)[width + at..][..head_width];
-                    let [similarity] = dot(query, [key]);
-                    similarity * scale
-                }));
-                let max = weights.iter().copied().fold(f32::MIN, f32::max);
-                let mut sum = 0.0;
-                for weight in &mut weights {
-                    *weight = exp(*weight - max);
-                    sum += *weight;
-                }
-                for (&other, &weight) in visible.iter().zip(&weights) {
-                    let value = &row(other)[2 * width + at..][..head_width];
-                    let share = weight / sum;
-                    for (out, value) in out.iter_mut().zip(value) {
-                        *out += share * value;
-                    }
-                }
-            }
-        }
-        out
+    fn attend(&self, nodes: &Arc<[Node]>, qkv: Vec<f32>) -> Vec<f32> {
+        let (nodes, heads) = (Arc::clone(nodes), self.heads);
+        let parts = self
+            .pool
+            .split(nodes.len(), move |range| attend(&nodes, &qkv, heads, range));
+        parts.into_iter().flat_map(|(_, part)| part).collect()
     }
 
     fn normalize(&self, x: &[f32], norm: &Norm) -> Vec<f32> {
-        let width = self.width as f32;
-        x.chunks_exact(self.width)
-            .flat_map(|row| {
-                let mean = row.iter().sum::<f32>() / width;
-                let variance = row.iter().map(|v| (v - mean) * (v - mean)).sum::<f32>() / width;
-                let scale = 1.0 / (variance + self.epsilon).sqrt();
-                row.iter()
-                    .zip(&norm.gain)
-                    .zip(&norm.bias)
-                    .map(move |((v, gain), bias)| (v - mean) * scale * gain + bias)
-            })
-            .collect()
+        normalize(x, norm, self.epsilon)
     }
+}
+
+vectorized!(fn attend = portable_attend(nodes: &[Node], qkv: &[f32], heads: usize, range: Range<usize>) -> Vec<f32>);
+
+#[inline(always)]
+fn portable_attend(nodes: &[Node], qkv: &[f32], heads: usize, range: Range<usize>) -> Vec<f32> {
+    let width = qkv.len() / nodes.len() / 3;
+    let head_width = width / heads;
+    let scale = 1.0 / (head_width as f32).sqrt();
+    let row = |node: usize| &qkv[node * 3 * width..][..3 * width];
+    let mut out = vec![0.0; range.len() * width];
+    let mut visible = Vec::new();
+    let mut weights = Vec::new();
+    for (node, out) in range.zip(out.chunks_exact_mut(width)) {
+        visible.clear();
+        visible.extend(std::iter::successors(Some(node), |&at| nodes[at].parent));
+        for (head, out) in out.chunks_exact_mut(head_width).enumerate() {
+            let at = head * head_width;
+            let query = &row(node)[at..][..head_width];
+            weights.clear();
+            weights.extend(visible.iter().map(|&other| {
+                let key = &row(other)[width + at..][..head_width];
+                let [similarity] = dot(query, [key]);
+                similarity * scale
+            }));
+            let max = weights.iter().copied().fold(f32::MIN, f32::max);
+            for weight in &mut weights {
+                *weight = exp(*weight - max);
+            }
+            let sum: f32 = weights.iter().sum();
+            for (&other, &weight) in visible.iter().zip(&weights) {
+                let value = &row(other)[2 * width + at..][..head_width];
+                let share = weight / sum;
+                for (out, value) in out.iter_mut().zip(value) {
+                    *out += share * value;
+                }
+            }
+        }
+    }
+    out
+}
+
+vectorized!(fn normalize = portable_normalize(x: &[f32], norm: &Norm, epsilon: f32) -> Vec<f32>);
+
+#[inline(always)]
+fn portable_normalize(x: &[f32], norm: &Norm, epsilon: f32) -> Vec<f32> {
+    let width = norm.gain.len();
+    let mut out = vec![0.0; x.len()];
+    for (row, out) in x.chunks_exact(width).zip(out.chunks_exact_mut(width)) {
+        let mean = row.iter().sum::<f32>() / width as f32;
+        let variance = row.iter().map(|v| (v - mean) * (v - mean)).sum::<f32>() / width as f32;
+        let scale = 1.0 / (variance + epsilon).sqrt();
+        for (((out, v), gain), bias) in out.iter_mut().zip(row).zip(&norm.gain).zip(&norm.bias) {
+            *out = (v - mean) * scale * gain + bias;
+        }
+    }
+    out
 }
 
 fn add(x: &mut [f32], y: &[f32]) {
@@ -394,6 +412,32 @@ mod tests {
         for (sequence, &score) in sequences().into_iter().zip(&together) {
             assert_eq!(bits(&gpt.log_likelihoods(&[sequence])), bits(&[score]));
         }
+    }
+
+    #[test]
+    fn the_cpu_does_not_change_any_bit() {
+        let bits = |values: &[f32]| values.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+        let (count, width, heads) = (9, 40, 2);
+        let nodes: Vec<Node> = (0usize..count)
+            .map(|position| Node {
+                token: 0,
+                parent: position.checked_sub(1 + position % 2),
+                position,
+            })
+            .collect();
+        let qkv = noise(1, count * 3 * width);
+        assert_eq!(
+            bits(&attend(&nodes, &qkv, heads, 0..count)),
+            bits(&portable_attend(&nodes, &qkv, heads, 0..count))
+        );
+        let norm = Norm {
+            gain: noise(2, width),
+            bias: noise(3, width),
+        };
+        assert_eq!(
+            bits(&normalize(&qkv, &norm, 1e-5)),
+            bits(&portable_normalize(&qkv, &norm, 1e-5))
+        );
     }
 
     #[test]
