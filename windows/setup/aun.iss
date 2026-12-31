@@ -9,6 +9,7 @@ AppPublisher=numachang
 AppPublisherURL=https://github.com/numachang/aun
 DefaultDirName={commonpf64}\aun\setup
 DisableDirPage=yes
+UsePreviousAppDir=no
 DisableProgramGroupPage=yes
 PrivilegesRequired=admin
 ; 32ビットにすると、setup.ps1も32ビットのPowerShellで動く。
@@ -76,6 +77,14 @@ begin
     Error := Error + Output.StdErr[I] + #13#10;
   end;
   Result := Result and (Code = 0);
+end;
+
+{ 画面で選べなくても、/DIRや/LOADINFで変えられる。ほかの場所では、管理者の権限で動かすものを差し替えられる。 }
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  Result := '';
+  if CompareText(ExpandConstant('{app}'), ExpandConstant('{commonpf64}\aun\setup')) <> 0 then
+    Result := 'aunを入れる場所は変えられません。';
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
