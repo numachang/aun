@@ -814,6 +814,7 @@ fn in_kana(word: &Segment, form: Form) -> Segment {
     let reading = match word.kind {
         Kind::Japanese => Some(word.reading.clone()),
         Kind::English => read(&word.keys),
+        Kind::Symbol if word.surface == "ー" => Some(word.surface.clone()),
         _ => None,
     };
     match reading {
@@ -1755,6 +1756,25 @@ mod tests {
         assert_eq!(typed.shown(), "公園|ー");
         let mut typed = typed.then(&[Key::To(Form::Letters)]);
         assert_eq!(typed.press(Key::Enter), committed("kouen-", false));
+    }
+
+    #[test]
+    fn a_long_vowel_mark_takes_the_same_form_as_the_kana_before_it() {
+        for (form, expected) in [
+            (Form::Hiragana, "こうえんー"),
+            (Form::Katakana, "コウエンー"),
+            (Form::HalfKatakana, "ｺｳｴﾝｰ"),
+        ] {
+            let typed = session("kouen-").then(&[Key::To(form)]);
+            assert_eq!(typed.shown().replace('|', ""), expected);
+            let typed = session("kouen-").then(&[Key::To(Form::Letters), Key::To(form)]);
+            assert_eq!(typed.shown().replace('|', ""), expected);
+        }
+        let typed = session("kouen-").then(&[Key::To(Form::HalfKatakana)]);
+        let typed = typed.then(&[Key::Backspace]);
+        assert_eq!(typed.shown().replace('|', ""), "ｺｳｴﾝ");
+        let typed = session("10-20").then(&[Key::To(Form::HalfKatakana)]);
+        assert_eq!(typed.shown().replace('|', ""), "10-20");
     }
 
     #[test]
