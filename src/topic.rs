@@ -36,11 +36,13 @@ impl<'a> Topic<'a> {
         chosen: &[FirstPassWord<'a>],
     ) -> Self {
         let mut clues = context_clues(vectors, context);
-        clues.extend(chosen.iter().filter_map(|word| {
-            Some(Clue {
-                vector: clue_vector(vectors, word.surface)?,
-                keys: Some(word.keys.clone()),
-            })
+        clues.extend(chosen.iter().flat_map(|word| {
+            word_vectors(vectors, word.surface)
+                .into_iter()
+                .map(|vector| Clue {
+                    vector,
+                    keys: Some(word.keys.clone()),
+                })
         }));
         Self {
             vectors,
@@ -101,6 +103,18 @@ fn clue_vector<'a>(vectors: WordVectors<'a>, word: &str) -> Option<Vector<'a>> {
         vectors.get(word).or_else(lowercase)
     };
     meaningful.then(vector).flatten()
+}
+
+/// 「Google Cloud」のような名前にベクトルがなければ、中の語ごとに引く。
+fn word_vectors<'a>(vectors: WordVectors<'a>, surface: &str) -> Vec<Vector<'a>> {
+    match clue_vector(vectors, surface) {
+        Some(vector) => vec![vector],
+        None if surface.contains(' ') => surface
+            .split(' ')
+            .filter_map(|word| clue_vector(vectors, word))
+            .collect(),
+        None => Vec::new(),
+    }
 }
 
 fn context_clues<'a>(vectors: WordVectors<'a>, context: &'a str) -> Vec<Clue<'a>> {
