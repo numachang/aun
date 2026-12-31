@@ -149,13 +149,14 @@ fn the_keys_are_shown_below_the_input_until_the_list_opens() {
             assert_eq!(visible_at(), Some((200, 124)));
         }
         app.press(VK_BACK);
-        assert_eq!(shown_keys(app, &screen).as_deref(), Some("mak"));
+        assert_eq!(shown_keys(app, &screen).as_deref(), Some("ma"));
         assert_ne!(GetFocus(), window().unwrap());
 
         app.field.move_to(at(300, 200));
         app.settle();
         assert_eq!(visible_at(), Some((300, 224)));
 
+        app.press_character('k');
         app.press_character('e');
         app.press(VK_SPACE);
         assert_eq!(shown_keys(app, &screen), None);

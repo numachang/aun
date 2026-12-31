@@ -4,7 +4,7 @@ use std::ops::Range;
 
 use crate::convert::{Conversion, Converter, Fixed, Kind, Segment};
 use crate::form::{Form, cases};
-use crate::romaji::{kana_ends, read};
+use crate::romaji::{kana_ends, read, without_last_char};
 use crate::topic::is_hiragana;
 
 /// 1打鍵ごとに全体を解き直すので、入力を長くしない。
@@ -302,7 +302,7 @@ fn typing(converter: &Converter, mut input: Input, key: Key) -> (State, Response
             input.fix(converter, all, Some(words));
         }
         Key::Backspace => {
-            if !input.pop(converter) {
+            if !input.erase(converter) {
                 return (State::Empty, USED);
             }
         }
@@ -538,13 +538,29 @@ impl Input {
             || words.all(|word| word.kind != Kind::Japanese)
     }
 
-    fn pop(&mut self, converter: &Converter) -> bool {
-        self.keys.pop();
+    /// 表示中の読みの、最後の1文字を消す。英字と、かなになっていない打鍵は、1つずつ消す。
+    /// 何も残らなければ`false`を返す。
+    fn erase(&mut self, converter: &Converter) -> bool {
+        // 「待っ」と「て」のように、「っ」と、それを読むのに要る子音は、別の語に分かれることがある。
+        let words = self.phrases.iter().flat_map(|phrase| &phrase.words);
+        let japanese = words.rev().take_while(|word| word.kind == Kind::Japanese);
+        let (keys, reading) = japanese
+            .fold((String::new(), String::new()), |(keys, reading), word| {
+                (word.keys.clone() + &keys, word.reading.clone() + &reading)
+            });
+        let start = self.keys.len() - keys.len();
+        let kept = if let Some((keys, kept)) = without_last_char(&keys, &reading) {
+            self.keys.replace_range(start.., &keys);
+            start + kept
+        } else {
+            self.keys.pop();
+            self.keys.len()
+        };
         if self.keys.is_empty() {
             return false;
         }
         for ranges in [&mut self.fixed, &mut self.advice] {
-            ranges.retain(|range| range.keys.end <= self.keys.len());
+            ranges.retain(|range| range.keys.end <= kept);
         }
         self.solve(converter);
         true
@@ -1242,7 +1258,7 @@ mod tests {
         assert_eq!(one_kana().enter("kyo").shown(), "きょ");
         let session = session.enter("sa");
         assert_eq!(session.shown(), "今朝");
-        let session = session.then(&[Key::Backspace, Key::Backspace]);
+        let session = session.then(&[Key::Backspace]);
         assert_eq!(session.shown(), "け");
         assert_eq!(one_kana().enter("keto").shown(), "家|戸");
         let mut session = one_kana().enter("ke");
@@ -1270,7 +1286,7 @@ mod tests {
     fn the_view_has_every_key_of_the_input() {
         let session = session("kouendeha");
         assert_eq!(session.composer.view().keys, "kouendeha");
-        let session = session.then(&[Key::Backspace, Key::Backspace, Key::Space]);
+        let session = session.then(&[Key::Backspace, Key::Space]);
         assert_eq!(session.composer.view().keys, "kouende");
         let session = session.then(&[Key::Escape]).enter("hanasu");
         let session = session.then(&[Key::Space, Key::Right, Key::Space]);
@@ -1467,11 +1483,55 @@ mod tests {
         assert_eq!(chosen.then(&[Key::To(Form::Hiragana)]).screen(), before);
     }
 
+    fn with_kana() -> Session {
+        let kana = "か き きょ け ま って っ".split(' ');
+        let kana: String = kana
+            .map(|kana| format!("\n{kana} 1 1 100 {kana}"))
+            .collect();
+        Session::with(converter_with(&(WORDS.to_owned() + &kana), "", NO_VECTORS))
+    }
+
     #[test]
-    fn backspace_removes_one_key_and_the_last_one_ends_the_input() {
-        let typed = session("kouen").then(&[Key::Backspace]);
-        assert_eq!(typed.shown(), session("koue").shown());
-        let typed = session("ka").then(&[Key::Backspace, Key::Backspace]);
+    fn backspace_removes_one_character_as_shown() {
+        for (typed, left) in [
+            ("kouen", "koue"),
+            ("kouende", "kouen"),
+            ("kouent", "kouen"),
+            ("kouenkyo", "kouenki"),
+            ("make", "ma"),
+            ("merge", "merg"),
+            ("git s", "git "),
+            ("kouen.", "kouen"),
+        ] {
+            let typed = with_kana().enter(typed).then(&[Key::Backspace]);
+            let left = with_kana().enter(left);
+            assert_eq!(typed.composer.view(), left.composer.view());
+        }
+    }
+
+    #[test]
+    fn backspace_leaves_a_small_tsu_that_can_be_typed_after() {
+        let typed = with_kana().enter("kouentte");
+        assert_eq!(typed.shown(), "公園って");
+        let typed = typed.then(&[Key::Backspace]);
+        assert_eq!(typed.shown(), "公園っ");
+        assert_eq!(typed.enter("te").shown(), "公園って");
+        let typed = with_kana().enter("kouentte");
+        let typed = typed.then(&[Key::Backspace, Key::Backspace]);
+        assert_eq!(typed.shown(), "公園");
+    }
+
+    #[test]
+    fn backspace_keeps_a_small_tsu_of_the_word_before() {
+        let words = "まっ 1 1 100 待っ\nて 1 1 100 て";
+        let session = Session::with(converter_with(words, "", NO_VECTORS)).enter("matte");
+        assert_eq!(session.shown(), "待って");
+        assert_eq!(session.then(&[Key::Backspace]).shown(), "待っ");
+    }
+
+    #[test]
+    fn backspace_on_the_last_character_ends_the_input() {
+        let typed = with_kana().enter("ka").then(&[Key::Backspace]);
         assert!(typed.composer.is_empty());
         assert_eq!(typed.composer.view(), View::default());
     }
@@ -1481,8 +1541,7 @@ mod tests {
         let typed = session("make").then(&[Key::To(Form::Letters), Key::Backspace]);
         assert_eq!(typed.enter("e").shown(), "負け");
         let typed = session("make").then(&[Key::To(Form::Letters)]).enter("de");
-        let typed = typed.then(&[Key::Backspace, Key::Backspace]);
-        assert_eq!(typed.shown(), "make");
+        assert_eq!(typed.then(&[Key::Backspace]).shown(), "make");
     }
 
     #[test]
