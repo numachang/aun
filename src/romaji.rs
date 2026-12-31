@@ -1,4 +1,3 @@
-use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
 const ROWS: &[(&str, [&str; 5])] = &[
@@ -105,51 +104,33 @@ pub(crate) fn read(mut keys: &str) -> Option<String> {
     Some(text)
 }
 
+/// `keys`を`reading`と読むときの、最後のかなを消した打鍵と読み。「きょ」は1つのかなとして消す。
+/// そう読めなければ`None`。
+pub(crate) fn without_last_kana<'a>(keys: &str, reading: &'a str) -> Option<(String, &'a str)> {
+    let mut ends = both_ends(keys, reading)?;
+    ends.pop()?;
+    let (end, read) = ends.last().copied().unwrap_or((0, 0));
+    let reading = &reading[..read];
+    Some((keep_last_tsu(&keys[..end], reading), reading))
+}
+
+/// 後ろの子音が消えると、末尾の「っ」は1打鍵では読めなくなる。読める打鍵に替える。
+pub(crate) fn keep_last_tsu(keys: &str, reading: &str) -> String {
+    let count = reading
+        .chars()
+        .rev()
+        .take_while(|&kana| kana == 'っ')
+        .count();
+    (0..=count.min(keys.len()))
+        .map(|count| keys[..keys.len() - count].to_owned() + &"xtu".repeat(count))
+        .find(|keys| kana_ends(keys, reading).is_some())
+        .unwrap_or_else(|| keys.to_owned())
+}
+
 /// `keys`を`reading`と読むときの、かな1つごとの終わりの位置。そう読めなければ`None`。
 pub(crate) fn kana_ends(keys: &str, reading: &str) -> Option<Vec<usize>> {
     let ends = both_ends(keys, reading)?;
     Some(ends.into_iter().map(|(end, _)| end).collect())
-}
-
-/// `keys`を`reading`と読むときに、最後の1文字を消した読みになる打鍵。
-/// 先頭から何打鍵が元のままかも返す。そう読めなければ`None`。
-pub(crate) fn without_last_char(keys: &str, reading: &str) -> Option<(String, usize)> {
-    let mut ends = both_ends(keys, reading)?;
-    let (_, read) = ends.pop()?;
-    let start = |ends: &[(usize, usize)]| ends.last().copied().unwrap_or((0, 0));
-    let (mut kept, before) = start(&ends);
-    let mut left = reading[before..read].to_owned();
-    left.pop();
-    let mut spelled = if left.is_empty() {
-        // 後ろの子音がなくなると、1打鍵の「っ」は読めなくなる。
-        let mut count = 0;
-        while let Some((end, read)) = ends.pop() {
-            let (from, before) = start(&ends);
-            if end - from > 1 || &reading[before..read] != "っ" {
-                break;
-            }
-            kept = from;
-            count += 1;
-        }
-        "xtu".repeat(count)
-    } else {
-        spell(&left, &keys[kept..])?
-    };
-    spelled.insert_str(0, &keys[..kept]);
-    Some((spelled, kept))
-}
-
-/// `kana`の打ち方のうち、`typed`に最も近いもの。
-fn spell(kana: &str, typed: &str) -> Option<String> {
-    let shared = |keys: &String| {
-        let pairs = keys.chars().zip(typed.chars());
-        pairs.take_while(|(key, typed)| key == typed).count()
-    };
-    ROWS.iter()
-        .flat_map(|(consonant, row)| row.iter().zip("aiueo".chars()).map(move |k| (consonant, k)))
-        .filter(|(_, (text, _))| **text == kana)
-        .map(|(consonant, (_, vowel))| format!("{consonant}{vowel}"))
-        .max_by_key(|keys| (shared(keys), Reverse(keys.len())))
 }
 
 /// かな1つごとの、`keys`と`reading`での終わりの位置。
@@ -245,47 +226,26 @@ mod tests {
     }
 
     #[test]
-    fn removes_the_last_character_of_a_reading() {
-        for (keys, reading, left, kept) in [
-            ("kore", "これ", "ko", 2),
-            ("ka", "か", "", 0),
-            ("korette", "これって", "korextu", 4),
-            ("korextu", "これっ", "kore", 4),
-            ("matcha", "まっちゃ", "matchi", 3),
-            ("matchi", "まっち", "maxtu", 2),
-            ("akkka", "あっっか", "axtuxtu", 1),
-            ("konna", "こんな", "kon", 3),
-            ("konn", "こん", "ko", 2),
-            ("kinen", "きんえん", "kine", 4),
-            ("kyo", "きょ", "ki", 0),
-            ("sha", "しゃ", "shi", 0),
-            ("sya", "しゃ", "si", 0),
-            ("tya", "ちゃ", "ti", 0),
-            ("ja", "じゃ", "ji", 0),
-            ("thi", "てぃ", "te", 0),
-            ("fa", "ふぁ", "fu", 0),
-            ("we", "うぇ", "u", 0),
-            ("posuta-", "ぽすたー", "posuta", 6),
+    fn removes_the_last_kana() {
+        for (keys, reading, left_keys, left) in [
+            ("kore", "これ", "ko", "こ"),
+            ("ka", "か", "", ""),
+            ("eikyou", "えいきょう", "eikyo", "えいきょ"),
+            ("eikyo", "えいきょ", "ei", "えい"),
+            ("korette", "これって", "korextu", "これっ"),
+            ("korextu", "これっ", "kore", "これ"),
+            ("matcha", "まっちゃ", "maxtu", "まっ"),
+            ("akkka", "あっっか", "axtuxtu", "あっっ"),
+            ("konna", "こんな", "kon", "こん"),
+            ("konn", "こん", "ko", "こ"),
+            ("kinen", "きんえん", "kine", "きんえ"),
+            ("posuta-", "ぽすたー", "posuta", "ぽすた"),
         ] {
-            let expected = Some((left.to_owned(), kept));
-            assert_eq!(without_last_char(keys, reading), expected, "{keys}");
+            let expected = Some((left_keys.to_owned(), left));
+            assert_eq!(without_last_kana(keys, reading), expected, "{keys}");
         }
-        assert_eq!(without_last_char("PR", "ぴーあーる"), None);
-        assert_eq!(without_last_char("", ""), None);
-    }
-
-    #[test]
-    fn every_kana_of_two_characters_can_lose_the_last_one() {
-        for (consonant, row) in ROWS {
-            for (kana, vowel) in row.iter().zip("aiueo".chars()) {
-                if kana.chars().count() == 2 {
-                    let keys = format!("{consonant}{vowel}");
-                    let (left, _) = without_last_char(&keys, kana).unwrap();
-                    let first: String = kana.chars().take(1).collect();
-                    assert_eq!(read(&left), Some(first), "{keys}");
-                }
-            }
-        }
+        assert_eq!(without_last_kana("PR", "ぴーあーる"), None);
+        assert_eq!(without_last_kana("", ""), None);
     }
 
     #[test]
