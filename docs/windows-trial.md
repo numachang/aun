@@ -139,6 +139,7 @@ powershell -ExecutionPolicy Bypass -File "C:\Program Files\aun\setup\setup.ps1" 
 | 打つ | `kesaPRwomergeshita.`と打って、Enter | 変換され、Enterで確定する |
 | 打鍵の表示 | `kesa`と、1文字ずつ打つ | 入力のすぐ下に、打ったローマ字が出る。`ke`では「け」のまま、`kesa`で「今朝」になる |
 | 記号 | `ue`と打ち、Spaceで一覧を開く | 1ページ目に「↑」がある |
+| 数字 | `1`と打ち、Spaceを2回 | 「①」が選ばれる。続けてSpaceを押すと「１」「一」「Ⅰ」などに変わる |
 | 選ぶ | `kouen`と打ち、Spaceと数字キーで選ぶ | 候補の窓が文字の近くに出て、選んだ候補に変わる |
 | 名前 | `snowflakewotsukau`、`Metawotsukau`と打つ | 「Snowflakeを使う」「Metaを使う」になる |
 | かぎ括弧 | 何もない行で`[`を打つ。`list`の後ろでも打つ | 何もない行では「、`list`の後ろでは`[`になる |

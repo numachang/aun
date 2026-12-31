@@ -1,3 +1,5 @@
+use std::ops::RangeInclusive;
+
 use crate::rescore::katakana;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,6 +50,60 @@ pub(crate) fn wide(c: char) -> char {
     }
 }
 
+/// 数字だけの打鍵の、ほかの書き方。よく使う順に並べる。数字だけでなければ空。
+pub(crate) fn numerals(keys: &str) -> Vec<String> {
+    if keys.is_empty() || !keys.bytes().all(|key| key.is_ascii_digit()) {
+        return Vec::new();
+    }
+    let wide_digits = Form::WideLetters.write(keys);
+    let number = match keys.parse::<u32>() {
+        Ok(number) if keys == "0" || !keys.starts_with('0') => number,
+        _ => return vec![wide_digits],
+    };
+    // 番号の範囲と、その最初の番号の字。
+    let one_character = |ranges: &[(RangeInclusive<u32>, char)]| {
+        let (numbers, first) = ranges.iter().find(|(all, _)| all.contains(&number))?;
+        char::from_u32(u32::from(*first) + number - numbers.start()).map(String::from)
+    };
+    let circled = [
+        (0..=0, '⓪'),
+        (1..=20, '①'),
+        (21..=35, '㉑'),
+        (36..=50, '㊱'),
+    ];
+    [
+        one_character(&circled),
+        Some(wide_digits),
+        kanji_number(keys),
+        one_character(&[(1..=12, 'Ⅰ')]),
+        one_character(&[(1..=12, 'ⅰ')]),
+        one_character(&[(1..=20, '⑴')]),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+/// 4桁までの漢数字。
+fn kanji_number(digits: &str) -> Option<String> {
+    const UNITS: [&str; 4] = ["", "十", "百", "千"];
+    if digits == "0" {
+        return Some("〇".to_owned());
+    }
+    let mut kanji = String::new();
+    for (at, digit) in digits.bytes().enumerate() {
+        let digit = digit - b'0';
+        let unit = UNITS.get(digits.len() - 1 - at)?;
+        if digit > 1 || (digit == 1 && unit.is_empty()) {
+            kanji.extend("〇一二三四五六七八九".chars().nth(digit.into()));
+        }
+        if digit > 0 {
+            kanji.push_str(unit);
+        }
+    }
+    Some(kanji)
+}
+
 /// 濁点と半濁点は、別の1文字になる。
 fn half_katakana(c: char) -> String {
     const PLAIN: [&str; 2] = [
@@ -86,6 +142,29 @@ mod tests {
         for c in 'ぁ'..='ゖ' {
             let half = Form::HalfKatakana.write(&c.to_string());
             assert!(half.chars().all(|c| ('ｦ'..='ﾟ').contains(&c)), "{c} {half}");
+        }
+    }
+
+    #[test]
+    fn numerals_offer_only_the_characters_that_exist() {
+        for (keys, expected) in [
+            ("0", &["⓪", "０", "〇"][..]),
+            ("1", &["①", "１", "一", "Ⅰ", "ⅰ", "⑴"]),
+            ("20", &["⑳", "２０", "二十", "⒇"]),
+            ("21", &["㉑", "２１", "二十一"]),
+            ("35", &["㉟", "３５", "三十五"]),
+            ("36", &["㊱", "３６", "三十六"]),
+            ("50", &["㊿", "５０", "五十"]),
+            ("51", &["５１", "五十一"]),
+            ("1110", &["１１１０", "千百十"]),
+            ("2026", &["２０２６", "二千二十六"]),
+            ("10000", &["１００００"]),
+            ("01", &["０１"]),
+            ("99999999999", &["９９９９９９９９９９９"]),
+            ("1a", &[]),
+            ("", &[]),
+        ] {
+            assert_eq!(numerals(keys), expected, "{keys}");
         }
     }
 
