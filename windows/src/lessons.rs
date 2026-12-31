@@ -66,7 +66,8 @@ impl LessonFile {
 
     /// ファイルに書かれるのを待たずに、このアプリで効かせる。
     pub fn learn(&self, converter: &Converter, lessons: &[Lesson]) {
-        self.progress().not_read_back.extend_from_slice(lessons);
+        let mut progress = self.progress();
+        progress.not_read_back.extend_from_slice(lessons);
         converter.learn(lessons.iter().cloned());
     }
 
