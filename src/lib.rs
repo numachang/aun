@@ -6,6 +6,7 @@ mod format;
 mod gguf;
 mod gpt2;
 mod kernel;
+mod literal;
 mod meanings;
 mod rescore;
 mod romaji;

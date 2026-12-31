@@ -80,3 +80,10 @@
 {"keys":"mottokakkoyokunaranai?","context":"","expected":"もっとかっこよくならない？","tags":["mixed"]}
 {"keys":"really?","context":"","expected":"really?","tags":["mixed"]}
 {"keys":"atarasiiimewotamesu.","context":"","expected":"新しいimeを試す。","tags":["mixed"]}
+{"keys":"tanaka","context":"@","expected":"tanaka","tags":["literal","clue-context"]}
+{"keys":"@tanaka desu","context":"","expected":"@tanaka です","tags":["literal","mixed"]}
+{"keys":"/make","context":"","expected":"/make","tags":["literal","ambiguous"]}
+{"keys":"$sake","context":"","expected":"$sake","tags":["literal","ambiguous"]}
+{"keys":"tanaka@example.com","context":"","expected":"tanaka@example.com","tags":["literal"]}
+{"keys":"src/tanaka/main.rs","context":"","expected":"src/tanaka/main.rs","tags":["literal"]}
+{"keys":"https://example.com/sake","context":"","expected":"https://example.com/sake","tags":["literal","ambiguous"]}

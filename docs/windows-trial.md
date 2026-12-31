@@ -113,6 +113,9 @@ Microsoft IMEはそのまま残ります。Windowsキー＋スペースで切り
 | 場面 | すること | 正しい動き |
 | --- | --- | --- |
 | 打つ | `kesaPRwomergeshita.`と打って、Enter | 変換され、Enterで確定する |
+| メンション | メモ帳で`@tanaka`、Space、`desu`、Enterの順に打つ | `@tanaka です`になる。`@`は1つで、Spaceで候補は開かない |
+| メールアドレス | `tanaka`に続けて`@example.com`と打つ | 「田中」が元の綴りに戻り、`tanaka@example.com`になる |
+| パスとURL | `src/tanaka/main.rs`と`https://example.com/sake`を別々に打つ | フォルダー名もピリオドも打ったまま残る |
 | 打鍵の表示 | `kesa`と、1文字ずつ打つ | 入力のすぐ下に、打ったローマ字が出る。`ke`では「け」のまま、`kesa`で「今朝」になる |
 | 記号 | `ue`と打ち、Spaceで一覧を開く | 1ページ目に「↑」がある |
 | 選ぶ | `kouen`と打ち、Spaceと数字キーで選ぶ | 候補の窓が文字の近くに出て、選んだ候補に変わる |

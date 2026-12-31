@@ -976,6 +976,55 @@ mod tests {
     }
 
     #[test]
+    fn mention_ends_at_space_and_the_app_keeps_its_marker() {
+        let words = "たなか 1 1 0 田中\nさん 1 1 0 さん\nです 1 1 0 です";
+        let mut session = Session::with(converter_with(words, "", NO_VECTORS));
+        assert_eq!(session.press(Key::Char('@')), PASSED);
+        session.context = Some("宛先 @".into());
+        session = session.enter("tanaka desu");
+        assert_eq!(session.press(Key::Enter), committed("tanaka です", false));
+        session.context = Some("@tanaka です".into());
+        session = session.enter("tanakasan");
+        assert_eq!(session.press(Key::Enter), committed("田中さん", false));
+    }
+
+    #[test]
+    fn a_passed_marker_needs_document_context_and_allows_manual_correction() {
+        for marker in ['@', '$', '/'] {
+            let mut session = Session::new();
+            session.context = None;
+            assert_eq!(session.press(Key::Char(marker)), PASSED);
+            session = session.enter("make");
+            assert_eq!(session.shown(), "負け");
+            assert_eq!(session.press(Key::Escape), USED);
+            session.context = Some(marker.to_string());
+            session = session.enter("make");
+            assert_eq!(session.shown(), "make");
+            session = session.then(&[Key::ShiftSpace, Key::Down]);
+            assert_eq!(session.shown(), "[負け]");
+            session = session.then(&[Key::Escape]);
+            assert_eq!(session.shown(), "make");
+            session = session.then(&[Key::ShiftSpace, Key::Down]);
+            assert_eq!(session.press(Key::Enter), committed("負け", false));
+        }
+    }
+
+    #[test]
+    fn email_replaces_the_local_part_only_while_the_at_sign_remains() {
+        let mut session = session("make");
+        assert_eq!(session.shown(), "負け");
+        session = session.enter("@");
+        assert_eq!(session.shown(), "make@");
+        session = session.then(&[Key::Backspace]);
+        assert_eq!(session.shown(), "負け");
+        session = session.enter("@example.com");
+        assert_eq!(
+            session.press(Key::Enter),
+            committed("make@example.com", true)
+        );
+    }
+
+    #[test]
     fn letters_digits_periods_and_commas_start_an_input() {
         for key in ['a', 'Z', '7', '.', ','] {
             let mut session = Session::new();

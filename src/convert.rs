@@ -3,6 +3,7 @@ use std::fmt;
 use std::ops::Range;
 
 use crate::dictionary::{Dictionary, PosId, Prefix, Tables};
+use crate::literal::{self, is_name_key};
 use crate::meanings::Meanings;
 use crate::romaji::{Kana, kana_at};
 use crate::sequences::{History, WordId};
@@ -289,7 +290,7 @@ impl<'a> Tables<'a> {
         if let Some(key) = keys.chars().find(|c| !matches!(c, ' '..='~')) {
             return Err(UnsupportedKey(key));
         }
-        let mut nodes = self.nodes(keys, &Limits::new(fixed));
+        let mut nodes = self.nodes(context, keys, fixed);
         let first = self.shortest_path(keys, &nodes);
         let best = if self.discount_by_topic(context, keys, &first, &mut nodes) {
             self.shortest_path(keys, &nodes)
@@ -330,7 +331,13 @@ impl<'a> Tables<'a> {
         discounted
     }
 
-    fn nodes(&self, keys: &'a str, limits: &Limits<'a>) -> Vec<Node<'a>> {
+    fn nodes(&self, context: &str, keys: &'a str, fixed: &'a [Fixed]) -> Vec<Node<'a>> {
+        let mut limits = Limits::new(fixed);
+        let literals = literal::ranges(context, keys).filter(|range| {
+            !fixed
+                .iter()
+                .any(|f| f.keys.start < range.end && range.start < f.keys.end)
+        });
         let kana: Vec<_> = (0..keys.len())
             .map(|at| {
                 let mut kana = kana_at(keys, at);
@@ -339,7 +346,18 @@ impl<'a> Tables<'a> {
             })
             .collect();
         let mut nodes = Vec::new();
-        for start in 0..keys.len() {
+        let mut literals = literals.peekable();
+        let mut literal_end = None;
+        let mut start = 0;
+        while start < keys.len() {
+            if let Some(range) = literals.next_if(|r| r.start == start) {
+                literal_end = Some(range.end);
+                limits.walls.extend([start, range.end]);
+                let word = &keys[range];
+                nodes.push(Node::noun(start, word.len(), word, Kind::English, 0));
+                start += word.len();
+                continue;
+            }
             self.push_japanese(&kana, start, start, &self.japanese.all(), &mut nodes);
             for &Kana { text, key_count } in &kana[start] {
                 nodes.push(Node::noun(
@@ -355,10 +373,16 @@ impl<'a> Tables<'a> {
             self.push_english(within, start, &mut nodes);
             nodes.extend(option(within, start));
             nodes.extend(self.file_name(within, start));
-            nodes.extend(non_letter(within, start));
+            if let Some(mut node) = non_letter(within, start) {
+                if literal_end == Some(start) && node.kind == Kind::Space {
+                    node.right = SENTENCE_EDGE;
+                }
+                nodes.push(node);
+            }
+            start += 1;
         }
         if !limits.walls.is_empty() {
-            apply(limits, &mut nodes);
+            apply(&limits, &mut nodes);
         }
         nodes
     }
@@ -537,6 +561,9 @@ impl<'a> Tables<'a> {
     fn connection<T>(&self, previous: &State<T>, kind: Kind, left: PosId) -> Option<i32> {
         match (previous.kind, kind) {
             (Kind::English, Kind::English) => None,
+            (Kind::Space, _) if previous.right == SENTENCE_EDGE => {
+                Some(self.connections.cost(SENTENCE_EDGE, left))
+            }
             (Kind::Space, Kind::Japanese) => Some(JAPANESE_AFTER_SPACE_COST),
             (Kind::English, Kind::Space) | (Kind::Space, _) => Some(0),
             (_, Kind::Space) => Some(STRAY_SPACE_COST),
@@ -638,10 +665,6 @@ fn follows_kana(keys: &str, at: usize) -> bool {
     keys[..at]
         .trim_end_matches('-')
         .ends_with(['a', 'i', 'u', 'e', 'o', 'n'])
-}
-
-fn is_name_key(key: char) -> bool {
-    key.is_ascii_alphanumeric() || matches!(key, '-' | '_')
 }
 
 fn option(keys: &str, start: usize) -> Option<Node<'_>> {
@@ -857,6 +880,49 @@ mod tests {
     }
 
     #[test]
+    fn literal_tokens_survive_every_candidate() {
+        let converter =
+            converter("たなか 1 1 0 田中\nまけ 1 1 0 負け\nさけ 1 1 0 酒\nです 1 1 0 です");
+        for keys in [
+            "@tanaka",
+            "@tanaka.sake",
+            "/make",
+            "$sake",
+            "tanaka@example.com",
+            "tanaka+work@example.co.jp",
+            "https://example.com/sake",
+            "https://example.com/sake?q=tanaka&n=1",
+            "src/tanaka/main.rs",
+            r"C:\src\tanaka\main.rs",
+            "@tanaka $sake /make",
+        ] {
+            assert_eq!(candidate_texts(&converter, "", keys), [keys], "{keys}");
+            for text in candidate_texts(&converter, "", &format!("{keys} desu.")) {
+                assert!(text.starts_with(keys), "{text}");
+            }
+        }
+        assert_eq!(text(&converter, "", "@tanaka desu."), "@tanaka です。");
+        assert_eq!(text(&converter, "", "@tanaka,desu."), "@tanaka、です。");
+    }
+
+    #[test]
+    fn a_marker_needs_a_word_boundary() {
+        let converter = converter("たなか 1 1 0 田中\nまけ 1 1 0 負け\nさけ 1 1 0 酒");
+        assert_eq!(text(&converter, "宛先：@", "tanaka"), "tanaka");
+        assert_eq!(text(&converter, "", "make"), "負け");
+        assert_eq!(text(&converter, "word$", "sake"), "酒");
+        assert_eq!(text(&converter, "", "tanaka$sake"), "田中$酒");
+        assert_eq!(text(&converter, "", "tanaka/sake"), "田中/酒");
+    }
+
+    #[test]
+    fn only_a_space_after_a_literal_restarts_language_detection() {
+        let words = "です 1 1 9000 です";
+        assert_eq!(convert(words, "go desu"), "go desu");
+        assert_eq!(convert(words, "@tanaka desu"), "@tanaka です");
+    }
+
+    #[test]
     fn prefers_english_after_a_space() {
         let words = "で 1 1 0 デ\nの 1 1 0 の";
         assert_eq!(convert(words, "go dev"), "go dev");
@@ -921,11 +987,7 @@ mod tests {
         let count = |keys: usize| {
             let converter = converter("");
             let keys = "q".repeat(keys);
-            converter
-                .dictionary
-                .tables()
-                .nodes(&keys, &Limits::new(&[]))
-                .len()
+            converter.dictionary.tables().nodes("", &keys, &[]).len()
         };
         assert!(count(2000) < count(1000) * 3);
         let keys = "q".repeat(2000);

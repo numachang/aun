@@ -40,6 +40,32 @@ fn enter_goes_on_to_the_app_after_committing_english() {
 }
 
 #[test]
+fn a_mention_keeps_the_apps_at_sign_and_ends_at_space() {
+    run(|app| {
+        assert!(!app.press_character('@'));
+        app.field.write("@");
+        app.enter("kouen");
+        assert_eq!(app.shown(), "@<kouen>");
+        app.enter(" kouen");
+        assert_eq!(app.shown(), "@<kouen 公園>");
+        assert!(app.press(VK_RETURN));
+        assert_eq!(app.shown(), "@kouen 公園");
+    });
+}
+
+#[test]
+fn an_email_address_restores_the_spelling_before_the_at_sign() {
+    run(|app| {
+        app.enter("kouen");
+        assert_eq!(app.shown(), "<公園>");
+        app.enter("@example.com");
+        assert_eq!(app.shown(), "<kouen@example.com>");
+        assert!(!app.press(VK_RETURN));
+        assert_eq!(app.shown(), "kouen@example.com");
+    });
+}
+
+#[test]
 fn the_text_before_the_caret_changes_the_homophone() {
     run(|app| {
         app.enter("kouen");
