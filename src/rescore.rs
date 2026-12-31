@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::thread;
 
 use serde::{Deserialize, Serialize};
@@ -38,11 +38,14 @@ struct Close {
 
 impl Comparison {
     /// [`Converter::candidates`](crate::Converter::candidates)の結果から、1位と僅差のものを選ぶ。
+    /// 大文字と小文字や空白だけが違うものは、先のものだけを残す。
     /// 2つ以上なければ、比べるものがない。`candidates`のうち選んだものの番号も返す。
     pub fn new(context: &str, candidates: &[Conversion]) -> Option<(Self, Vec<usize>)> {
         let first = candidates.first()?;
+        let mut spellings = HashSet::new();
         let close: Vec<usize> = (0..candidates.len())
             .filter(|&at| candidates[at].cost.saturating_sub(first.cost) <= MAX_COST_GAP)
+            .filter(|&at| spellings.insert(ignoring_case_and_spaces(&candidates[at].text())))
             .take(MAX_SCORED)
             .collect();
         if close.len() < 2 {
@@ -63,6 +66,10 @@ impl Comparison {
         };
         Some((comparison, close))
     }
+}
+
+fn ignoring_case_and_spaces(text: &str) -> String {
+    text.replace(' ', "").to_ascii_lowercase()
 }
 
 pub struct Rescorer {
@@ -300,6 +307,17 @@ mod tests {
         candidates[rescorer.choose("川に", &conversions).unwrap()]
             .0
             .to_owned()
+    }
+
+    #[test]
+    fn candidates_that_differ_only_in_case_or_spaces_are_not_compared() {
+        let compared = |surfaces: &[&str]| {
+            let candidates: Vec<_> = surfaces.iter().map(|s| conversion(s, 0)).collect();
+            Comparison::new("", &candidates).map(|(_, close)| close)
+        };
+        assert_eq!(compared(&["GPT-4を", "gpt-4を"]), None);
+        assert_eq!(compared(&["Visual Studio", "visualstudio"]), None);
+        assert_eq!(compared(&["AIを", "愛を", "aiを"]), Some(vec![0, 1]));
     }
 
     #[test]

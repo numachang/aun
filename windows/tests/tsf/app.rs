@@ -46,6 +46,7 @@ fn converter(is_broken: Arc<AtomicBool>) -> &'static Converter {
         words: &words,
         connections: "0",
         english: &[(10, ENGLISH.to_owned())],
+        names: "",
         pairs: "",
         triples: "",
         symbols: "",
