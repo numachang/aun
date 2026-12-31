@@ -10,21 +10,29 @@ results=$(mktemp -d)
 trap 'rm -rf "$results"' EXIT
 
 run() { (cd "$1" && shift && ./target/release/aun "$@"); }
-score() { run "$1" eval --summary --model "$model" "$cases" | sed -n 's/^全体: //p'; }
+# 正解の数だけを出す。評価が失敗したら、比べずに止まる。
+score() {
+  run "$1" eval --summary --model "$model" "$cases" >"$results/eval"
+  sed -n 's|^全体: \([0-9][0-9]*\)/[0-9][0-9]*$|\1|p' "$results/eval" | grep . || {
+    echo "$1の正解数を読めません。" >&2
+    return 1
+  }
+}
 
-before_score=$(score "$before") after_score=$(score "$after")
+before_score=$(score "$before")
+after_score=$(score "$after")
 echo "| | 変更前 | 変更後 |"
 echo "| --- | --- | --- |"
-echo "| 公開の文例の正解 | $before_score | $after_score |"
+echo "| 公開の文例の正解（$(grep -c . "$cases")文） | $before_score | $after_score |"
 echo
 failed=0
-if [ "${after_score%/*}" -lt "${before_score%/*}" ]; then
+if [ "$after_score" -lt "$before_score" ]; then
   echo "正解が減りました。"
   echo
   failed=1
 fi
 
-if ! run "$before" bench --model "$model" "$cases" >/dev/null 2>&1; then
+if ! { run "$before" 2>&1 || true; } | grep -q '^  aun bench'; then
   echo "変更前にaun benchがないので、応答時間は比べません。"
   run "$after" bench --model "$model" "$cases"
   exit "$failed"
