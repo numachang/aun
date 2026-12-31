@@ -160,6 +160,8 @@ struct Node<'a> {
     topic_discount: i32,
     after_wall: bool,
     is_recased: bool,
+    /// 直前が日本語のときだけ使うなら`Some(true)`、日本語でないときだけ使うなら`Some(false)`。
+    follows_japanese: Option<bool>,
 }
 
 #[derive(Clone, Copy)]
@@ -321,7 +323,11 @@ impl<'a> Tables<'a> {
                 end += segment.keys.len();
                 FirstPassWord {
                     keys: start..end,
-                    surface: &segment.surface,
+                    // ベクトルは、大文字に直す前の綴りで引く。
+                    surface: match segment.kind {
+                        Kind::English => &segment.keys,
+                        _ => &segment.surface,
+                    },
                 }
             })
             .collect();
@@ -398,6 +404,7 @@ impl<'a> Tables<'a> {
                 topic_discount: 0,
                 after_wall: false,
                 is_recased: false,
+                follows_japanese: None,
             }));
             self.push_japanese(kana, start, end, &prefix, nodes);
         }
@@ -412,9 +419,6 @@ impl<'a> Tables<'a> {
         for len in (1..=letters.min(MAX_ENGLISH_LEN)).chain(whole_run) {
             let word = &keys[start..start + len];
             let mut cost = self.english_cost(word);
-            if self.prefers_cased_spelling(keys, start..start + len) {
-                cost += OTHER_CASE_COST;
-            }
             if len < letters && starts_with_one_capital(word) {
                 if splits_syllable(word, &keys[start + len..]) && !self.has_cased_spelling(word) {
                     cost += CAPITALIZED_ENDS_MID_SYLLABLE_COST;
@@ -423,7 +427,29 @@ impl<'a> Tables<'a> {
                     cost += CAPITALIZED_ENDS_SHORT_COST;
                 }
             }
-            push_noun(Node::noun(start, len, word, Kind::English, cost), nodes);
+            let noun = Node::noun(start, len, word, Kind::English, cost);
+            if !self.prefers_cased_spelling(keys, start..start + len) {
+                push_noun(noun, nodes);
+                continue;
+            }
+            let follows_japanese = needs_japanese_before(keys, start);
+            if follows_japanese.is_some() {
+                push_noun(
+                    Node {
+                        follows_japanese: Some(false),
+                        ..noun
+                    },
+                    nodes,
+                );
+            }
+            push_noun(
+                Node {
+                    cost: cost + OTHER_CASE_COST,
+                    follows_japanese,
+                    ..noun
+                },
+                nodes,
+            );
         }
     }
 
@@ -443,6 +469,7 @@ impl<'a> Tables<'a> {
             let noun = Node {
                 reading: typed,
                 is_recased: true,
+                follows_japanese: needs_japanese_before(keys, start),
                 ..Node::noun(start, len, name.surface, Kind::English, cost)
             };
             push_noun(noun, nodes);
@@ -565,6 +592,13 @@ impl<'a> Tables<'a> {
     ) -> Vec<((History, T), Arrival)> {
         let mut extended: Vec<((History, T), Arrival)> = Vec::new();
         for &(state, arrival) in states {
+            let is_japanese = state.kind == Kind::Japanese;
+            if node
+                .follows_japanese
+                .is_some_and(|needed| needed != is_japanese)
+            {
+                continue;
+            }
             let connection = self.connection(&state, node.kind, node.left);
             let Some(connection) = connection.or(node.after_wall.then_some(0)) else {
                 continue;
@@ -804,10 +838,15 @@ fn is_part_of_identifier_or_number(keys: &str, word: Range<usize>) -> bool {
     let joins = |key: char| matches!(key, '-' | '_' | '/' | '\\' | '@' | '=' | ':');
     let (before, after) = (&keys[..word.start], &keys[word.end..]);
     let is_digit = |key: char| key.is_ascii_digit();
-    let follows_long_vowel = before.ends_with('-') && follows_kana(keys, word.start);
-    (before.ends_with(joins) && !follows_long_vowel)
+    (before.ends_with(joins) && needs_japanese_before(keys, word.start).is_none())
         || after.starts_with(joins)
         || (keys[..word.end].ends_with(is_digit) && after.starts_with(is_digit))
+}
+
+/// 直前の`-`は、長音か（`sa-ba-kafka`）、綴りをつなぐ記号か（`kafka-redis`）が打鍵だけでは決まらない。
+/// 長音のときだけ、名前を大文字に直す。
+fn needs_japanese_before(keys: &str, at: usize) -> Option<bool> {
+    (keys[..at].ends_with('-') && follows_kana(keys, at)).then_some(true)
 }
 
 fn follows_kana(keys: &str, at: usize) -> bool {
@@ -858,6 +897,7 @@ fn non_letter(keys: &str, start: usize) -> Option<Node<'_>> {
         topic_discount: 0,
         after_wall: false,
         is_recased: false,
+        follows_japanese: None,
     })
 }
 
@@ -898,6 +938,7 @@ impl<'a> Node<'a> {
             topic_discount: 0,
             after_wall: false,
             is_recased: false,
+            follows_japanese: None,
         }
     }
 }
@@ -1051,6 +1092,30 @@ mod tests {
         ] {
             assert_eq!(convert(USE, keys), expected);
         }
+    }
+
+    #[test]
+    fn a_name_after_a_hyphen_is_recased_only_if_the_hyphen_is_a_long_vowel() {
+        let words = format!("{USE}\nさーばー 1 1 4000 サーバー");
+        for (keys, expected) in [
+            ("sa-ba-kafkawotsukau", "サーバーKafkaを使う"),
+            ("kafka-kafkawotsukau", "kafka-kafkaを使う"),
+        ] {
+            assert_eq!(convert(&words, keys), expected);
+        }
+    }
+
+    #[test]
+    fn a_recased_name_is_still_a_clue() {
+        let words = "の 1 1 0 の\nこうせい 1 1 3000 公正\nこうせい 1 1 3200 構成";
+        let vectors = [
+            ("kafka", [1.0, 0.0, 0.0]),
+            ("構成", [1.0, 0.1, 0.0]),
+            ("公正", [0.0, 1.0, 0.0]),
+        ];
+        let converter = with_vectors(words, &vectors);
+        assert_eq!(text(&converter, "", "nokousei"), "の公正");
+        assert_eq!(text(&converter, "", "kafkanokousei"), "Kafkaの構成");
     }
 
     #[test]
