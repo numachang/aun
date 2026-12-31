@@ -769,13 +769,16 @@ fn choose_widths(context: &str, segments: &mut [Segment]) {
         if let Some((key, wide)) = typed_symbol(&segments[at]) {
             let line = before.rsplit(LINE_BREAKS).next().unwrap_or_default();
             let follows_ascii = |line: &str| line.chars().next_back().map(|last| last.is_ascii());
-            let is_arrow = matches!(key, '-' | '=')
-                && segments.get(at + 1).is_some_and(|next| next.keys == ">");
+            let is_arrow = match key {
+                '-' | '=' => segments.get(at + 1).is_some_and(|next| next.keys == ">"),
+                _ => is_arrow_head(&before, key),
+            };
             let is_typed = match (last_open_bracket(&before, key), key) {
+                _ if is_arrow => true,
                 (Some(open), _) => open.is_ascii(),
                 (None, '[' | ']') => follows_ascii(line.trim_end()).unwrap_or(is_english),
                 (None, '?' | '!') => !has_japanese && follows_ascii(line).unwrap_or(true),
-                (None, _) => is_arrow || follows_ascii(line).unwrap_or(true),
+                (None, _) => follows_ascii(line).unwrap_or(true),
             };
             let surface = if is_typed { key } else { wide };
             segments[at].surface = surface.to_string();
@@ -785,15 +788,19 @@ fn choose_widths(context: &str, segments: &mut [Segment]) {
     }
 }
 
+fn is_arrow_head(before: &str, key: char) -> bool {
+    key == '>' && before.ends_with(['-', '='])
+}
+
 /// `key`が閉じる括弧なら、対になる開いた括弧。
 fn last_open_bracket(text: &str, key: char) -> Option<char> {
     let [opening, closing] = *BRACKETS.iter().find(|[_, closing]| *closing == key)?;
     let is = |c: char, bracket: char| c == bracket || Some(c) == wide_symbol(bracket);
     let mut open = Vec::new();
-    for c in text.chars() {
+    for (at, c) in text.char_indices() {
         if is(c, opening) {
             open.push(c);
-        } else if is(c, closing) {
+        } else if is(c, closing) && !is_arrow_head(&text[..at], c) {
             open.pop();
         }
     }
@@ -1261,6 +1268,9 @@ mod tests {
             ("", "asa[(asa]", "朝「（朝」"),
             ("", "asa->asa", "朝->朝"),
             ("", "asa=>asa", "朝=>朝"),
+            ("", "asa<asa->asa>", "朝＜朝->朝＞"),
+            ("", "asa<asa=>asa>", "朝＜朝=>朝＞"),
+            ("朝＜朝->", "asa>", "朝＞"),
             ("", "asa**asa**", "朝**朝**"),
             ("", "asa\"made\"", "朝\"made\""),
             ("朝", "?", "？"),
