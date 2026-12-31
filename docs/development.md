@@ -112,6 +112,21 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
+PRと`main`では、GitHub Actions（[ci.yml](../.github/workflows/ci.yml)）が次を確かめます。
+
+| ジョブ | 内容 |
+| --- | --- |
+| Windows | 上の3つを`--workspace`で通し、32ビットでもテストする |
+| 変換コア | LinuxとMacで、`clippy`と`test`を通す |
+| 正解数と応答時間 | 変更前と変更後を同じマシンで比べる。結果の表は、実行のまとめに出る |
+
+正解数と応答時間は、次のときに失敗にします。
+
+- 公開の文例の正解が減った
+- 1打鍵か候補を開く時間の、中央値か95%の値が、2割を超えて遅くなった（モデルの採点は揺れが大きいので、5割）。ただし、0.05ミリ秒以内の差は見逃す
+
+応答時間は`aun bench`で測ります。公開の文例を1打鍵ずつ打ち、キーを処理する時間をマイクロ秒で出します。画面に描く時間は含みません。手元で比べるときは、`scripts/compare.sh <変更前のフォルダー> <変更後のフォルダー>`を使います。
+
 辞書は配布元から取得し、リポジトリには入れません。日本語は[Mozc](https://github.com/google/mozc/tree/master/src/data/dictionary_oss)、英語は[SCOWL](https://github.com/en-wl/wordlist)のデータです。SCOWLにない技術用語は、[`src/technical-words.txt`](../src/technical-words.txt)に小文字で足し、`aun prepare`で辞書を作り直します。
 
 語の並びの頻度は、[日本語ウェブコーパス2010](https://www.s-yata.jp/corpus/nwc2010/ngrams/)の形態素N-gramのうち、頻度1000以上の2語と3語の並びです。利用の条件はなく、二次配布も自由です。
