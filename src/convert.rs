@@ -693,12 +693,13 @@ fn keep_ascii_punctuation(segments: &mut [Segment]) {
 fn choose_brackets(context: &str, segments: &mut [Segment]) {
     let has = |kind| segments.iter().any(|segment| segment.kind == kind);
     let is_english = has(Kind::English) && !has(Kind::Japanese);
-    let mut line = (context.rsplit(char::is_control).next().unwrap_or_default()).to_owned();
+    let mut before = context.to_owned();
     for segment in segments {
         if segment.kind == Kind::Symbol && matches!(segment.keys.as_str(), "[" | "]") {
             let opened = (segment.keys == "]")
-                .then(|| last_open_bracket(&line))
+                .then(|| last_open_bracket(&before))
                 .flatten();
+            let line = before.rsplit(char::is_control).next().unwrap_or_default();
             let is_ascii = match (opened, line.trim_end().chars().next_back()) {
                 (Some(open), _) => open == '[',
                 (None, Some(last)) => last.is_ascii(),
@@ -712,7 +713,7 @@ fn choose_brackets(context: &str, segments: &mut [Segment]) {
             segment.surface = surface.to_owned();
             segment.reading = surface.to_owned();
         }
-        line.push_str(&segment.surface);
+        before.push_str(&segment.surface);
     }
 }
 
@@ -1127,6 +1128,8 @@ mod tests {
             ("arr", "[", "["),
             ("foo = ", "[1]", "[1]"),
             ("arr[", "1]", "1]"),
+            ("foo = [\n", "1]", "1]"),
+            ("彼は「\n", "asa]", "朝」"),
             ("", "made[1]", "made[1]"),
             ("", "made[1]wo", "made[1]を"),
             ("", "[made[1]]wo", "「made[1]」を"),
