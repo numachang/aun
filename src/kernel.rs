@@ -40,11 +40,9 @@ pub(crate) fn dot<const N: usize>(weights: &[f32], inputs: [&[f32]; N]) -> [f32;
     let blocks = inputs.map(|input| &input.as_chunks::<LANES>().0[..weight_blocks.len()]);
     let mut sums = [[0.0f32; LANES]; N];
     for (at, weight) in weight_blocks.iter().enumerate() {
-        for n in 0..N {
-            let input = &blocks[n][at];
-            for lane in 0..LANES {
-                sums[n][lane] += weight[lane] * input[lane];
-            }
+        for (sum, block) in sums.iter_mut().zip(&blocks) {
+            let (before, input) = (*sum, block[at]);
+            *sum = std::array::from_fn(|lane| before[lane] + weight[lane] * input[lane]);
         }
     }
     let mut totals = sums.map(|lanes| lanes.iter().fold(0.0, |total, sum| total + sum));
