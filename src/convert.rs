@@ -516,8 +516,8 @@ impl<'a> Tables<'a> {
                 continue;
             };
             let mut added = node.cost + connection;
-            let history = self.sequences.history_after(state.history, node.word);
-            if let Some(sequence) = self.sequences.cost(state.history, node.word) {
+            let (history, sequence) = self.sequences.follow(state.history, node.word);
+            if let Some(sequence) = sequence {
                 added = added.min(sequence + SEQUENCE_PENALTY);
             }
             let total = Arrival {
