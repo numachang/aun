@@ -1,0 +1,42 @@
+﻿aunに入っている、ほかの人が作ったもの
+
+それぞれの全文は、このフォルダーのファイルにあります。
+
+
+日本語の辞書（aun.dict）
+  Mozcのオープンソース版の辞書を、変換用の形式にまとめたものです。IPAdicと沖縄辞書を含みます。
+  https://github.com/google/mozc
+  mozc.txt（Mozc、BSD 3-Clause）、mozc-dictionary.txt（IPAdicと沖縄辞書）
+
+英語の単語の一覧（aun.dict）
+  SCOWLの一部を、変換用の形式にまとめたものです。
+  https://github.com/en-wl/wordlist
+  scowl.txt
+
+語の並びの頻度（aun.dict）
+  日本語ウェブコーパス2010の形態素N-gramのうち、頻度1000以上の2語と3語の並びです。利用の条件はありません。
+  https://www.s-yata.jp/corpus/nwc2010/ngrams/
+
+単語ベクトル（aun.dict）
+  Works Applicationsのchive-1.3-mc90から、辞書にある語だけを選び、長さを1に揃えて8ビット整数に変えたものです。
+  https://github.com/WorksApplications/chiVe
+  chive.txt（Apache License 2.0）
+
+候補の意味（meanings.tsv）
+  次の2つから語を選び、長い意味を短くしたものです。
+  - ウィクショナリー日本語版の執筆者による記事を、kaikki.orgが取り出したデータ
+    https://ja.wiktionary.org/
+    https://kaikki.org/jawiktionary/
+    CC BY-SA 4.0（https://creativecommons.org/licenses/by-sa/4.0/）
+    ここから作った意味は、同じCC BY-SA 4.0で使えます。
+  - Japanese usage dictionary
+    https://github.com/hiroyuki-komatsu/japanese-usage-dictionary
+    usage-dictionary.txt（BSD 2-Clause）
+
+小型AIモデル（model.gguf）
+  Miwa-Keitaのzenz-v3.1-xsmallを、変えずに入れたものです。
+  https://huggingface.co/Miwa-Keita/zenz-v3.1-xsmall-gguf
+  CC BY-SA 4.0（https://creativecommons.org/licenses/by-sa/4.0/）
+
+プログラムの部品（DLLとaun_model.exe）
+  rust-crates.txt（Rustのライブラリ）、rust-standard-library.html（Rustの標準ライブラリ）

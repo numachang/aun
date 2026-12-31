@@ -149,6 +149,28 @@ cargo test
 
 Visual C++のランタイムが入っていないPCでも読み込めるように、ランタイムをDLLに含めます（[.cargo/config.toml](../.cargo/config.toml)の`crt-static`）。環境変数`RUSTFLAGS`を使うとこの設定が無視され、DLLのビルドが止まります。
 
+### 32ビットのDLL
+
+32ビットのアプリには、32ビットのDLLが読み込まれます。DLLを変えたら、32ビットでもテストします。
+
+```sh
+rustup target add i686-pc-windows-msvc
+cargo test --workspace --target i686-pc-windows-msvc
+```
+
+### インストーラー
+
+`aun-<版>-setup.exe`を、`target/aun-installer/`に作ります。辞書と小型AIモデルを、先に用意しておきます。PCの設定は変えません。
+
+```powershell
+.\windows\setup\installer.ps1
+```
+
+- 作るのには[Inno Setup](https://jrsoftware.org/isinfo.php)を使う。スクリプトが決まった版を`target/`にダウンロードし、中身を照合する。PCには入れない。
+- できたインストーラーに署名はない。ダウンロードして開くと、Windowsが警告を出すことがある。
+- 入れると、設定の「インストールされているアプリ」に載り、そこから消せる。
+- データや部品を足したら、[`licenses.txt`](../windows/setup/licenses.txt)と[`licenses.ps1`](../windows/setup/licenses.ps1)にも足す。Rustのライブラリは自動で集まる。
+
 アイコンの絵を変えるときは、[draw.py](../windows/src/icons/draw.py)を直して、作り直します。[uv](https://docs.astral.sh/uv/)と、Windows 11に入っているNoto Sans JPを使います。
 
 ```sh

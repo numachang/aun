@@ -50,12 +50,12 @@ function Show-Languages {
 }
 
 # DLLを読み込んだプロセスが残ると、ファイルを消せない。別のプロセスで作る。
-function Test-Load {
-    & powershell.exe -NoProfile -Command @"
+function Test-Load([string]$System) {
+    & "$env:SystemRoot\$System\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -Command @"
 `$type = [Type]::GetTypeFromCLSID('$service')
 `$object = [Activator]::CreateInstance(`$type)
 '作れました: ' + `$object.GetType().FullName
-(Get-Process -Id `$PID).Modules | Where-Object ModuleName -eq 'aun_entry.dll' | ForEach-Object FileName
+(Get-Process -Id `$PID).Modules | Where-Object ModuleName -like 'aun_*' | ForEach-Object FileName
 "@ 2>&1 | ForEach-Object { "$_" }
 }
 
@@ -66,7 +66,8 @@ Invoke-Step 'Windowsの版と、入力方式' {
 }
 Invoke-Step '登録する前' { & $setup check }
 Invoke-Step '登録' { & $setup register -Confirm:$false; Show-Languages }
-Invoke-Step 'DLLの読み込み' { Test-Load }
+Invoke-Step 'DLLの読み込み（64ビット）' { Test-Load 'System32' }
+Invoke-Step 'DLLの読み込み（32ビット）' { Test-Load 'SysWOW64' }
 Invoke-Step '解除' { & $setup unregister -Confirm:$false; Show-Languages }
 Invoke-Step '解除した後に残っているもの' { Find-Everywhere }
 Invoke-Step 'もう一度登録' { & $setup register -Confirm:$false; Show-Languages }
