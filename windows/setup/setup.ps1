@@ -56,6 +56,9 @@ $LockedPrefix = 'removed-'
 # 入口のDLLが読む、使う版のフォルダー名。
 $Current = Join-Path $Installed 'current.txt'
 $NewCurrent = "$Current.new"
+# HRESULTにしたもの。
+$ERROR_SHARING_VIOLATION = 0x80070020
+$ERROR_USER_MAPPED_FILE = 0x800704C8
 
 function Assert-Administrator {
     $user = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
@@ -149,8 +152,17 @@ function Install-Folder([string]$Dll) {
         New-Item -ItemType Directory -Force -Path (Split-Path $copy) | Out-Null
         $isSame = (Test-Path -LiteralPath $copy) -and
             (Get-FileHash -LiteralPath $copy).Hash -eq (Get-FileHash -LiteralPath $file.FullName).Hash
-        if (-not $isSame) {
+        if ($isSame) {
+            continue
+        }
+        try {
             Copy-Item -LiteralPath $file.FullName -Destination $copy
+        } catch [IO.IOException] {
+            # 同じ名前のフォルダーは、同じソースから作ったもの。使用中なら、置いてあるもので動く。
+            if ($_.Exception.HResult -notin $ERROR_SHARING_VIOLATION, $ERROR_USER_MAPPED_FILE) {
+                throw
+            }
+            Write-Warning "使用中なので、置いてあるものを使います: $copy"
         }
     }
     $target
