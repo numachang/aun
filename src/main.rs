@@ -17,9 +17,10 @@ const USAGE: &str = "使い方:
   aun convert [--context <直前の文章>] [--model <モデル>] <打鍵>...
                            変換して、結果と区切りを表示する
   aun prepare              取得したデータから、変換で使う辞書を作る
-  aun eval [--summary] [--model <モデル>] <文例.jsonl>
+  aun eval [--summary] [--model <モデル>] [--answers <出力.jsonl>] <文例.jsonl>
                            文例を変換して、正解率と時間を表示する
                            --summaryを付けると、間違えた文を表示しない
+                           --answersを付けると、文例の順に変換結果を1行ずつ書く
   aun bench [--model <モデル>] <文例.jsonl>
                            文例を1打鍵ずつ打ち、キーを押してから表示が決まるまでの時間を、
                            タブ区切りで表示する（項目、中央値、95%、最大。単位はマイクロ秒）
@@ -76,6 +77,7 @@ struct Options<'a> {
     context: Option<&'a str>,
     model: Option<&'a str>,
     summary: bool,
+    answers: Option<&'a str>,
 }
 
 fn options<'a, 'b>(mut args: &'b [&'a str]) -> (Options<'a>, &'b [&'a str]) {
@@ -88,6 +90,10 @@ fn options<'a, 'b>(mut args: &'b [&'a str]) -> (Options<'a>, &'b [&'a str]) {
             }
             ["--model", model, ..] if options.model.is_none() => {
                 options.model = Some(model);
+                args = &args[2..];
+            }
+            ["--answers", answers, ..] if options.answers.is_none() => {
+                options.answers = Some(answers);
                 args = &args[2..];
             }
             ["--summary", ..] if !options.summary => {
@@ -104,7 +110,8 @@ fn run(args: &[&str]) -> Result<(), Error> {
         return Err(USAGE.into());
     };
     let (options, rest) = options(rest);
-    let is_option = |arg: &&str| matches!(*arg, "--context" | "--model" | "--summary");
+    let is_option =
+        |arg: &&str| matches!(*arg, "--context" | "--model" | "--summary" | "--answers");
     if rest.first().is_some_and(is_option) {
         return Err(USAGE.into());
     }
@@ -115,6 +122,7 @@ fn run(args: &[&str]) -> Result<(), Error> {
                 context,
                 model,
                 summary: false,
+                answers: None,
             },
             keys @ [_, ..],
         ) => convert(context.unwrap_or_default(), model.map(Path::new), keys),
@@ -124,6 +132,7 @@ fn run(args: &[&str]) -> Result<(), Error> {
                 context: None,
                 model,
                 summary,
+                answers,
             },
             [file],
         ) => {
@@ -132,7 +141,12 @@ fn run(args: &[&str]) -> Result<(), Error> {
             } else {
                 Mistakes::Show
             };
-            eval(Path::new(file), model.map(Path::new), mistakes)
+            eval(
+                Path::new(file),
+                model.map(Path::new),
+                mistakes,
+                answers.map(Path::new),
+            )
         }
         (
             "bench",
@@ -140,6 +154,7 @@ fn run(args: &[&str]) -> Result<(), Error> {
                 context: None,
                 model,
                 summary: false,
+                answers: None,
             },
             [file],
         ) => bench(Path::new(file), model.map(Path::new)),
@@ -149,6 +164,7 @@ fn run(args: &[&str]) -> Result<(), Error> {
                 context: None,
                 model: None,
                 summary: false,
+                answers: None,
             },
             [],
         ) => prepare(Path::new("data")),
@@ -191,7 +207,12 @@ struct ModelTimes {
     scoring: Vec<Duration>,
 }
 
-fn eval(file: &Path, model: Option<&Path>, mistakes: Mistakes) -> Result<(), Error> {
+fn eval(
+    file: &Path,
+    model: Option<&Path>,
+    mistakes: Mistakes,
+    answers: Option<&Path>,
+) -> Result<(), Error> {
     let cases = read_cases(file)?;
     let started = Instant::now();
     let converter = load(Path::new("data"))?;
@@ -205,6 +226,7 @@ fn eval(file: &Path, model: Option<&Path>, mistakes: Mistakes) -> Result<(), Err
     let mut scores: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
     let mut times = Vec::new();
     let mut model_times = ModelTimes::default();
+    let mut answer_lines = String::new();
     for case in &cases {
         let started = Instant::now();
         let conversion = match &rescorer {
@@ -213,6 +235,7 @@ fn eval(file: &Path, model: Option<&Path>, mistakes: Mistakes) -> Result<(), Err
         };
         let actual = conversion.text();
         times.push(started.elapsed());
+        answer_lines += &format!("{}\n", serde_json::json!({ "actual": actual }));
 
         let correct = actual == case.expected;
         if !correct && mistakes == Mistakes::Show {
@@ -228,6 +251,10 @@ fn eval(file: &Path, model: Option<&Path>, mistakes: Mistakes) -> Result<(), Err
             *hits += usize::from(correct);
             *total += 1;
         }
+    }
+    if let Some(target) = answers {
+        fs::write(target, answer_lines)
+            .map_err(|error| format!("{}に書けない: {error}", target.display()))?;
     }
     for (tag, (hits, total)) in scores {
         println!("{tag}: {hits}/{total}");
