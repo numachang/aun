@@ -1029,6 +1029,7 @@ mod tests {
         let words = "の 1 1 0 の\nこうせい 1 1 3000 公正\nこうせい 1 1 3200 構成";
         let vectors = [
             ("kafka", [1.0, 0.0, 0.0]),
+            ("visual", [1.0, 0.0, 0.0]),
             ("構成", [1.0, 0.1, 0.0]),
             ("公正", [0.0, 1.0, 0.0]),
         ];
@@ -1036,6 +1037,9 @@ mod tests {
         assert_eq!(text(&converter, "", "nokousei"), "の公正");
         assert_eq!(text(&converter, "", "kafkanokousei"), "Kafkaの構成");
         assert_eq!(text(&converter, "Kafka", "nokousei"), "の構成");
+        for keys in ["visual studionokousei", "visualstudionokousei"] {
+            assert_eq!(text(&converter, "", keys), "Visual Studioの構成");
+        }
     }
 
     #[test]
