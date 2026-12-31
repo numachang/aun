@@ -67,13 +67,13 @@ mise install
 
 打鍵列を渡すと変換結果を表示するコマンドです。[仕様](spec.md)のうち、日英の区切りとかな漢字変換をまとめて解く部分だけが動きます。学習はまだ使いません。小型AIモデルは、`--model`を付けたときだけ使います。
 
-1. 辞書、語の並び、単語ベクトル、候補の意味、小型AIモデルを取得する。約900MBをダウンロードして、`data/`に約2.7GBを置く。展開に`xz`を使う（Git Bashには入っている。Macでは`brew install xz`）。WindowsではGit Bashで実行する
+1. 辞書、語の並び、単語ベクトル、候補の意味、小型AIモデルを取得する。約1.2GBをダウンロードして、`data/`に約4.5GBを置く。展開に`xz`を使う（Git Bashには入っている。Macでは`brew install xz`）。WindowsではGit Bashで実行する
 
    ```sh
    sh scripts/fetch-data.sh
    ```
 
-2. 取得した辞書、語の並び、単語ベクトルを、変換で使う約190MBのファイル（`data/aun.dict`）にまとめる。約8秒かかり、メモリを900MBほど使う。`convert`と`eval`は、小型AIモデルのほかはこのファイルだけを読む。候補の意味は、別の約4MBのファイル（`data/meanings.tsv`）にまとめる。最初に1回実行し、データを取得し直したときと、「辞書の形式の版が違う」と表示されたときに、もう一度実行する
+2. 取得した辞書、語の並び、単語ベクトルを、変換で使う約480MBのファイル（`data/aun.dict`）にまとめる。約30秒かかり、メモリを3.5GBほど使う。`convert`と`eval`は、小型AIモデルのほかはこのファイルだけを読む。候補の意味は、別の約4MBのファイル（`data/meanings.tsv`）にまとめる。最初に1回実行し、データを取得し直したときと、「辞書の形式の版が違う」と表示されたときに、もう一度実行する
 
    ```sh
    cargo run --release -- prepare
@@ -135,7 +135,7 @@ PRと`main`では、GitHub Actions（[ci.yml](../.github/workflows/ci.yml)）が
 
 辞書は配布元から取得し、リポジトリには入れません。日本語は[Mozc](https://github.com/google/mozc/tree/master/src/data/dictionary_oss)、英語は[SCOWL](https://github.com/en-wl/wordlist)のデータです。SCOWLにない技術用語は、[`src/technical-words.txt`](../src/technical-words.txt)に小文字で足し、`aun prepare`で辞書を作り直します。
 
-語の並びの頻度は、[日本語ウェブコーパス2010](https://www.s-yata.jp/corpus/nwc2010/ngrams/)の形態素N-gramのうち、頻度1000以上の2語と3語の並びです。利用の条件はなく、二次配布も自由です。
+語の並びの頻度は、[日本語ウェブコーパス2010](https://www.s-yata.jp/corpus/nwc2010/ngrams/)の形態素N-gramのうち、頻度100以上の2語と3語の並びです。利用の条件はなく、二次配布も自由です。
 
 単語ベクトルは、[chiVe](https://github.com/WorksApplications/chiVe) 1.3 mc90（Apache-2.0）です。Mozcの辞書か英単語の一覧にある語だけを、長さを1に揃えて8ビット整数にします。
 

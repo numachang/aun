@@ -410,8 +410,8 @@ fn prepare(data: &Path) -> Result<(), Error> {
     let connections = read(&data.join("mozc/connection_single_column.txt"))?;
     let mut english = read_english(&data.join("scowl/final"))?;
     english.push((TECHNICAL_LEVEL, TECHNICAL_WORDS.to_owned()));
-    let pairs = read(&data.join("nwc/2gm-0000"))?;
-    let triples = read(&data.join("nwc/3gm-0000"))?;
+    let pairs = read(&data.join("nwc/2gm"))?;
+    let triples = read(&data.join("nwc/3gm"))?;
     let symbols = read(&data.join("mozc/symbol.tsv"))?;
     let source = data.join(VECTOR_TEXT);
     let vectors =
