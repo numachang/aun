@@ -7,7 +7,7 @@ mozc_data=$mozc_root/src/data
 mozc=$mozc_data/dictionary_oss
 mozc_symbols=$mozc_data/symbol/symbol.tsv
 scowl=https://downloads.sourceforge.net/wordlist/scowl-2020.12.07.tar.gz
-nwc=https://s3-ap-northeast-1.amazonaws.com/nwc2010-ngrams/word/over999
+nwc=https://s3-ap-northeast-1.amazonaws.com/nwc2010-ngrams/word/over99
 chive=chive-1.3-mc90
 chive_url=https://sudachi.s3-ap-northeast-1.amazonaws.com/chive/$chive.tar.gz
 usage=https://raw.githubusercontent.com/hiroyuki-komatsu/japanese-usage-dictionary/38d34621238afe66e8e669ff0a37bc84039b6b93
@@ -48,8 +48,14 @@ fetch bc68b032a195f203dccba6f95667424199ba9b185fee2be64eeaa959253c097a data/mozc
 fetch 44cdd923b91ea9199293abecc2762c70c87dbf1e581c027a94c416368d1a648c data/mozc/LICENSE "$mozc_root/LICENSE" & pids="$pids $!"
 fetch 6b1de66bc6fa30e0b45dc45b8c8f6c57bd78aff923c261a3efffac8eb86f7bac data/mozc/README.txt "$mozc/README.txt" & pids="$pids $!"
 fetch 5587667caa20c4891390c2d42dbb4d5c4c3f41bee77af1457ece3ba23fb859cc data/scowl.tar.gz "$scowl" & pids="$pids $!"
-fetch 3f7899c3d7c28385423a5284f41c9a562be025015ce845df38caf9f9734e1187 data/nwc/2gm-0000.xz "$nwc/2gms/2gm-0000.xz" & pids="$pids $!"
-fetch 8dec643d02d5925567426c2468625c7b572cc3e45975c77b025660934ea682f6 data/nwc/3gm-0000.xz "$nwc/3gms/3gm-0000.xz" & pids="$pids $!"
+fetch fea1bbc2a72a6b78002ac188d9535c9a7ce1110ae835a22ccd7c4d62c2396d51 data/nwc/2gm-0000.xz "$nwc/2gms/2gm-0000.xz" & pids="$pids $!"
+fetch 4da6d9be7864460bd912d3f3f3d9bd4c96a31ec86955beba2686f80284c8a35f data/nwc/2gm-0001.xz "$nwc/2gms/2gm-0001.xz" & pids="$pids $!"
+fetch 929e3275e6c0a5be253a00acc1bb872f2631cbbcd5f7db071a5a8bee728e3f33 data/nwc/3gm-0000.xz "$nwc/3gms/3gm-0000.xz" & pids="$pids $!"
+fetch a15cdb8dea0be1a750d2591cf352e4af5b0e66981aecc65da33aaa35497a0fab data/nwc/3gm-0001.xz "$nwc/3gms/3gm-0001.xz" & pids="$pids $!"
+fetch 7f28de425e11e34d3661be1abd6c2bd2cec2519ada9ea8c5486cc8c8c6cb38c4 data/nwc/3gm-0002.xz "$nwc/3gms/3gm-0002.xz" & pids="$pids $!"
+fetch 88bed637e94f05ff1cf80523c79488993b1f202fe854d09477e6602e73de066d data/nwc/3gm-0003.xz "$nwc/3gms/3gm-0003.xz" & pids="$pids $!"
+fetch e7a164dbd713ecf1f83b4d902002328a67d1c0aed0d64a55fa0b938130886bb6 data/nwc/3gm-0004.xz "$nwc/3gms/3gm-0004.xz" & pids="$pids $!"
+fetch 58e16b2570d7f33c785c35a44bd5414f9e9013603f6153a4091c673496466d78 data/nwc/3gm-0005.xz "$nwc/3gms/3gm-0005.xz" & pids="$pids $!"
 fetch 885c7db3b8cd8ad1311ac32eafc874007f45010791b3c1f1e934a2aa0c7d22b0 "data/chive/$chive.tar.gz" "$chive_url" & pids="$pids $!"
 fetch 189638370c43292fd54ba5e83854b24887ddd57e8914e19095514e663f60c7f5 data/zenz/zenz-v3.1-xsmall-Q5_K_M.gguf "$zenz_xsmall" & pids="$pids $!"
 fetch 4de930c06bef8c263aa1aa40684af206db4ce1b96375b3b8ed0ea508e0b14f6c data/zenz/zenz-v3.1-small-Q5_K_M.gguf "$zenz_small" & pids="$pids $!"
@@ -58,8 +64,8 @@ fetch 91e74c9b189a60a3f5ba13b4aa28f87f25ee9252a64d547784e72752d089631a data/usag
 for pid in $pids; do wait "$pid"; done
 
 tar xzf data/scowl.tar.gz -C data/scowl --strip-components=1 scowl-2020.12.07/Copyright scowl-2020.12.07/final
-for name in 2gm-0000 3gm-0000; do
-  xz -dc "data/nwc/$name.xz" >"data/nwc/$name.tmp"
+for name in 2gm 3gm; do
+  xz -dc "data/nwc/$name"-*.xz >"data/nwc/$name.tmp"
   mv "data/nwc/$name.tmp" "data/nwc/$name"
 done
 if [ ! -f "data/chive/$chive.txt" ]; then
