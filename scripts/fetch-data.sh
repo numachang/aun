@@ -12,14 +12,20 @@ chive=chive-1.3-mc90
 chive_url=https://sudachi.s3-ap-northeast-1.amazonaws.com/chive/$chive.tar.gz
 usage=https://raw.githubusercontent.com/hiroyuki-komatsu/japanese-usage-dictionary/38d34621238afe66e8e669ff0a37bc84039b6b93
 wiktionary=https://kaikki.org/jawiktionary/raw-wiktextract-data.jsonl.gz
+mozc_ut=https://raw.githubusercontent.com/utuhiro78
+personal_names=$mozc_ut/mozcdic-ut-personal-names/c2e80bb45d14fb546dc46c8b414662c1eeb73bf5/mozcdic-ut-personal-names.txt.bz2
+sudachidict=$mozc_ut/mozcdic-ut-sudachidict/13129ddebe1cb8eabb63feccbe157adec4e1de01/mozcdic-ut-sudachidict.txt.bz2
+sudachi_licenses=https://raw.githubusercontent.com/WorksApplications/SudachiDict/97e2c9ee4a83aeb5f2265b1ff3137fd07def7d37
 zenz=https://huggingface.co/Miwa-Keita/zenz-v3.1
 zenz_xsmall=$zenz-xsmall-gguf/resolve/5c0c4db8c8cc66a6ef01520475bebd56b41f6236/ggml-model-Q5_K_M.gguf
 zenz_small=$zenz-small-gguf/resolve/ddf6e44b2e05ab7ea9a3e31559c5e7948761365c/ggml-model-Q5_K_M.gguf
 
-if ! command -v xz >/dev/null; then
-  echo "xzが見つかりません。入れてから、もう一度実行してください（Macではbrew install xz）" >&2
-  exit 1
-fi
+for command in xz bzip2; do
+  if ! command -v "$command" >/dev/null; then
+    echo "${command}が見つかりません。入れてから、もう一度実行してください（Macではbrew install $command）" >&2
+    exit 1
+  fi
+done
 
 sha256() { if command -v sha256sum >/dev/null; then sha256sum "$@"; else shasum -a 256 "$@"; fi; }
 
@@ -31,7 +37,7 @@ fetch() {
   fi
 }
 
-mkdir -p data/mozc data/scowl data/nwc data/chive data/zenz data/usage data/wiktionary
+mkdir -p data/mozc data/scowl data/nwc data/chive data/zenz data/usage data/wiktionary data/names
 pids=
 fetch 07aa59453223ecbff74739b5219da7bfdc6a3691a6f8a13a56fc2d4d509432c5 data/mozc/connection_single_column.txt "$mozc/connection_single_column.txt" & pids="$pids $!"
 fetch 5b81c3daccdb4cd61606d61f136ed1f553df64ffde3f3ebcb586e389fb298f83 data/mozc/dictionary00.txt "$mozc/dictionary00.txt" & pids="$pids $!"
@@ -61,12 +67,20 @@ fetch 189638370c43292fd54ba5e83854b24887ddd57e8914e19095514e663f60c7f5 data/zenz
 fetch 4de930c06bef8c263aa1aa40684af206db4ce1b96375b3b8ed0ea508e0b14f6c data/zenz/zenz-v3.1-small-Q5_K_M.gguf "$zenz_small" & pids="$pids $!"
 fetch 9a5ff4ab0be399e01e6aeb8637a166d421299f92a3c39df93fab6bcbaf3e68b8 data/usage/usage_dict.txt "$usage/usage_dict.txt" & pids="$pids $!"
 fetch 91e74c9b189a60a3f5ba13b4aa28f87f25ee9252a64d547784e72752d089631a data/usage/LICENSE "$usage/LICENSE" & pids="$pids $!"
+fetch fde7081b6ba021d6b3dffcd3f81f82a9cc6811fe62fa18738e9de02f21ee69cc data/names/personal-names.txt.bz2 "$personal_names" & pids="$pids $!"
+fetch 1b9555338cc36606a5f497a2f57a0f9b948fa02d8c13d18ee9cfb5c99fb9d86e data/names/sudachidict.txt.bz2 "$sudachidict" & pids="$pids $!"
+fetch 725a8776b38e058b185e905594bc9a2437dbf3787df022fffeefedb9a84e4665 data/names/SUDACHI-LEGAL "$sudachi_licenses/LEGAL" & pids="$pids $!"
+fetch cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30 data/names/LICENSE-2.0.txt "$sudachi_licenses/LICENSE-2.0.txt" & pids="$pids $!"
 for pid in $pids; do wait "$pid"; done
 
 tar xzf data/scowl.tar.gz -C data/scowl --strip-components=1 scowl-2020.12.07/Copyright scowl-2020.12.07/final
 for name in 2gm 3gm; do
   xz -dc "data/nwc/$name"-*.xz >"data/nwc/$name.tmp"
   mv "data/nwc/$name.tmp" "data/nwc/$name"
+done
+for name in personal-names sudachidict; do
+  bzip2 -dc "data/names/$name.txt.bz2" >"data/names/$name.tmp"
+  mv "data/names/$name.tmp" "data/names/$name.txt"
 done
 if [ ! -f "data/chive/$chive.txt" ]; then
   rm -rf data/chive/unpacking
