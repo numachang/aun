@@ -279,7 +279,7 @@ impl Converter {
             .ends
             .iter()
             .filter(|(text, _)| seen.insert(*text))
-            .map(|&(_, end)| trace(keys, &nodes, &paths.steps, end))
+            .map(|&(_, end)| trace(context, keys, &nodes, &paths.steps, end))
             .filter(|other| seen_texts.insert(other.text()));
         Ok(std::iter::once(best).chain(others).collect())
     }
@@ -296,9 +296,9 @@ impl<'a> Tables<'a> {
             return Err(UnsupportedKey(key));
         }
         let mut nodes = self.nodes(keys, &Limits::new(fixed));
-        let first = self.shortest_path(keys, &nodes);
+        let first = self.shortest_path(context, keys, &nodes);
         let best = if self.discount_by_topic(context, keys, &first, &mut nodes) {
-            self.shortest_path(keys, &nodes)
+            self.shortest_path(context, keys, &nodes)
         } else {
             first
         };
@@ -493,14 +493,14 @@ impl<'a> Tables<'a> {
         Some(Node::noun(start, len, &rest[..len], Kind::English, cost))
     }
 
-    fn shortest_path(&self, keys: &str, nodes: &[Node<'_>]) -> Conversion {
+    fn shortest_path(&self, context: &str, keys: &str, nodes: &[Node<'_>]) -> Conversion {
         let paths = self.paths::<()>(keys, nodes);
         let &(_, end) = paths
             .ends
             .iter()
             .min_by_key(|(_, arrival)| arrival.cost)
             .expect("どの打鍵も、記号かかなか英字として必ず経路に入る");
-        trace(keys, nodes, &paths.steps, end)
+        trace(context, keys, nodes, &paths.steps, end)
     }
 
     fn paths<T: Spelled>(&self, keys: &str, nodes: &[Node<'_>]) -> Paths<T> {
@@ -639,7 +639,13 @@ fn apply<'a>(limits: &Limits<'a>, nodes: &mut Vec<Node<'a>>) {
     }
 }
 
-fn trace(keys: &str, nodes: &[Node<'_>], steps: &[Step], end: Arrival) -> Conversion {
+fn trace(
+    context: &str,
+    keys: &str,
+    nodes: &[Node<'_>],
+    steps: &[Step],
+    end: Arrival,
+) -> Conversion {
     let mut path = Vec::new();
     let mut next = end.last_step;
     while let Some(step) = next {
@@ -660,6 +666,9 @@ fn trace(keys: &str, nodes: &[Node<'_>], steps: &[Step], end: Arrival) -> Conver
         })
         .collect();
     keep_ascii_punctuation(&mut segments);
+    if keys.contains(['[', ']']) {
+        choose_brackets(context, &mut segments);
+    }
     Conversion {
         segments,
         cost: end.cost,
@@ -683,6 +692,47 @@ fn keep_ascii_punctuation(segments: &mut [Segment]) {
             segment.reading.clone_from(&segment.keys);
         }
     }
+}
+
+fn choose_brackets(context: &str, segments: &mut [Segment]) {
+    let has = |kind| segments.iter().any(|segment| segment.kind == kind);
+    let is_english = has(Kind::English) && !has(Kind::Japanese);
+    let line_start = context.rfind(char::is_control).map_or(0, |at| at + 1);
+    let mut line = context[line_start..].to_owned();
+    for segment in segments {
+        if segment.kind == Kind::Symbol && matches!(segment.keys.as_str(), "[" | "]") {
+            let opened = (segment.keys == "]")
+                .then(|| last_open_bracket(&line))
+                .flatten();
+            let is_ascii = match (opened, line.trim_end().chars().next_back()) {
+                (Some(open), _) => open == '[',
+                (None, Some(last)) => last.is_ascii(),
+                (None, None) => is_english,
+            };
+            let surface = match (segment.keys.as_str(), is_ascii) {
+                (typed, true) => typed,
+                ("[", false) => "「",
+                (_, false) => "」",
+            };
+            segment.surface = surface.to_owned();
+            segment.reading = surface.to_owned();
+        }
+        line.push_str(&segment.surface);
+    }
+}
+
+fn last_open_bracket(text: &str) -> Option<char> {
+    let mut open = Vec::new();
+    for c in text.chars() {
+        match c {
+            '[' | '「' => open.push(c),
+            ']' | '」' => {
+                open.pop();
+            }
+            _ => {}
+        }
+    }
+    open.pop()
 }
 
 fn cheapest<T>(arrivals: Arrivals<T>) -> Vec<(State<T>, Arrival)> {
@@ -763,6 +813,8 @@ fn non_letter(keys: &str, start: usize) -> Option<Node<'_>> {
         '.' => ("。", PERIOD, Kind::Symbol),
         '?' => ("？", SYMBOL, Kind::Symbol),
         '!' => ("！", SYMBOL, Kind::Symbol),
+        '[' => ("「", SYMBOL, Kind::Symbol),
+        ']' => ("」", SYMBOL, Kind::Symbol),
         '0'..='9' => (leading_number(rest), NUMBER, Kind::Symbol),
         key if key.is_ascii_alphabetic() => return None,
         _ => (&rest[..1], SYMBOL, Kind::Symbol),
@@ -1058,6 +1110,34 @@ mod tests {
             ("10?", "10?"),
         ] {
             assert_eq!(convert(words, keys), expected);
+        }
+    }
+
+    #[test]
+    fn square_brackets_become_japanese_quotes_unless_they_follow_ascii() {
+        let converter = converter("あさ 1 1 3000 朝\nを 1 1 0 を");
+        for (context, keys, expected) in [
+            ("", "[", "「"),
+            ("彼は", "[", "「"),
+            ("foo = [\n", "[", "「"),
+            ("", "[asa]", "「朝」"),
+            ("", "asa[made]", "朝「made」"),
+            ("彼は", "[made]", "「made」"),
+            ("彼は「朝", "]", "」"),
+            ("", "[made]", "[made]"),
+            ("", "[made]wo", "「made」を"),
+            ("arr", "[", "["),
+            ("foo = ", "[1]", "[1]"),
+            ("arr[", "1]", "1]"),
+            ("", "made[1]", "made[1]"),
+            ("", "made[1]wo", "made[1]を"),
+            ("", "[made[1]]wo", "「made[1]」を"),
+        ] {
+            assert_eq!(
+                text(&converter, context, keys),
+                expected,
+                "{context}|{keys}"
+            );
         }
     }
 

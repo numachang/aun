@@ -97,3 +97,6 @@
 {"keys":"Zabbixdekanshisuru.","context":"","expected":"Zabbixで監視する。","tags":["mixed"]}
 {"keys":"uiuishiihyoujouwomiseru.","context":"","expected":"初々しい表情を見せる。","tags":["ambiguous"]}
 {"keys":"aiwotsutaeru.","context":"","expected":"愛を伝える。","tags":["ambiguous"]}
+{"keys":"kareha[hai]tokotaeta.","context":"","expected":"彼は「はい」と答えた。","tags":["ambiguous"]}
+{"keys":"[","context":"それは、","expected":"「","tags":["clue-context"]}
+{"keys":"arr[0]wotsukau.","context":"","expected":"arr[0]を使う。","tags":["mixed"]}

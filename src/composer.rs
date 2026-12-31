@@ -156,7 +156,7 @@ impl Composer {
         matches!(self.state, State::Empty)
     }
 
-    /// [`press`](Self::press)がこのキーを使うか。状態は変えない。
+    /// [`press`](Self::press)がこのキーを使うことがあるか。状態は変えない。
     pub fn accepts(&self, key: Key) -> bool {
         !self.is_empty() || matches!(key, Key::Char(c) if starts_input(c))
     }
@@ -276,6 +276,10 @@ fn start(converter: &Converter, context: impl FnOnce() -> String, key: Key) -> (
     match key {
         Key::Char(c) if starts_input(c) => {
             let input = Input::new(converter, context(), c);
+            // 半角の括弧はアプリに渡し、閉じ括弧の補完などを妨げない。
+            if is_bracket(c) && input.text().is_ascii() {
+                return (State::Empty, PASSED);
+            }
             (State::Typing(input), USED)
         }
         _ => (State::Empty, PASSED),
@@ -395,7 +399,11 @@ fn commit(text: String, pass_key: bool) -> Response {
 }
 
 fn starts_input(key: char) -> bool {
-    key.is_ascii_alphanumeric() || key == '.' || key == ','
+    key.is_ascii_alphanumeric() || key == '.' || key == ',' || is_bracket(key)
+}
+
+fn is_bracket(key: char) -> bool {
+    matches!(key, '[' | ']')
 }
 
 fn recent(mut text: String) -> String {
@@ -1025,6 +1033,21 @@ mod tests {
 
     fn committed(text: &str, pass_key: bool) -> Response {
         commit(text.to_owned(), pass_key)
+    }
+
+    #[test]
+    fn a_square_bracket_starts_an_input_only_as_a_japanese_quote() {
+        for (context, response, shown) in
+            [("", USED, "「"), ("私は", USED, "「"), ("arr", PASSED, "")]
+        {
+            let mut session = Session::new();
+            session.context = Some(context.into());
+            assert_eq!(session.press(Key::Char('[')), response, "{context}");
+            assert_eq!(session.shown(), shown);
+        }
+        let mut quote = session("[");
+        assert_eq!(quote.press(Key::Enter), committed("「", false));
+        assert_eq!(session("[kouen]").shown(), "「|公園|」");
     }
 
     #[test]
