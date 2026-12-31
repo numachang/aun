@@ -82,7 +82,11 @@ jobs:
       - name: 辞書を作る
         run: |
           mkdir before/data
-          ln -s "$PWD"/data/* before/data/
+          if cmp -s scripts/fetch-data.sh before/scripts/fetch-data.sh; then
+            ln -s "$PWD"/data/* before/data/
+          else
+            sh before/scripts/fetch-data.sh
+          fi
           (cd before && ./target/release/aun prepare)
           ./target/release/aun prepare
       - name: 比べる
