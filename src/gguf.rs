@@ -454,9 +454,9 @@ mod tests {
             .bytes();
         assert!(take(&huge, "w", &[usize::MAX, usize::MAX]).is_err());
         let long = Builder::default()
-            .encoded("w", &[1 << 40], TENSOR_F32, &[0; 4])
+            .encoded("w", &[usize::MAX / 8], TENSOR_F32, &[0; 4])
             .bytes();
-        assert!(take(&long, "w", &[1 << 40]).is_err());
+        assert!(take(&long, "w", &[usize::MAX / 8]).is_err());
         let infinite = Builder::default()
             .tensor("w", &[1], &[f32::INFINITY])
             .bytes();

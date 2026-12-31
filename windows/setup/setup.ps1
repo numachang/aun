@@ -6,7 +6,9 @@ aunをWindowsのIMEとして登録する、解除する、残りがないか確�
 register   DLLと辞書をC:\Program Files\aunに置き、IMEとして登録する。登録してあれば、新しい版に入れ替える。PCの設定を変える。
            開いているアプリも、次に前面に来たときに新しい版になる。入口のDLLが変わったときだけは、開き直しが要る。
            小型AIモデルのプログラムを、サインインしたときに起動するようにし、すぐに起動する。
-unregister 登録を解除し、置いたファイルを消す。PCの設定を変える。
+unregister 登録を解除し、置いたファイルを消す。PCの設定を変える。使用中のファイルは、PCを再起動したときに消える。
+enable     自分の入力方式の一覧に、aunを加える。registerが使う。
+disable    自分の入力方式の一覧から、aunを外す。unregisterが使う。
 check      登録とファイルが残っていないか調べる。何も変えない。
 
 registerとunregisterには、管理者の権限が要る。
@@ -14,24 +16,46 @@ registerとunregisterには、管理者の権限が要る。
 [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'High')]
 param(
     [Parameter(Mandatory)]
-    [ValidateSet('register', 'unregister', 'check')]
+    [ValidateSet('register', 'unregister', 'enable', 'disable', 'check')]
     [string]$Action
 )
 
 $ErrorActionPreference = 'Stop'
 
+if (-not [Environment]::Is64BitProcess) {
+    # 32ビットだと、別のフォルダーとレジストリを見る。
+    throw '64ビットのPowerShellで実行してください。'
+}
+
 $Service = '{3E3C8AE6-DD5D-4203-8D95-453A4C290EA2}'
 $InputTip = "0x0411:$Service{0820F844-5803-4C97-B824-DDB49D7F77C4}"
-$ClassKey = "HKLM:\SOFTWARE\Classes\CLSID\$Service\InprocServer32"
 $UserKey = "HKCU:\Software\Microsoft\CTF\TIP\$Service"
-$Installed = Join-Path $env:ProgramFiles 'aun'
+# 32ビットのプログラムから起動されると、環境変数のProgramFilesは32ビット用の場所を指す。
+$Installed = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'aun'
 $Source = Join-Path $PSScriptRoot 'aun'
-$EntryName = 'aun_entry.dll'
+# 64ビットのアプリと、32ビットのアプリに読み込まれるもの。
+$Architectures = @(
+    @{
+        Entry = 'aun_entry.dll'
+        ClassKey = "HKLM:\SOFTWARE\Classes\CLSID\$Service\InprocServer32"
+        Regsvr32 = Join-Path $env:SystemRoot 'System32\regsvr32.exe'
+    }
+    @{
+        Entry = 'aun_entry32.dll'
+        ClassKey = "HKLM:\SOFTWARE\Classes\WOW6432Node\CLSID\$Service\InprocServer32"
+        Regsvr32 = Join-Path $env:SystemRoot 'SysWOW64\regsvr32.exe'
+    }
+)
 $ServiceName = 'aun_windows.dll'
 $ModelName = 'aun_model.exe'
+$Placed = $Architectures.Entry + $ServiceName + 'aun_windows32.dll' + 'aun.dict' + 'meanings.tsv' + $ModelName + 'model.gguf' + 'licenses'
 $ModelTask = 'aun-model'
+$UserTask = 'aun-user'
+# 解除したときに使用中だったものの置き場所。
+$LockedPrefix = 'removed-'
 # 入口のDLLが読む、使う版のフォルダー名。
 $Current = Join-Path $Installed 'current.txt'
+$NewCurrent = "$Current.new"
 
 function Assert-Administrator {
     $user = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
@@ -40,8 +64,24 @@ function Assert-Administrator {
     }
 }
 
-function Invoke-Regsvr32([string[]]$Arguments) {
-    $process = Start-Process regsvr32.exe -ArgumentList $Arguments -Wait -PassThru
+function Get-CurrentUser {
+    [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+}
+
+# 別の人の管理者権限で実行しているときも、画面を使っている人のSIDを返す。
+function Get-SignedInUser {
+    $session = (Get-Process -Id $PID).SessionId
+    $shell = Get-CimInstance Win32_Process -Filter "Name = 'explorer.exe' AND SessionId = $session" |
+        Select-Object -First 1
+    if ($shell) {
+        (Invoke-CimMethod -InputObject $shell -MethodName GetOwnerSid).Sid
+    } else {
+        Get-CurrentUser
+    }
+}
+
+function Invoke-Regsvr32([string]$Program, [string[]]$Arguments) {
+    $process = Start-Process $Program -ArgumentList $Arguments -Wait -PassThru
     $process.ExitCode
 }
 
@@ -69,13 +109,15 @@ function Search-Registry([string]$Key, [string]$Word) {
 }
 
 function Get-RegisteredKeys {
+    $user = "HKU\$(Get-SignedInUser)"
     $keys = @(
         'HKLM\SOFTWARE\Classes\CLSID'
+        'HKLM\SOFTWARE\Classes\WOW6432Node\CLSID'
         'HKLM\SOFTWARE\Microsoft\CTF'
         'HKLM\SOFTWARE\WOW6432Node\Microsoft\CTF'
-        'HKCU\Software\Microsoft\CTF'
-        'HKCU\Control Panel\International'
-        'HKCU\Keyboard Layout'
+        "$user\Software\Microsoft\CTF"
+        "$user\Control Panel\International"
+        "$user\Keyboard Layout"
     )
     foreach ($key in $keys) {
         Search-Registry $key $Service.Trim('{}')
@@ -88,9 +130,9 @@ function Get-InstalledFiles {
     }
 }
 
-function Get-RegisteredDll {
-    if (Test-Path -LiteralPath $ClassKey) {
-        (Get-Item -LiteralPath $ClassKey).GetValue('')
+function Get-RegisteredDll($Architecture) {
+    if (Test-Path -LiteralPath $Architecture.ClassKey) {
+        (Get-Item -LiteralPath $Architecture.ClassKey).GetValue('')
     }
 }
 
@@ -102,8 +144,9 @@ function Install-Folder([string]$Dll) {
     }
     $target = Join-Path $Installed $folders[0].Name
     New-Item -ItemType Directory -Force -Path $target | Out-Null
-    foreach ($file in Get-ChildItem -LiteralPath $folders[0].FullName -File) {
-        $copy = Join-Path $target $file.Name
+    foreach ($file in Get-ChildItem -LiteralPath $folders[0].FullName -File -Recurse) {
+        $copy = Join-Path $target $file.FullName.Substring($folders[0].FullName.Length)
+        New-Item -ItemType Directory -Force -Path (Split-Path $copy) | Out-Null
         $isSame = (Test-Path -LiteralPath $copy) -and
             (Get-FileHash -LiteralPath $copy).Hash -eq (Get-FileHash -LiteralPath $file.FullName).Hash
         if (-not $isSame) {
@@ -116,9 +159,8 @@ function Install-Folder([string]$Dll) {
 # 開いているアプリがいつ読んでも、前の版か新しい版のどちらかが書いてあるようにする。
 function Set-CurrentVersion([string]$Version) {
     if (Test-Path -LiteralPath $Current) {
-        $new = "$Current.new"
-        [IO.File]::WriteAllText($new, $Version)
-        [IO.File]::Replace($new, $Current, [NullString]::Value)
+        [IO.File]::WriteAllText($NewCurrent, $Version)
+        [IO.File]::Replace($NewCurrent, $Current, [NullString]::Value)
     } else {
         [IO.File]::WriteAllText($Current, $Version)
     }
@@ -134,7 +176,7 @@ function Unregister-ModelTask {
 
 # 管理者のPowerShellから直接起動すると、管理者の権限で動く。タスクにすると、ふだんの権限で動く。
 function Start-ModelTask([string]$Program) {
-    $user = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $user = Get-SignedInUser
     $task = @{
         Action = New-ScheduledTaskAction -Execute "`"$Program`""
         Trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
@@ -160,27 +202,79 @@ function Stop-Model {
     }
 }
 
+function Enable-Aun {
+    Set-InputTip
+}
+
+function Disable-Aun {
+    Set-InputTip -Remove
+    # TSFの解除では、一覧の設定が残る。
+    if (Test-Path -LiteralPath $UserKey) {
+        Remove-Item -LiteralPath $UserKey -Recurse
+    }
+}
+
+# 一覧は人ごとにあり、本人の権限でしか変えられない。`$Name`は、enableかdisable。
+function Invoke-ForSignedInUser([string]$Name) {
+    $user = Get-SignedInUser
+    if ($user -eq (Get-CurrentUser)) {
+        return $(if ($Name -eq 'enable') { Enable-Aun } else { Disable-Aun })
+    }
+    $program = Join-Path $PSHOME 'powershell.exe'
+    $arguments = "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$PSCommandPath`" $Name"
+    $task = @{
+        TaskName = $UserTask
+        Action = New-ScheduledTaskAction -Execute $program -Argument $arguments
+        Principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
+        Settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+    }
+    Register-ScheduledTask @task -Force | Out-Null
+    try {
+        Start-ScheduledTask -TaskName $UserTask
+        $SCHED_S_TASK_HAS_NOT_RUN = 0x41303
+        $SCHED_S_TASK_RUNNING = 0x41301
+        $limit = (Get-Date).AddSeconds(30)
+        do {
+            Start-Sleep -Milliseconds 200
+            $result = (Get-ScheduledTaskInfo -TaskName $UserTask).LastTaskResult
+        } while ($result -in $SCHED_S_TASK_HAS_NOT_RUN, $SCHED_S_TASK_RUNNING -and (Get-Date) -lt $limit)
+        $result -eq 0
+    } finally {
+        Unregister-ScheduledTask -TaskName $UserTask -Confirm:$false
+    }
+}
+
 function Register-Aun {
     $service = Install-Folder $ServiceName
-    $registered = Get-RegisteredDll
-    $folder = Install-Folder $EntryName
-    $entry = Join-Path $folder $EntryName
+    $folder = Install-Folder $Architectures[0].Entry
     Set-CurrentVersion (Split-Path -Leaf $service)
-    if ($registered -eq $entry) {
-        "新しい版に入れ替えました: $service"
-        '開いているアプリも、次に前面に来たときに新しい版になります。'
-    } else {
-        $code = Invoke-Regsvr32 '/s', "`"$entry`""
+    $isFirst = $true
+    $isChanged = $false
+    foreach ($architecture in $Architectures) {
+        $entry = Join-Path $folder $architecture.Entry
+        $registered = Get-RegisteredDll $architecture
+        if ($registered) {
+            $isFirst = $false
+        }
+        if ($registered -eq $entry) {
+            continue
+        }
+        $isChanged = $true
+        $code = Invoke-Regsvr32 $architecture.Regsvr32 '/s', "`"$entry`""
         if ($code -ne 0) {
             try { Unregister-Aun } catch { Write-Warning $_ }
-            throw "登録に失敗しました（regsvr32の終了コード: $code）。checkで、残りがないか確かめてください。"
+            throw "$($architecture.Entry)の登録に失敗しました（regsvr32の終了コード: $code）。checkで、残りがないか確かめてください。"
         }
-        if (-not (Set-InputTip)) {
-            Write-Warning '入力方式の一覧に加えられませんでした。設定の「時刻と言語」の「言語と地域」で、日本語にaunを加えてください。'
-        }
+    }
+    if (-not (Invoke-ForSignedInUser 'enable')) {
+        Write-Warning '入力方式の一覧に加えられませんでした。設定の「時刻と言語」の「言語と地域」で、日本語にaunを加えてください。'
+    }
+    if ($isFirst) {
         "登録しました: $service"
-        if ($registered) {
-            '入口のDLLが変わりました。変換や表示は、開いているアプリでも、次に前面に来たときに新しい版になります。'
+    } else {
+        "新しい版に入れ替えました: $service"
+        '開いているアプリも、次に前面に来たときに新しい版になります。'
+        if ($isChanged) {
             'アイコンが古いままなら、タスク マネージャーでエクスプローラーを再起動してください。'
         }
     }
@@ -197,9 +291,9 @@ function Register-Aun {
 # 使用中のDLLと辞書は消せずに残る。次の登録か解除で消す。
 function Remove-Files([IO.DirectoryInfo[]]$Folders) {
     foreach ($folder in $Folders) {
-        foreach ($name in $EntryName, $ServiceName, 'aun.dict', 'meanings.tsv', $ModelName, 'model.gguf') {
+        foreach ($name in $Placed) {
             $file = Join-Path $folder.FullName $name
-            Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $file -Recurse -Force -ErrorAction SilentlyContinue
         }
         if (-not (Get-ChildItem -LiteralPath $folder.FullName -Force)) {
             Remove-Item -LiteralPath $folder.FullName
@@ -207,31 +301,76 @@ function Remove-Files([IO.DirectoryInfo[]]$Folders) {
     }
 }
 
+function Remove-AtRestart([string]$Path) {
+    if (-not ('Aun.Kernel32' -as [type])) {
+        Add-Type -Namespace Aun -Name Kernel32 -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
+[System.Runtime.InteropServices.DefaultDllImportSearchPaths(System.Runtime.InteropServices.DllImportSearchPath.System32)]
+public static extern bool MoveFileEx(string from, System.IntPtr to, uint flags);
+'@
+    }
+    $MOVEFILE_DELAY_UNTIL_REBOOT = 4
+    if (-not [Aun.Kernel32]::MoveFileEx($Path, [IntPtr]::Zero, $MOVEFILE_DELAY_UNTIL_REBOOT)) {
+        Write-Warning "再起動したときに消すようにできませんでした: $Path"
+    }
+}
+
+# 使用中のファイルは消せないが、移すことはできる。
+# 元の場所のまま再起動したときに消すと、その前に入れ直した同じ版まで消してしまう。
+function Move-LockedFiles {
+    $locked = @(foreach ($folder in Get-ChildItem -LiteralPath $Installed -Directory) {
+        if (-not $folder.Name.StartsWith($LockedPrefix)) {
+            Get-ChildItem -LiteralPath $folder.FullName -File | Where-Object Name -in $Placed
+        }
+    })
+    if (-not $locked) {
+        return
+    }
+    $place = Join-Path $Installed "$LockedPrefix$([Guid]::NewGuid())"
+    New-Item -ItemType Directory -Path $place | Out-Null
+    foreach ($file in $locked) {
+        $moved = Join-Path $place "$([Guid]::NewGuid())$($file.Extension)"
+        try {
+            Move-Item -LiteralPath $file.FullName -Destination $moved
+            Remove-AtRestart $moved
+        } catch {
+            Write-Warning "移せませんでした: $($file.FullName)"
+        }
+    }
+    foreach ($folder in $locked.DirectoryName | Select-Object -Unique) {
+        if (-not (Get-ChildItem -LiteralPath $folder -Force)) {
+            Remove-Item -LiteralPath $folder
+        }
+    }
+    # 中が空になってから消えるように、最後にする。
+    Remove-AtRestart $place
+    Remove-AtRestart $Installed
+}
+
 function Unregister-Aun {
-    if (-not (Set-InputTip -Remove)) {
+    if (-not (Invoke-ForSignedInUser 'disable')) {
         Write-Warning '入力方式の一覧から外せませんでした。'
     }
-    $dlls = @()
-    $dlls += Get-RegisteredDll
-    if (Test-Path -LiteralPath $Installed) {
-        $dlls += Get-ChildItem -LiteralPath $Installed -Recurse -Filter $EntryName | ForEach-Object FullName
-    }
-    $dll = $dlls | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
-    if ($dll) {
-        $code = Invoke-Regsvr32 '/u', '/s', "`"$dll`""
+    foreach ($architecture in $Architectures) {
+        $dlls = @(Get-RegisteredDll $architecture)
+        if (Test-Path -LiteralPath $Installed) {
+            $dlls += Get-ChildItem -LiteralPath $Installed -Recurse -Filter $architecture.Entry | ForEach-Object FullName
+        }
+        $dll = $dlls | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
+        if (-not $dll) {
+            continue
+        }
+        $code = Invoke-Regsvr32 $architecture.Regsvr32 '/u', '/s', "`"$dll`""
         # DLLを読み込めなければ、登録もできていない。登録がなければ、ファイルを消してよい。
         if ($code -ne 0 -and (Get-RegisteredKeys)) {
-            throw "解除に失敗しました（regsvr32の終了コード: $code）。ファイルは残してあります。"
+            throw "$($architecture.Entry)の解除に失敗しました（regsvr32の終了コード: $code）。ファイルは残してあります。"
         }
     }
     Stop-Model
-    # TSFの解除では、サインインしている人の分が残る。
-    if (Test-Path -LiteralPath $UserKey) {
-        Remove-Item -LiteralPath $UserKey -Recurse
-    }
     if (Test-Path -LiteralPath $Installed) {
-        Remove-Item -LiteralPath $Current -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $Current, $NewCurrent -ErrorAction SilentlyContinue
         Remove-Files (Get-ChildItem -LiteralPath $Installed -Directory)
+        Move-LockedFiles
         if (-not (Get-ChildItem -LiteralPath $Installed -Force)) {
             Remove-Item -LiteralPath $Installed
         }
@@ -241,6 +380,8 @@ function Unregister-Aun {
 
 switch ($Action) {
     'check' { }
+    'enable' { exit [int](-not (Enable-Aun)) }
+    'disable' { exit [int](-not (Disable-Aun)) }
     default {
         Assert-Administrator
         if (-not $PSCmdlet.ShouldProcess($env:COMPUTERNAME, "aunの$Action")) {
@@ -256,7 +397,7 @@ if ($remains) {
     '見つかったもの:'
     $remains
     if ($Action -eq 'unregister' -and (Get-InstalledFiles)) {
-        Write-Warning '使用中のファイルは消せません。サインアウトしてから、もう一度unregisterを実行してください。'
+        Write-Warning '使用中のファイルは、PCを再起動したときに消えます。'
     }
 } else {
     'aunの登録もファイルもありません。'
