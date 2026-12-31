@@ -767,7 +767,7 @@ impl Input {
     }
 }
 
-/// 最後のかなか英字を1つ消した語。漢字は読みに戻し、カタカナと英字はそのまま残す。打鍵との対応が分からなければ`None`。
+/// 最後のかなか英字を1つ消した語。漢字は読みに、「Visual Studio」のように空白を足した名前は打鍵に戻し、カタカナとほかの英字はそのまま残す。打鍵との対応が分からなければ`None`。
 fn without_last(word: &Segment) -> Option<Segment> {
     let mut shorter = word.clone();
     if word.kind == Kind::Japanese {
@@ -787,7 +787,6 @@ fn without_last(word: &Segment) -> Option<Segment> {
         if word.surface.chars().count() == word.keys.len() {
             shorter.surface.pop();
         } else {
-            // 「Visual Studio」のように空白を足した名前は、打ったとおりの綴りに戻す。
             shorter.surface.clone_from(&shorter.keys);
         }
     }

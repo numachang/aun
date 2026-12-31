@@ -7,7 +7,7 @@ use crate::convert::Conversion;
 use crate::gguf::Gguf;
 use crate::gpt2::Gpt2;
 
-const MAX_COST_GAP: i32 = 1000;
+pub(crate) const MAX_COST_GAP: i32 = 1000;
 const MAX_SCORED: usize = 5;
 const COST_PER_LOG_LIKELIHOOD: f64 = 1000.0;
 const CONTEXT_CHARS: usize = 40;

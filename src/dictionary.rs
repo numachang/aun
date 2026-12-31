@@ -12,7 +12,7 @@ pub(crate) type PosId = u16;
 
 /// 読み、表記（それぞれ位置と長さ）、左右の品詞、コスト、語の並びでの番号。
 const WORD_LEN: usize = 5 + 5 + 2 + 2 + 2 + 3;
-/// 小文字での打ち方か単語、段階、大文字を含む綴り（なければ空）、その綴りを先に出すか。
+/// 小文字での打ち方か単語（位置と長さ）、段階、大文字を含む綴り（位置と長さ。なければ空）、その綴りを先に出すか。
 const ENGLISH_LEN: usize = 5 + 1 + 5 + 1;
 const SYMBOL_LEN: usize = 5 + 5;
 const NAME_LEVEL: u8 = 20;
@@ -26,12 +26,10 @@ pub(crate) struct Word<'a> {
     pub id: Option<WordId>,
 }
 
-/// 小文字で打った名前の、大文字を含む綴り。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Cased<'a> {
     pub surface: &'a str,
-    /// 打ったとおりの綴りより先に出す。
-    pub is_first: bool,
+    pub precedes_typed: bool,
 }
 
 struct EnglishEntry<'a> {
@@ -62,7 +60,7 @@ pub struct Sources<'a> {
     pub connections: &'a str,
     /// 段階と、その段階の英単語を1行に1つ並べたもの。段階は小さいほどよく使う。
     pub english: &'a [(u8, String)],
-    /// 名前や略語の綴りを1行に1つ並べたもの。小文字で打っても、この綴りにする。
+    /// 名前や略語の綴りを1行に1つ並べたもの。日本語が混ざる入力では、小文字で打ってもこの綴りにする。
     /// `?`で終わる行は、ふつうの英単語でもあるので、打ったとおりの綴りを先に出す。
     pub names: &'a str,
     /// `語 語<Tab>回数`の行。
@@ -114,7 +112,7 @@ impl Dictionary {
                 &mut english_records,
                 entry.cased.map_or("", |name| name.surface),
             )?;
-            english_records.push(entry.cased.is_some_and(|name| name.is_first).into());
+            english_records.push(entry.cased.is_some_and(|name| name.precedes_typed).into());
         }
         let mut vector_records = Vec::new();
         let mut vector_values = Vec::with_capacity(vectors.rows.len() * vectors.dimension);
@@ -268,7 +266,7 @@ fn english_entries<'a>(
         let typed = surface.to_ascii_lowercase();
         let cased = (surface != typed).then_some(Cased {
             surface,
-            is_first: surface == line,
+            precedes_typed: surface == line,
         });
         for typed in BTreeSet::from([typed.replace(' ', ""), typed]) {
             add(Cow::Owned(typed), NAME_LEVEL, cased);
@@ -399,13 +397,12 @@ pub(crate) struct English<'a> {
 }
 
 impl<'a> English<'a> {
-    /// すべて小文字で打った名前の、大文字を含む綴り。
-    pub(crate) fn cased(&self, typed: &str) -> Option<Cased<'a>> {
-        let record = &self.words[format::find(self.words, self.strings, typed)?];
+    pub(crate) fn cased(&self, lowercase: &str) -> Option<Cased<'a>> {
+        let record = &self.words[format::find(self.words, self.strings, lowercase)?];
         let surface = std::str::from_utf8(format::string_at(self.strings, record, 6)).ok()?;
         (!surface.is_empty()).then_some(Cased {
             surface,
-            is_first: record[11] != 0,
+            precedes_typed: record[11] != 0,
         })
     }
 
@@ -500,7 +497,12 @@ pub(crate) mod tests {
         };
         let dictionary = open(sources, NO_VECTORS);
         let english = dictionary.tables().english;
-        let cased = |surface, is_first| Some(Cased { surface, is_first });
+        let cased = |surface, precedes_typed| {
+            Some(Cased {
+                surface,
+                precedes_typed,
+            })
+        };
         assert_eq!(english.cased("slack"), cased("Slack", false));
         assert_eq!(english.cased("visualstudio"), cased("Visual Studio", true));
         assert_eq!(english.cased("visual studio"), cased("Visual Studio", true));

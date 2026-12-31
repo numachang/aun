@@ -4,6 +4,7 @@ use std::ops::Range;
 
 use crate::dictionary::{Dictionary, PosId, Prefix, Tables};
 use crate::meanings::Meanings;
+use crate::rescore::MAX_COST_GAP;
 use crate::romaji::{Kana, kana_at};
 use crate::sequences::{History, WordId};
 use crate::topic::{FirstPassWord, Topic};
@@ -21,14 +22,11 @@ const COMMA: PosId = 2658;
 
 const ENGLISH_BASE_COST: i32 = 4500;
 const ENGLISH_COST_PER_LEVEL: i32 = 50;
-/// 大文字と小文字だけが違う綴りの、2つ目に足す。モデルに比べさせないように、
-/// [`crate::rescore`]が比べる差より大きくする。
-const OTHER_CASE_COST: i32 = 1500;
-/// 大文字で始めた語は英語なので、`Met|あ`のように音の途中で日本語に戻りにくくする。
-const SPLIT_CAPITALIZED_COST: i32 = 3500;
-/// `Kin|帯`のように、一覧にない短い語で終わらせにくくする。
-const SHORT_CAPITALIZED_COST: i32 = 2500;
+const OTHER_CASE_COST: i32 = MAX_COST_GAP + 500;
+const CAPITALIZED_ENDS_MID_SYLLABLE_COST: i32 = 3500;
+const CAPITALIZED_ENDS_SHORT_COST: i32 = 2500;
 const SHORT_CAPITALIZED_LEN: usize = 3;
+const COMMON_ENGLISH_LEVEL: u8 = 20;
 const UNKNOWN_CAPITALIZED_COST_PER_KEY: i32 = 1000;
 const UNKNOWN_ENGLISH_BASE_COST: i32 = 5000;
 const UNKNOWN_ENGLISH_COST_PER_KEY: i32 = 1700;
@@ -62,7 +60,7 @@ pub enum Kind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Segment {
     pub keys: String,
-    /// かなで打った語は読み。小文字で打って大文字にした英単語は、打ったとおりの綴り。ほかは表記と同じ。
+    /// かなで打った語は読み。英単語は打鍵と同じ。記号は表記と同じ。
     pub reading: String,
     pub surface: String,
     pub kind: Kind,
@@ -161,7 +159,6 @@ struct Node<'a> {
     word: Option<WordId>,
     topic_discount: i32,
     after_wall: bool,
-    /// 小文字で打った名前を大文字にした。日本語のない入力では、打ったとおりに戻す。
     is_recased: bool,
 }
 
@@ -332,13 +329,8 @@ impl<'a> Tables<'a> {
         let mut discounted = false;
         for node in nodes {
             if node.from_dictionary || node.kind == Kind::English {
-                // 大文字と小文字だけが違う綴りの間で、差が付かないようにする。
-                let word = if node.is_recased {
-                    node.reading
-                } else {
-                    node.surface
-                };
-                node.topic_discount = topic.discount(node.start..node.end, word);
+                node.topic_discount =
+                    topic.discount(node.start..node.end, node.surface_ignoring_recase());
                 discounted |= node.topic_discount > 0;
             }
         }
@@ -420,15 +412,17 @@ impl<'a> Tables<'a> {
         for len in (1..=letters.min(MAX_ENGLISH_LEN)).chain(whole_run) {
             let word = &keys[start..start + len];
             let mut cost = self.english_cost(word);
-            if self.is_cased_first(word) && !is_inside_identifier(keys, start..start + len) {
+            if self.prefers_cased_spelling(word)
+                && !is_part_of_identifier_or_number(keys, start..start + len)
+            {
                 cost += OTHER_CASE_COST;
             }
-            if len < letters && starts_capitalized(word) && !self.is_name(word) {
-                if splits_syllable(word, &keys[start + len..]) {
-                    cost += SPLIT_CAPITALIZED_COST;
+            if len < letters && starts_with_one_capital(word) {
+                if splits_syllable(word, &keys[start + len..]) && !self.has_cased_spelling(word) {
+                    cost += CAPITALIZED_ENDS_MID_SYLLABLE_COST;
                 }
-                if len <= SHORT_CAPITALIZED_LEN {
-                    cost += SHORT_CAPITALIZED_COST;
+                if len <= SHORT_CAPITALIZED_LEN && !self.is_common_english(word) {
+                    cost += CAPITALIZED_ENDS_SHORT_COST;
                 }
             }
             push_noun(Node::noun(start, len, word, Kind::English, cost), nodes);
@@ -441,11 +435,11 @@ impl<'a> Tables<'a> {
             let Some(name) = self.english.cased(typed) else {
                 continue;
             };
-            if is_inside_identifier(keys, start..start + len) {
+            if is_part_of_identifier_or_number(keys, start..start + len) {
                 continue;
             }
             let mut cost = self.english_cost(typed);
-            if !name.is_first {
+            if !name.precedes_typed {
                 cost += OTHER_CASE_COST;
             }
             let noun = Node {
@@ -457,12 +451,19 @@ impl<'a> Tables<'a> {
         }
     }
 
-    fn is_name(&self, typed: &str) -> bool {
-        self.english.cased(&typed.to_ascii_lowercase()).is_some()
+    fn has_cased_spelling(&self, word: &str) -> bool {
+        self.english.cased(&word.to_ascii_lowercase()).is_some()
     }
 
-    fn is_cased_first(&self, typed: &str) -> bool {
-        self.english.cased(typed).is_some_and(|name| name.is_first)
+    fn is_common_english(&self, word: &str) -> bool {
+        let level = self.english.level(&word.to_ascii_lowercase());
+        level.is_some_and(|level| level <= COMMON_ENGLISH_LEVEL)
+    }
+
+    fn prefers_cased_spelling(&self, typed: &str) -> bool {
+        self.english
+            .cased(typed)
+            .is_some_and(|name| name.precedes_typed)
     }
 
     fn english_cost(&self, word: &str) -> i32 {
@@ -485,7 +486,7 @@ impl<'a> Tables<'a> {
             .filter(|&&extension| after.starts_with(extension))
             .max_by_key(|extension| extension.len())?;
         let len = name.len() + 1 + extension.len();
-        if self.is_cased_first(&rest[..len]) {
+        if self.prefers_cased_spelling(&rest[..len]) {
             return None;
         }
         let cost = self.english_cost(name);
@@ -650,10 +651,10 @@ fn trace(keys: &str, nodes: &[Node<'_>], steps: &[Step], end: Arrival) -> Conver
         .map(|node| Segment {
             keys: keys[node.start..node.end].to_owned(),
             reading: node.reading.to_owned(),
-            surface: if node.is_recased && !has_japanese {
-                node.reading.to_owned()
-            } else {
+            surface: if has_japanese {
                 node.surface.to_owned()
+            } else {
+                node.surface_ignoring_recase().to_owned()
             },
             kind: node.kind,
         })
@@ -701,7 +702,7 @@ fn unknown_english_cost(word: &str) -> i32 {
         .windows(2)
         .filter(|pair| pair[0] != pair[1])
         .count();
-    let cost_per_key = if starts_capitalized(word) {
+    let cost_per_key = if starts_with_one_capital(word) {
         UNKNOWN_CAPITALIZED_COST_PER_KEY
     } else {
         UNKNOWN_ENGLISH_COST_PER_KEY
@@ -711,20 +712,17 @@ fn unknown_english_cost(word: &str) -> i32 {
         + UNKNOWN_ENGLISH_COST_PER_CASE_CHANGE * case_changes as i32
 }
 
-/// `Meta`など。`API`のように2文字目も大文字の語は、どこで終わるかが大文字から分かるので含めない。
-fn starts_capitalized(word: &str) -> bool {
+fn starts_with_one_capital(word: &str) -> bool {
     let is_lower = |key: &u8| key.is_ascii_lowercase();
     matches!(word.as_bytes(), [first, second, ..] if first.is_ascii_uppercase() && is_lower(second))
 }
 
-/// `Met|a`のように、子音と母音の間で分けるか。
 fn splits_syllable(word: &str, rest: &str) -> bool {
     let is_vowel = |key: char| "aiueo".contains(key);
     !word.ends_with(is_vowel) && rest.starts_with(is_vowel)
 }
 
-/// `my_api_key`や`docker-compose`、`s30`の一部か。
-fn is_inside_identifier(keys: &str, word: Range<usize>) -> bool {
+fn is_part_of_identifier_or_number(keys: &str, word: Range<usize>) -> bool {
     let joins = |key: char| matches!(key, '-' | '_' | '/' | '\\' | '@' | '=' | ':');
     let (before, after) = (&keys[..word.start], &keys[word.end..]);
     let is_digit = |key: char| key.is_ascii_digit();
@@ -799,6 +797,14 @@ fn leading_number(rest: &str) -> &str {
 impl<'a> Node<'a> {
     fn spells(&self, word: &Segment) -> bool {
         self.surface == word.surface && self.reading == word.reading && self.kind == word.kind
+    }
+
+    fn surface_ignoring_recase(&self) -> &'a str {
+        if self.is_recased {
+            self.reading
+        } else {
+            self.surface
+        }
     }
 
     fn noun(start: usize, len: usize, surface: &'a str, kind: Kind, cost: i32) -> Self {
