@@ -28,14 +28,14 @@ fn enter_commits_japanese_and_the_app_does_not_get_it() {
 }
 
 #[test]
-fn enter_goes_on_to_the_app_after_committing_english() {
+fn enter_commits_english_and_the_app_does_not_get_it() {
     run(|app| {
         app.enter("git status");
         assert_eq!(app.shown(), "<git status>");
-        assert!(app.test_key(VK_RETURN));
-        assert!(!app.press(VK_RETURN));
+        assert!(app.press(VK_RETURN));
         assert_eq!(app.shown(), "git status");
         assert_eq!(app.field.composing(), None);
+        assert!(!app.press(VK_RETURN));
     });
 }
 

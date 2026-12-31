@@ -331,11 +331,7 @@ fn typing(converter: &Converter, mut input: Input, key: Key) -> (State, Response
             input.solve(converter);
         }
         Key::Escape => return (State::Empty, USED),
-        Key::Enter => {
-            let text = input.text();
-            let passes = text.is_ascii() && input.fixed.is_empty();
-            return (State::Empty, commit(text, passes));
-        }
+        Key::Enter => return (State::Empty, commit(input.text(), false)),
         Key::Char(_) | Key::Other => return (State::Empty, commit(input.text(), true)),
         Key::Right | Key::ShiftLeft | Key::ShiftRight | Key::Delete => {}
     }
@@ -1069,7 +1065,7 @@ mod tests {
     fn a_passed_bracket_is_remembered_when_the_app_shows_no_text() {
         let mut session = session("git");
         session.context = None;
-        assert_eq!(session.press(Key::Enter), committed("git", true));
+        assert_eq!(session.press(Key::Enter), committed("git", false));
         assert_eq!(session.press(Key::Char('[')), PASSED);
         let mut session = session.enter("kouen");
         assert_eq!(session.press(Key::Enter), committed("公園", false));
@@ -1691,17 +1687,16 @@ mod tests {
     }
 
     #[test]
-    fn enter_passes_the_key_on_only_after_ascii() {
-        for (keys, text, pass_key) in [
-            ("git status", "git status", true),
-            ("cd ..", "cd ..", true),
-            ("123", "123", true),
-            ("kouen", "公園", false),
-            ("1.", "1。", false),
+    fn the_first_enter_only_commits_in_any_language() {
+        for (keys, text) in [
+            ("git status", "git status"),
+            ("123", "123"),
+            ("kouen", "公園"),
         ] {
             let mut session = session(keys);
-            assert_eq!(session.press(Key::Enter), committed(text, pass_key));
+            assert_eq!(session.press(Key::Enter), committed(text, false));
             assert!(session.composer.is_empty(), "{keys}");
+            assert_eq!(session.press(Key::Enter), PASSED);
         }
     }
 
