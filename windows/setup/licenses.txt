@@ -8,6 +8,16 @@
   https://github.com/google/mozc
   mozc.txt（Mozc、BSD 3-Clause）、mozc-dictionary.txt（IPAdicと沖縄辞書）
 
+人名と固有名詞の辞書（aun.dict）
+  次の2つから、Mozcの辞書にない語だけを選び、変換用の形式にまとめたものです。
+  - mozcdic-ut-personal-names
+    https://github.com/utuhiro78/mozcdic-ut-personal-names
+    apache-2.0.txt（Apache License 2.0）
+  - Works ApplicationsのSudachiDictを、mozcdic-ut-sudachidictがMozcの形式に変えたもの
+    https://github.com/WorksApplications/SudachiDict
+    https://github.com/utuhiro78/mozcdic-ut-sudachidict
+    apache-2.0.txt（Apache License 2.0）、sudachidict.txt（元になったUniDicとNEologdなど）
+
 英語の単語の一覧（aun.dict）
   SCOWLの一部を、変換用の形式にまとめたものです。
   https://github.com/en-wl/wordlist
