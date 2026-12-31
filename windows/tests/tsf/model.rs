@@ -84,6 +84,33 @@ fn a_pause_lets_the_model_correct_what_is_shown() {
     });
 }
 
+struct Recorder(Sender<String>);
+
+impl Model for Recorder {
+    fn choose(&self, _: &Converter, _: &Question) -> Option<Conversion> {
+        None
+    }
+
+    fn prepare(&self, context: &str) {
+        self.0.send(context.to_owned()).unwrap();
+    }
+}
+
+#[test]
+fn the_model_prepares_once_for_each_input() {
+    let (sender, prepared) = channel();
+    run_with_model(Recorder(sender), move |app| {
+        let next = || prepared.recv_timeout(Duration::from_secs(10)).unwrap();
+        app.enter("kouen");
+        assert_eq!(next(), "");
+        app.press(VK_RETURN);
+        app.enter("kouen");
+        assert_eq!(next(), "公園");
+        app.press(VK_RETURN);
+        assert!(prepared.try_recv().is_err());
+    });
+}
+
 #[test]
 fn a_key_that_ends_or_chooses_waits_for_the_model() {
     run_with_model(Lecture, |app| {

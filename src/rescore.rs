@@ -37,6 +37,14 @@ struct Close {
 }
 
 impl Comparison {
+    /// 候補のない比較。[`Rescorer::compare`]に渡すと、直前の文章の分の計算だけを済ませ、次の比較が速くなる。
+    pub fn without_candidates(context: &str) -> Self {
+        Self {
+            context: last_chars(context),
+            candidates: Vec::new(),
+        }
+    }
+
     /// [`Converter::candidates`](crate::Converter::candidates)の結果から、1位と僅差のものを選ぶ。
     /// 2つ以上なければ、比べるものがない。`candidates`のうち選んだものの番号も返す。
     pub fn new(context: &str, candidates: &[Conversion]) -> Option<(Self, Vec<usize>)> {
@@ -48,9 +56,8 @@ impl Comparison {
         if close.len() < 2 {
             return None;
         }
-        let skipped = context.chars().count().saturating_sub(CONTEXT_CHARS);
         let comparison = Self {
-            context: context.chars().skip(skipped).collect(),
+            context: last_chars(context),
             candidates: (close.iter())
                 .map(|&at| Close {
                     reading: (candidates[at].segments.iter())
@@ -89,14 +96,25 @@ impl Rescorer {
         Some(close[self.compare(&comparison)?])
     }
 
+    fn prepare(&self, context: &str) {
+        let tokens = self.tokenizer.tokens(&opening(context));
+        if tokens.len() <= self.model.context_length() {
+            self.model.prepare(&tokens);
+        }
+    }
+
     /// 最もよい候補の、`comparison`の中での番号。長すぎて読めなければ`None`。
     pub fn compare(&self, comparison: &Comparison) -> Option<usize> {
+        if comparison.candidates.is_empty() {
+            self.prepare(&comparison.context);
+            return None;
+        }
         let sequences: Vec<_> = (comparison.candidates.iter())
             .map(|candidate| self.sequence(&comparison.context, candidate))
             .collect();
         let readable =
             |(tokens, _): &(Vec<u32>, usize)| tokens.len() <= self.model.context_length();
-        if sequences.is_empty() || !sequences.iter().all(readable) {
+        if !sequences.iter().all(readable) {
             return None;
         }
         let scores = self.model.log_likelihoods(&sequences);
@@ -119,16 +137,23 @@ impl Rescorer {
     }
 }
 
+fn last_chars(context: &str) -> String {
+    let skipped = context.chars().count().saturating_sub(CONTEXT_CHARS);
+    context.chars().skip(skipped).collect()
+}
+
+/// 1文字ずつトークンにするので、読みが続いても、この部分のトークンは変わらない。
+fn opening(context: &str) -> String {
+    let mark = (!context.is_empty()).then_some(CONTEXT);
+    fullwidth_spaces(&mark.into_iter().chain(context.chars()).collect::<String>())
+}
+
 fn prompt(context: &str, reading: &str) -> String {
-    let mut prompt = String::new();
-    if !context.is_empty() {
-        prompt.push(CONTEXT);
-        prompt.push_str(context);
-    }
+    let mut prompt = opening(context);
     prompt.push(READING);
-    prompt.extend(reading.chars().map(katakana));
+    prompt.extend(fullwidth_spaces(reading).chars().map(katakana));
     prompt.push(SURFACE);
-    fullwidth_spaces(&prompt)
+    prompt
 }
 
 pub(crate) fn katakana(c: char) -> char {
@@ -300,6 +325,16 @@ mod tests {
         candidates[rescorer.choose("川に", &conversions).unwrap()]
             .0
             .to_owned()
+    }
+
+    #[test]
+    fn a_comparison_without_candidates_changes_no_later_answer() {
+        let rescorer = rescorer(&[("橋", 1.0), ("箸", 3.0)]);
+        for context in ["川に", "", "別の文章。"] {
+            let opening = Comparison::without_candidates(context);
+            assert_eq!(rescorer.compare(&opening), None);
+            assert_eq!(chosen(&rescorer, &[("橋", 3000), ("箸", 4000)]), "箸");
+        }
     }
 
     #[test]
