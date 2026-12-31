@@ -8,3 +8,6 @@
 # scripts/fetch-data.shで取得する辞書と、ビルドの生成物
 /data/
 /target/
+
+# Pythonが作る一時ファイル
+__pycache__/

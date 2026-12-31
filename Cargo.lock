@@ -27,6 +27,7 @@ dependencies = [
  "aun",
  "embed-resource",
  "memmap2",
+ "serde",
  "serde_json",
  "windows",
  "windows-core",

@@ -12,7 +12,8 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::{ptr, thread};
 
-use aun::Comparison;
+use aun::{Comparison, Lesson};
+use serde::{Deserialize, Serialize};
 use windows::Win32::Foundation::{
     CloseHandle, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, HANDLE, HLOCAL, INVALID_HANDLE_VALUE,
     LocalFree,
@@ -42,17 +43,25 @@ const MAX_MESSAGE: usize = 64 * 1024;
 /// ほかのアプリの問い合わせで埋まっているときに待つ時間（ミリ秒）。
 const BUSY_WAIT: u32 = 100;
 const NO_CHOICE: u8 = u8::MAX;
+/// これ以上の整合性レベルは、管理者として動くプロセス。
+const HIGH_INTEGRITY: u32 = 0x3000;
+
+#[derive(Debug, Deserialize, Serialize)]
+pub enum Request {
+    Choose(Comparison),
+    Learn(Vec<Lesson>),
+}
 
 /// サインインしている人ごとに別のパイプにする。やり取りの形を変えたら、番号も変える。
 pub fn pipe_name() -> Result<String> {
     let mut session = 0;
     unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut session)? };
-    Ok(format!(r"\\.\pipe\aun-model-1-{session}"))
+    Ok(format!(r"\\.\pipe\aun-model-2-{session}"))
 }
 
 /// アプリからの問い合わせに、終わるまで答え続ける。同じ名前で動いているものがあれば、エラーを返す。
-/// `choose`は、同時に呼ばれることがある。
-pub fn serve(name: &str, choose: impl Fn(&Comparison) -> Option<usize> + Sync) -> Result<()> {
+/// `answer`は、同時に呼ばれることがある。選んだ候補の番号を返す。
+pub fn serve(name: &str, answer: impl Fn(Request) -> Option<usize> + Sync) -> Result<()> {
     let security = Security::only_this_user()?;
     let first = listen(name, &security, true)?;
     let others = (1..LISTENERS).map(|_| listen(name, &security, false));
@@ -60,7 +69,7 @@ pub fn serve(name: &str, choose: impl Fn(&Comparison) -> Option<usize> + Sync) -
     let pipes: Vec<File> = pipes.collect::<Result<_>>()?;
     thread::scope(|scope| {
         for pipe in pipes {
-            scope.spawn(|| answer_all(pipe, &choose));
+            scope.spawn(|| answer_all(pipe, &answer));
         }
     });
     Ok(())
@@ -96,7 +105,7 @@ fn listen(name: &str, security: &Security, is_first: bool) -> Result<File> {
     Ok(unsafe { OwnedHandle::from_raw_handle(pipe.0) }.into())
 }
 
-fn answer_all(mut pipe: File, choose: &impl Fn(&Comparison) -> Option<usize>) {
+fn answer_all(mut pipe: File, answer: &impl Fn(Request) -> Option<usize>) {
     let handle = HANDLE(pipe.as_raw_handle());
     let mut message = vec![0; MAX_MESSAGE];
     loop {
@@ -106,9 +115,9 @@ fn answer_all(mut pipe: File, choose: &impl Fn(&Comparison) -> Option<usize>) {
             Err(error) => error.code() == ERROR_PIPE_CONNECTED.to_hresult(),
         };
         if is_connected && let Ok(length) = pipe.read(&mut message) {
-            let choice = serde_json::from_slice::<Comparison>(&message[..length])
+            let choice = serde_json::from_slice(&message[..length])
                 .ok()
-                .and_then(|comparison| choose(&comparison));
+                .and_then(answer);
             let choice = choice.and_then(|at| u8::try_from(at).ok());
             if pipe.write_all(&[choice.unwrap_or(NO_CHOICE)]).is_ok() {
                 // 読む前に切ると、返事が消える。
@@ -157,9 +166,9 @@ impl Connection {
         (is_installed && is_protected).then_some(Self(pipe))
     }
 
-    /// 選んだ候補の、`comparison`の中での番号。
-    pub fn ask(mut self, comparison: &Comparison) -> Option<usize> {
-        let message = serde_json::to_vec(comparison).ok()?;
+    /// 選んだ候補の、`Comparison`の中での番号。
+    pub fn ask(mut self, request: &Request) -> Option<usize> {
+        let message = serde_json::to_vec(request).ok()?;
         if message.len() > MAX_MESSAGE {
             return None;
         }
@@ -183,6 +192,11 @@ fn program_of(process: HANDLE) -> Option<PathBuf> {
         .ok()?;
     }
     Some(OsString::from_wide(&path[..length as usize]).into())
+}
+
+pub(crate) fn is_elevated() -> bool {
+    let integrity = integrity_of(unsafe { GetCurrentProcess() });
+    integrity.map_or(true, |integrity| integrity >= HIGH_INTEGRITY)
 }
 
 /// 整合性レベル。大きいほど、権限が高い。

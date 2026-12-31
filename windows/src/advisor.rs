@@ -6,10 +6,10 @@ use std::sync::{Arc, OnceLock, Weak};
 use std::thread;
 use std::time::Duration;
 
-use aun::{Comparison, Conversion, Converter, Question};
+use aun::{Comparison, Conversion, Converter, Lesson, Question};
 
 use crate::guard::catch;
-use crate::model::Connection;
+use crate::model::{Connection, Request};
 
 pub trait Model: Send + Sync {
     /// `None`なら、辞書の変換のままにする。
@@ -17,6 +17,9 @@ pub trait Model: Send + Sync {
 
     /// 入力が始まったときに呼ぶ。直前の文章が`context`の問いに、あとで速く答えられるようにする。
     fn prepare(&self, _context: &str) {}
+
+    /// 使う人が直したことを、ほかのアプリにも伝わるように残す。
+    fn learn(&self, _lessons: Vec<Lesson>) {}
 }
 
 pub struct InstalledModel {
@@ -31,13 +34,19 @@ impl Model for InstalledModel {
         let connection = Connection::open(&self.pipe, &self.folder)?;
         let mut candidates = question.candidates(converter);
         let (comparison, close) = Comparison::new(&question.context, &candidates)?;
-        let chosen = *close.get(connection.ask(&comparison)?)?;
+        let chosen = *close.get(connection.ask(&Request::Choose(comparison))?)?;
         Some(candidates.swap_remove(chosen))
     }
 
     fn prepare(&self, context: &str) {
         if let Some(connection) = Connection::open(&self.pipe, &self.folder) {
-            connection.ask(&Comparison::without_candidates(context));
+            connection.ask(&Request::Choose(Comparison::without_candidates(context)));
+        }
+    }
+
+    fn learn(&self, lessons: Vec<Lesson>) {
+        if let Some(connection) = Connection::open(&self.pipe, &self.folder) {
+            connection.ask(&Request::Learn(lessons));
         }
     }
 }
@@ -49,6 +58,7 @@ pub struct Advisor {
 
 enum Job {
     Prepare(String),
+    Learn(Vec<Lesson>),
     Answer {
         converter: &'static Converter,
         question: Question,
@@ -95,6 +105,10 @@ impl Advisor {
         self.send(Job::Prepare(context));
     }
 
+    pub fn learn(&self, lessons: Vec<Lesson>) {
+        self.send(Job::Learn(lessons));
+    }
+
     fn send(&self, job: Job) {
         let _ = self.jobs.get_or_init(|| self.start()).send(job);
     }
@@ -107,6 +121,7 @@ impl Advisor {
             for job in jobs {
                 match job {
                     Job::Prepare(context) => catch((), || model.prepare(&context)),
+                    Job::Learn(lessons) => catch((), || model.learn(lessons)),
                     Job::Answer {
                         converter,
                         question,

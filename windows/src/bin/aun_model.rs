@@ -6,7 +6,8 @@ use std::sync::{Mutex, PoisonError};
 use std::{env, fs, ptr};
 
 use aun::Rescorer;
-use aun_windows::model::{pipe_name, serve};
+use aun_windows::lessons;
+use aun_windows::model::{Request, pipe_name, serve};
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
 use windows_core::{PCWSTR, w};
 
@@ -64,10 +65,19 @@ fn main() -> Result<(), Box<dyn Error>> {
     loaded.follow(chosen(), load);
     // 計算は、もともと複数のスレッドに分ける。問い合わせは1つずつ処理する。
     let loaded = Mutex::new(loaded);
-    serve(&pipe_name()?, |comparison| {
-        let mut loaded = loaded.lock().unwrap_or_else(PoisonError::into_inner);
-        loaded.follow(chosen(), load);
-        loaded.model.compare(comparison)
+    let lesson_file = lessons::path().map(Mutex::new);
+    serve(&pipe_name()?, |request| match request {
+        Request::Choose(comparison) => {
+            let mut loaded = loaded.lock().unwrap_or_else(PoisonError::into_inner);
+            loaded.follow(chosen(), load);
+            loaded.model.compare(&comparison)
+        }
+        Request::Learn(lessons) => {
+            let file = lesson_file.as_ref()?;
+            let file = file.lock().unwrap_or_else(PoisonError::into_inner);
+            let _ = lessons::append(&file, &lessons);
+            None
+        }
     })?;
     Ok(())
 }

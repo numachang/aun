@@ -1,9 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::ops::Range;
+use std::sync::{Arc, PoisonError, RwLock};
+
+use serde::{Deserialize, Serialize};
 
 use crate::dictionary::{Dictionary, PosId, Prefix, Tables};
 use crate::form::wide;
+use crate::learned::{Choice, Learned, Lesson, Strength};
 use crate::meanings::Meanings;
 use crate::romaji::{Kana, kana_at};
 use crate::sequences::{History, WordId};
@@ -46,10 +50,15 @@ const FILE_EXTENSIONS: &[&str] = &[
 const UNKNOWN_KANA_COST: i32 = 12000;
 const ENGLISH_AFTER_RARE_PREFIX_COST: i32 = 500;
 const STRAY_SPACE_COST: i32 = 30000;
+const LEARNED_DISCOUNT_PER_CHOICE: i32 = 1000;
+const MAX_LEARNED_STREAK: u8 = 4;
+const DECISIVE_LEARNED_DISCOUNT: i32 = 10000;
+const LEARNED_UNKNOWN_COST: i32 = 7000;
 const SEQUENCE_PENALTY: i32 = 1000;
 const BEAM_WIDTH: usize = 50;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Kind {
     Japanese,
     English,
@@ -93,6 +102,7 @@ impl std::error::Error for UnsupportedKey {}
 pub struct Converter {
     dictionary: Dictionary,
     meanings: Option<Meanings>,
+    learned: RwLock<Arc<Learned>>,
 }
 
 /// 打鍵の範囲。どの経路の語も、この両端をまたがない。
@@ -158,6 +168,7 @@ struct Node<'a> {
     from_dictionary: bool,
     word: Option<WordId>,
     topic_discount: i32,
+    learned_discount: i32,
     after_wall: bool,
     is_recased: bool,
     /// 直前が日本語のときだけ使うなら`Some(true)`、日本語でないときだけ使うなら`Some(false)`。
@@ -220,7 +231,24 @@ impl Converter {
         Self {
             dictionary,
             meanings: None,
+            learned: RwLock::default(),
         }
+    }
+
+    pub fn set_learned(&self, learned: Learned) {
+        *self.learned.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(learned);
+    }
+
+    pub fn learn(&self, lessons: impl IntoIterator<Item = Lesson>) {
+        let mut learned = self.learned.write().unwrap_or_else(PoisonError::into_inner);
+        for lesson in lessons {
+            Arc::make_mut(&mut learned).apply(lesson);
+        }
+    }
+
+    pub(crate) fn learned(&self) -> Arc<Learned> {
+        let learned = self.learned.read();
+        learned.unwrap_or_else(PoisonError::into_inner).clone()
     }
 
     pub fn with_meanings(self, meanings: Meanings) -> Self {
@@ -253,7 +281,9 @@ impl Converter {
         keys: &str,
         fixed: &[Fixed],
     ) -> Result<Conversion, UnsupportedKey> {
-        Ok(self.dictionary.tables().best(context, keys, fixed)?.1)
+        let learned = self.learned();
+        let tables = self.dictionary.tables();
+        Ok(tables.best(context, keys, fixed, &learned)?.1)
     }
 
     /// 表記の違う変換結果を並べる。先頭は[`convert`](Self::convert)の結果で、残りはコストの安い順。
@@ -272,7 +302,8 @@ impl Converter {
         fixed: &[Fixed],
     ) -> Result<Vec<Conversion>, UnsupportedKey> {
         let tables = self.dictionary.tables();
-        let (nodes, best) = tables.best(context, keys, fixed)?;
+        let learned = self.learned();
+        let (nodes, best) = tables.best(context, keys, fixed, &learned)?;
         let mut seen_texts = BTreeSet::from([best.text()]);
         let mut paths = tables.paths::<TextHash>(keys, &nodes);
         paths.ends.sort_by_key(|(_, arrival)| arrival.cost);
@@ -293,11 +324,12 @@ impl<'a> Tables<'a> {
         context: &str,
         keys: &'a str,
         fixed: &'a [Fixed],
+        learned: &'a Learned,
     ) -> Result<(Vec<Node<'a>>, Conversion), UnsupportedKey> {
         if let Some(key) = keys.chars().find(|c| !matches!(c, ' '..='~')) {
             return Err(UnsupportedKey(key));
         }
-        let mut nodes = self.nodes(keys, &Limits::new(fixed));
+        let mut nodes = self.nodes(keys, &Limits::new(fixed), learned);
         let first = self.shortest_path(context, keys, &nodes);
         let best = if self.discount_by_topic(context, keys, &first, &mut nodes) {
             self.shortest_path(context, keys, &nodes)
@@ -339,7 +371,7 @@ impl<'a> Tables<'a> {
         discounted
     }
 
-    fn nodes(&self, keys: &'a str, limits: &Limits<'a>) -> Vec<Node<'a>> {
+    fn nodes(&self, keys: &'a str, limits: &Limits<'a>, learned: &'a Learned) -> Vec<Node<'a>> {
         let kana: Vec<_> = (0..keys.len())
             .map(|at| {
                 let mut kana = kana_at(keys, at);
@@ -349,6 +381,7 @@ impl<'a> Tables<'a> {
             .collect();
         let mut nodes = Vec::new();
         for start in 0..keys.len() {
+            let first_at_start = nodes.len();
             self.push_japanese(&kana, start, start, &self.japanese.all(), &mut nodes);
             for &Kana { text, key_count } in &kana[start] {
                 nodes.push(Node::noun(
@@ -366,6 +399,9 @@ impl<'a> Tables<'a> {
             nodes.extend(option(within, start));
             nodes.extend(self.file_name(within, start));
             nodes.extend(non_letter(within, start));
+            for (end, kind, choice) in learned_words(learned, &kana, keys, start) {
+                favor(&mut nodes, first_at_start, start..end, kind, &choice);
+            }
         }
         if !limits.walls.is_empty() {
             apply(limits, &mut nodes);
@@ -398,6 +434,7 @@ impl<'a> Tables<'a> {
                 from_dictionary: true,
                 word: word.id,
                 topic_discount: 0,
+                learned_discount: 0,
                 after_wall: false,
                 is_recased: false,
                 follows_japanese: None,
@@ -605,7 +642,7 @@ impl<'a> Tables<'a> {
                 added = added.min(sequence + SEQUENCE_PENALTY);
             }
             let total = Arrival {
-                cost: arrival.cost + added - node.topic_discount,
+                cost: arrival.cost + added - node.topic_discount - node.learned_discount,
                 ..arrival
             };
             let key = (history, state.text.then(node.surface));
@@ -629,6 +666,71 @@ impl<'a> Tables<'a> {
             }
             _ => Some(self.connections.cost(previous.right, left)),
         }
+    }
+}
+
+fn learned_words<'a>(
+    learned: &'a Learned,
+    kana: &[Vec<Kana>],
+    keys: &str,
+    start: usize,
+) -> Vec<(usize, Kind, Choice<'a>)> {
+    let mut words = Vec::new();
+    let mut find = |kind, reading: &str, end| {
+        if !learned.has_prefix(kind, reading) {
+            return false;
+        }
+        let choice = learned.choice(kind, reading, keys, &(start..end));
+        words.extend(choice.map(|choice| (end, kind, choice)));
+        true
+    };
+    let mut prefixes = vec![(start, String::new())];
+    while let Some((at, prefix)) = prefixes.pop() {
+        for &Kana { text, key_count } in kana.get(at).into_iter().flatten() {
+            let (end, reading) = (at + key_count, format!("{prefix}{text}"));
+            if find(Kind::Japanese, &reading, end) {
+                prefixes.push((end, reading));
+            }
+        }
+    }
+    let mut ends = start + 1..=keys.len();
+    ends.all(|end| find(Kind::English, &keys[start..end], end));
+    words
+}
+
+fn favor<'a>(
+    nodes: &mut Vec<Node<'a>>,
+    first_at_start: usize,
+    keys: Range<usize>,
+    kind: Kind,
+    choice: &Choice<'a>,
+) {
+    let (learned_discount, keeps_case) = match choice.strength {
+        Strength::SameSite => (DECISIVE_LEARNED_DISCOUNT, true),
+        Strength::Streak(streak) => {
+            let streak = i32::from(streak.min(MAX_LEARNED_STREAK));
+            (LEARNED_DISCOUNT_PER_CHOICE * streak, false)
+        }
+    };
+    let mut is_known = false;
+    for node in &mut nodes[first_at_start..] {
+        if node.end == keys.end
+            && node.kind == kind
+            && node.surface == choice.surface
+            && node.reading == choice.reading
+        {
+            node.learned_discount = learned_discount;
+            node.is_recased &= !keeps_case;
+            is_known = true;
+        }
+    }
+    if !is_known {
+        let cost = LEARNED_UNKNOWN_COST;
+        nodes.push(Node {
+            reading: choice.reading,
+            learned_discount,
+            ..Node::noun(keys.start, keys.len(), choice.surface, kind, cost)
+        });
     }
 }
 
@@ -901,6 +1003,7 @@ fn non_letter(keys: &str, start: usize) -> Option<Node<'_>> {
         from_dictionary: false,
         word: None,
         topic_discount: 0,
+        learned_discount: 0,
         after_wall: false,
         is_recased: false,
         follows_japanese: None,
@@ -942,6 +1045,7 @@ impl<'a> Node<'a> {
             from_dictionary: false,
             word: None,
             topic_discount: 0,
+            learned_discount: 0,
             after_wall: false,
             is_recased: false,
             follows_japanese: None,
@@ -1314,7 +1418,7 @@ mod tests {
             converter
                 .dictionary
                 .tables()
-                .nodes(&keys, &Limits::new(&[]))
+                .nodes(&keys, &Limits::new(&[]), &Learned::default())
                 .len()
         };
         assert!(count(2000) < count(1000) * 3);
