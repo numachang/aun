@@ -32,6 +32,8 @@ struct Service {
     converter: Option<&'static Converter>,
     advisor: Option<&'static Advisor>,
     asked: RefCell<Option<Asked>>,
+    /// 今の入力で、モデルに先に渡した直前の文章。
+    prepared: RefCell<Option<String>>,
     timer: RefCell<Option<Timer>>,
     activation: RefCell<Option<Rc<Activation>>>,
     composer: RefCell<Composer>,
@@ -252,8 +254,20 @@ impl Service {
         self.forget_if_private();
         self.show_popup(&activation, context);
         self.asked.take();
+        self.prepare();
         self.wake_after(PAUSE);
         is_used.unwrap_or(false)
+    }
+
+    fn prepare(&self) {
+        let context = self.composer.borrow().question().map(|asked| asked.context);
+        if *self.prepared.borrow() == context {
+            return;
+        }
+        if let (Some(advisor), Some(context)) = (self.advisor, &context) {
+            advisor.prepare(context.clone());
+        }
+        self.prepared.replace(context);
     }
 
     fn forget_if_private(&self) {
@@ -586,6 +600,7 @@ impl TextService {
                 converter,
                 advisor,
                 asked: RefCell::default(),
+                prepared: RefCell::default(),
                 timer: RefCell::default(),
                 activation: RefCell::default(),
                 composer: RefCell::default(),

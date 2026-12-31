@@ -14,6 +14,9 @@ use crate::model::Connection;
 pub trait Model: Send + Sync {
     /// `None`なら、辞書の変換のままにする。
     fn choose(&self, converter: &Converter, question: &Question) -> Option<Conversion>;
+
+    /// 入力が始まったときに呼ぶ。直前の文章が`context`の問いに、あとで速く答えられるようにする。
+    fn prepare(&self, _context: &str) {}
 }
 
 pub struct InstalledModel {
@@ -31,6 +34,12 @@ impl Model for InstalledModel {
         let chosen = *close.get(connection.ask(&comparison)?)?;
         Some(candidates.swap_remove(chosen))
     }
+
+    fn prepare(&self, context: &str) {
+        if let Some(connection) = Connection::open(&self.pipe, &self.folder) {
+            connection.ask(&Comparison::without_candidates(context));
+        }
+    }
 }
 
 pub struct Advisor {
@@ -38,12 +47,15 @@ pub struct Advisor {
     jobs: OnceLock<Sender<Job>>,
 }
 
-struct Job {
-    converter: &'static Converter,
-    question: Question,
-    reply: Sender<Option<Conversion>>,
-    /// 聞いた側が待つのをやめたら、なくなる。
-    is_wanted: Weak<()>,
+enum Job {
+    Prepare(String),
+    Answer {
+        converter: &'static Converter,
+        question: Question,
+        reply: Sender<Option<Conversion>>,
+        /// 聞いた側が待つのをやめたら、なくなる。
+        is_wanted: Weak<()>,
+    },
 }
 
 /// 聞いている途中の問い合わせ。捨てると、答えを待つのをやめる。
@@ -64,19 +76,27 @@ impl Advisor {
     pub fn ask(&self, converter: &'static Converter, question: Question) -> Asked {
         let (reply, answer) = channel();
         let wanted = Arc::new(());
-        let job = Job {
+        let job = Job::Answer {
             converter,
             question: question.clone(),
             reply,
             is_wanted: Arc::downgrade(&wanted),
         };
         // 送れなければ`reply`も捨てられ、答えなしになる。
-        let _ = self.jobs.get_or_init(|| self.start()).send(job);
+        self.send(job);
         Asked {
             question,
             answer,
             _wanted: wanted,
         }
+    }
+
+    pub fn prepare(&self, context: String) {
+        self.send(Job::Prepare(context));
+    }
+
+    fn send(&self, job: Job) {
+        let _ = self.jobs.get_or_init(|| self.start()).send(job);
     }
 
     fn start(&self) -> Sender<Job> {
@@ -85,9 +105,19 @@ impl Advisor {
         // スレッドを作れなければ`jobs`が捨てられ、どの問い合わせも答えなしになる。
         let _ = thread::Builder::new().spawn(move || {
             for job in jobs {
-                if job.is_wanted.strong_count() > 0 {
-                    let answer = catch(None, || model.choose(job.converter, &job.question));
-                    let _ = job.reply.send(answer);
+                match job {
+                    Job::Prepare(context) => catch((), || model.prepare(&context)),
+                    Job::Answer {
+                        converter,
+                        question,
+                        reply,
+                        is_wanted,
+                    } => {
+                        if is_wanted.strong_count() > 0 {
+                            let answer = catch(None, || model.choose(converter, &question));
+                            let _ = reply.send(answer);
+                        }
+                    }
                 }
             }
         });
