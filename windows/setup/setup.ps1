@@ -7,15 +7,16 @@ register   DLLと辞書をC:\Program Files\aunに置き、IMEとして登録す�
            開いているアプリも、次に前面に来たときに新しい版になる。入口のDLLが変わったときだけは、開き直しが要る。
            小型AIモデルのプログラムを、サインインしたときに起動するようにし、すぐに起動する。
 unregister 登録を解除し、置いたファイルを消す。PCの設定を変える。使用中のファイルは、PCを再起動したときに消える。
-enable     サインインしている人の入力方式の一覧に、aunを加える。別の人の管理者権限で登録したときに、本人の権限で実行する。
+enable     自分の入力方式の一覧に、aunを加える。registerが使う。
+disable    自分の入力方式の一覧から、aunを外す。unregisterが使う。
 check      登録とファイルが残っていないか調べる。何も変えない。
 
-registerとunregisterには、管理者の権限が要る。enableには要らない。
+registerとunregisterには、管理者の権限が要る。
 #>
 [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'High')]
 param(
     [Parameter(Mandatory)]
-    [ValidateSet('register', 'unregister', 'enable', 'check')]
+    [ValidateSet('register', 'unregister', 'enable', 'disable', 'check')]
     [string]$Action
 )
 
@@ -49,6 +50,7 @@ $ServiceName = 'aun_windows.dll'
 $ModelName = 'aun_model.exe'
 $Placed = $Architectures.Entry + $ServiceName + 'aun_windows32.dll' + 'aun.dict' + 'meanings.tsv' + $ModelName + 'model.gguf' + 'licenses'
 $ModelTask = 'aun-model'
+$UserTask = 'aun-user'
 # 解除したときに使用中だったものの置き場所。
 $LockedPrefix = 'removed-'
 # 入口のDLLが読む、使う版のフォルダー名。
@@ -107,14 +109,15 @@ function Search-Registry([string]$Key, [string]$Word) {
 }
 
 function Get-RegisteredKeys {
+    $user = "HKU\$(Get-SignedInUser)"
     $keys = @(
         'HKLM\SOFTWARE\Classes\CLSID'
         'HKLM\SOFTWARE\Classes\WOW6432Node\CLSID'
         'HKLM\SOFTWARE\Microsoft\CTF'
         'HKLM\SOFTWARE\WOW6432Node\Microsoft\CTF'
-        'HKCU\Software\Microsoft\CTF'
-        'HKCU\Control Panel\International'
-        'HKCU\Keyboard Layout'
+        "$user\Software\Microsoft\CTF"
+        "$user\Control Panel\International"
+        "$user\Keyboard Layout"
     )
     foreach ($key in $keys) {
         Search-Registry $key $Service.Trim('{}')
@@ -200,8 +203,44 @@ function Stop-Model {
 }
 
 function Enable-Aun {
-    if (-not (Set-InputTip)) {
-        Write-Warning '入力方式の一覧に加えられませんでした。設定の「時刻と言語」の「言語と地域」で、日本語にaunを加えてください。'
+    Set-InputTip
+}
+
+function Disable-Aun {
+    Set-InputTip -Remove
+    # TSFの解除では、一覧の設定が残る。
+    if (Test-Path -LiteralPath $UserKey) {
+        Remove-Item -LiteralPath $UserKey -Recurse
+    }
+}
+
+# 一覧は人ごとにあり、本人の権限でしか変えられない。`$Name`は、enableかdisable。
+function Invoke-ForSignedInUser([string]$Name) {
+    $user = Get-SignedInUser
+    if ($user -eq (Get-CurrentUser)) {
+        return $(if ($Name -eq 'enable') { Enable-Aun } else { Disable-Aun })
+    }
+    $program = Join-Path $PSHOME 'powershell.exe'
+    $arguments = "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$PSCommandPath`" $Name"
+    $task = @{
+        TaskName = $UserTask
+        Action = New-ScheduledTaskAction -Execute $program -Argument $arguments
+        Principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
+        Settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+    }
+    Register-ScheduledTask @task -Force | Out-Null
+    try {
+        Start-ScheduledTask -TaskName $UserTask
+        $SCHED_S_TASK_HAS_NOT_RUN = 0x41303
+        $SCHED_S_TASK_RUNNING = 0x41301
+        $limit = (Get-Date).AddSeconds(30)
+        do {
+            Start-Sleep -Milliseconds 200
+            $result = (Get-ScheduledTaskInfo -TaskName $UserTask).LastTaskResult
+        } while ($result -in $SCHED_S_TASK_HAS_NOT_RUN, $SCHED_S_TASK_RUNNING -and (Get-Date) -lt $limit)
+        $result -eq 0
+    } finally {
+        Unregister-ScheduledTask -TaskName $UserTask -Confirm:$false
     }
 }
 
@@ -227,8 +266,8 @@ function Register-Aun {
             throw "$($architecture.Entry)の登録に失敗しました（regsvr32の終了コード: $code）。checkで、残りがないか確かめてください。"
         }
     }
-    if ((Get-CurrentUser) -eq (Get-SignedInUser)) {
-        Enable-Aun
+    if (-not (Invoke-ForSignedInUser 'enable')) {
+        Write-Warning '入力方式の一覧に加えられませんでした。設定の「時刻と言語」の「言語と地域」で、日本語にaunを加えてください。'
     }
     if ($isFirst) {
         "登録しました: $service"
@@ -309,7 +348,7 @@ function Move-LockedFiles {
 }
 
 function Unregister-Aun {
-    if (-not (Set-InputTip -Remove)) {
+    if (-not (Invoke-ForSignedInUser 'disable')) {
         Write-Warning '入力方式の一覧から外せませんでした。'
     }
     foreach ($architecture in $Architectures) {
@@ -328,10 +367,6 @@ function Unregister-Aun {
         }
     }
     Stop-Model
-    # TSFの解除では、サインインしている人の分が残る。
-    if (Test-Path -LiteralPath $UserKey) {
-        Remove-Item -LiteralPath $UserKey -Recurse
-    }
     if (Test-Path -LiteralPath $Installed) {
         Remove-Item -LiteralPath $Current, $NewCurrent -ErrorAction SilentlyContinue
         Remove-Files (Get-ChildItem -LiteralPath $Installed -Directory)
@@ -345,10 +380,8 @@ function Unregister-Aun {
 
 switch ($Action) {
     'check' { }
-    'enable' {
-        Enable-Aun
-        return
-    }
+    'enable' { exit [int](-not (Enable-Aun)) }
+    'disable' { exit [int](-not (Disable-Aun)) }
     default {
         Assert-Administrator
         if (-not $PSCmdlet.ShouldProcess($env:COMPUTERNAME, "aunの$Action")) {

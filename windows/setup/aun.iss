@@ -52,11 +52,6 @@ Type: dirifempty; Name: "{commonpf64}\aun"
 var
   IsFailed: Boolean;
 
-function PowerShell: String;
-begin
-  Result := ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe');
-end;
-
 { -Fileでは、-Confirm:$falseを渡せない。
   PSModulePathを絞らないと、管理者でなくても書ける場所のモジュールを読む。 }
 function RunSetup(Action: String; var Error: String): Boolean;
@@ -64,7 +59,7 @@ var
   Code, I: Integer;
   Output: TExecOutput;
 begin
-  Result := ExecAndCaptureOutput(PowerShell,
+  Result := ExecAndCaptureOutput(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
     '-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "' +
     '$env:PSModulePath = Join-Path $PSHOME ''Modules''; ' +
     '[Console]::OutputEncoding = [Text.Encoding]::UTF8; ' +
@@ -86,17 +81,11 @@ end;
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   Error: String;
-  Code: Integer;
 begin
   if CurStep <> ssPostInstall then
     Exit;
   WizardForm.StatusLabel.Caption := 'Windowsに登録しています...';
-  if RunSetup('register', Error) then
-    { 別の人の管理者権限で実行しているときも、使う人の一覧に加える。 }
-    ExecAsOriginalUser(PowerShell,
-      '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + ExpandConstant('{app}\setup.ps1') + '" enable',
-      '', SW_HIDE, ewWaitUntilTerminated, Code)
-  else
+  if not RunSetup('register', Error) then
   begin
     IsFailed := True;
     SuppressibleMsgBox('Windowsに登録できませんでした。' + #13#10#13#10 + Error, mbCriticalError, MB_OK, IDOK);
