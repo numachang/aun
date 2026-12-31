@@ -104,6 +104,12 @@ mise install
    cargo run --release -- eval --summary eval/holdout.jsonl
    ```
 
+   同音異義語は、公開の[問題集](../eval/README.md#同音異義語の問題集)でも測る
+
+   ```sh
+   uv run eval/homophones.py
+   ```
+
 変更したら、次の3つを通します。辞書がなくても実行できます。Windowsでは、`clippy`と`test`に`--workspace`を付けて、[DLL](#windowsのdll)も確かめます。
 
 ```sh
