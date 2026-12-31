@@ -1,7 +1,7 @@
 //! 小型AIモデルを、別のプロセスで動かす。アプリとは、名前付きパイプで1回ずつやり取りする。
 //!
 //! 打った文章が通るので、どちらも相手を確かめる。サーバーは同じ人のプロセスだけを受け入れ、
-//! アプリは、aunのフォルダーにあるプログラムだけに送る。
+//! アプリは、aunのフォルダーにあり、自分より権限の低くないプログラムだけに送る。
 
 use std::ffi::OsString;
 use std::fs::{self, File};
@@ -21,8 +21,9 @@ use windows::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
 };
 use windows::Win32::Security::{
-    GetTokenInformation, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER,
-    TokenUser,
+    GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, PSECURITY_DESCRIPTOR,
+    SECURITY_ATTRIBUTES, TOKEN_INFORMATION_CLASS, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TOKEN_USER,
+    TokenIntegrityLevel, TokenUser,
 };
 use windows::Win32::Storage::FileSystem::{
     FILE_FLAG_FIRST_PIPE_INSTANCE, FlushFileBuffers, PIPE_ACCESS_DUPLEX, SECURITY_IDENTIFICATION,
@@ -123,6 +124,8 @@ pub struct Connection(File);
 
 impl Connection {
     /// モデルが動いていないか、`folder`の下のプログラムでなければ、つながない。
+    /// 相手の整合性レベルがこのプロセスより低いときも、つながない。このプロセスには手を出せない
+    /// プログラムでも、相手の中身なら書き換えられるため。
     pub fn open(name: &str, folder: &Path) -> Option<Self> {
         let open = || {
             File::options()
@@ -142,8 +145,17 @@ impl Connection {
         let pipe = pipe.ok()?;
         let mut process = 0;
         unsafe { GetNamedPipeServerProcessId(HANDLE(pipe.as_raw_handle()), &mut process).ok()? };
+        // SAFETY: 今開いたハンドルで、ほかに持ち主はいない。
+        let opened = unsafe {
+            let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process).ok()?;
+            OwnedHandle::from_raw_handle(process.0)
+        };
+        let process = HANDLE(opened.as_raw_handle());
         let program = fs::canonicalize(program_of(process)?).ok()?;
-        (program.starts_with(fs::canonicalize(folder).ok()?)).then_some(Self(pipe))
+        let is_installed = program.starts_with(fs::canonicalize(folder).ok()?);
+        let own_integrity = integrity_of(unsafe { GetCurrentProcess() }).ok()?;
+        let is_protected = integrity_of(process).ok()? >= own_integrity;
+        (is_installed && is_protected).then_some(Self(pipe))
     }
 
     /// 選んだ候補の、`comparison`の中での番号。
@@ -159,21 +171,46 @@ impl Connection {
     }
 }
 
-fn program_of(process: u32) -> Option<PathBuf> {
+fn program_of(process: HANDLE) -> Option<PathBuf> {
     let mut path = vec![0; crate::MAX_PATH_UNITS];
     let mut length = path.len() as u32;
     unsafe {
-        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process).ok()?;
-        let found = QueryFullProcessImageNameW(
+        QueryFullProcessImageNameW(
             process,
             PROCESS_NAME_WIN32,
             PWSTR(path.as_mut_ptr()),
             &mut length,
-        );
-        let _ = CloseHandle(process);
-        found.ok()?;
+        )
+        .ok()?;
     }
     Some(OsString::from_wide(&path[..length as usize]).into())
+}
+
+/// 整合性レベル。大きいほど、権限が高い。
+fn integrity_of(process: HANDLE) -> Result<u32> {
+    let label = token_information(process, TokenIntegrityLevel)?;
+    // SAFETY: 成功したので、先頭は`TOKEN_MANDATORY_LABEL`。レベルは、SIDの最後の数。
+    unsafe {
+        let sid = (*label.as_ptr().cast::<TOKEN_MANDATORY_LABEL>()).Label.Sid;
+        let last = u32::from(*GetSidSubAuthorityCount(sid)) - 1;
+        Ok(*GetSidSubAuthority(sid, last))
+    }
+}
+
+/// 構造体の後ろに、それが指すSIDが続く。返すときに動くと指す先がずれるので、ヒープに置く。
+/// `u64`の配列なので、構造体の境界も合う。
+fn token_information(process: HANDLE, class: TOKEN_INFORMATION_CLASS) -> Result<Box<[u64; 32]>> {
+    let mut token = HANDLE::default();
+    let mut information = Box::new([0; 32]);
+    unsafe {
+        OpenProcessToken(process, TOKEN_QUERY, &mut token)?;
+        let size = size_of_val(&*information) as u32;
+        let buffer = Some(information.as_mut_ptr().cast());
+        let read = GetTokenInformation(token, class, buffer, size, &mut 0);
+        let _ = CloseHandle(token);
+        read?;
+    }
+    Ok(information)
 }
 
 struct Security(PSECURITY_DESCRIPTOR);
@@ -182,20 +219,8 @@ impl Security {
     fn only_this_user() -> Result<Self> {
         let mut security = PSECURITY_DESCRIPTOR::default();
         unsafe {
-            let mut token = HANDLE::default();
-            OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token)?;
-            // `TOKEN_USER`の後ろに、SIDが続く。
-            let mut user = [0u64; 32];
-            let read = GetTokenInformation(
-                token,
-                TokenUser,
-                Some(user.as_mut_ptr().cast()),
-                size_of_val(&user) as u32,
-                &mut 0,
-            );
-            let _ = CloseHandle(token);
-            read?;
-            // SAFETY: 成功したので、先頭は`TOKEN_USER`。`u64`の配列なので、境界も合う。
+            let user = token_information(GetCurrentProcess(), TokenUser)?;
+            // SAFETY: 成功したので、先頭は`TOKEN_USER`。
             let sid = (*user.as_ptr().cast::<TOKEN_USER>()).User.Sid;
             let mut name = PWSTR::null();
             ConvertSidToStringSidW(sid, &mut name)?;

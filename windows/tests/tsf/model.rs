@@ -7,7 +7,16 @@ use std::time::{Duration, Instant};
 use aun::{Comparison, Conversion, Converter, Question};
 use aun_windows::advisor::{InstalledModel, Model};
 use aun_windows::model::{Connection, serve};
+use windows::Win32::Foundation::HANDLE;
+use windows::Win32::Security::Authorization::ConvertStringSidToSidW;
+use windows::Win32::Security::{
+    GetLengthSid, PSID, SID_AND_ATTRIBUTES, SetTokenInformation, TOKEN_ADJUST_DEFAULT,
+    TOKEN_MANDATORY_LABEL, TokenIntegrityLevel,
+};
+use windows::Win32::System::SystemServices::SE_GROUP_INTEGRITY;
+use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows_core::w;
 
 use crate::app::{App, run_with_model};
 
@@ -154,8 +163,9 @@ fn this_folder() -> std::path::PathBuf {
 fn start(name: &str, choose: fn(&Comparison) -> Option<usize>) -> String {
     let name = pipe(name);
     let served = name.clone();
-    thread::spawn(move || serve(&served, choose).unwrap());
+    let server = thread::spawn(move || serve(&served, choose).unwrap());
     while !Path::new(&name).exists() {
+        assert!(!server.is_finished());
         thread::sleep(Duration::from_millis(1));
     }
     name
@@ -195,6 +205,53 @@ fn nothing_is_sent_to_a_program_outside_the_folder() {
     std::fs::create_dir_all(&elsewhere).unwrap();
     assert!(Connection::open(&name, &elsewhere).is_none());
     assert!(Connection::open(&pipe("missing"), &folder).is_none());
+}
+
+const LOW_PIPE: &str = "AUN_TEST_LOW_PIPE";
+
+/// 次のテストが、別のプロセスとして動かす。
+#[test]
+#[ignore]
+fn serve_with_low_integrity() {
+    let name = std::env::var(LOW_PIPE).unwrap();
+    lower_integrity().unwrap();
+    serve(&name, |_| Some(1)).unwrap();
+}
+
+fn lower_integrity() -> windows_core::Result<()> {
+    unsafe {
+        let mut token = HANDLE::default();
+        OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_DEFAULT, &mut token)?;
+        let mut sid = PSID::default();
+        ConvertStringSidToSidW(w!("S-1-16-4096"), &mut sid)?;
+        let label = TOKEN_MANDATORY_LABEL {
+            Label: SID_AND_ATTRIBUTES {
+                Sid: sid,
+                Attributes: SE_GROUP_INTEGRITY as u32,
+            },
+        };
+        let size = size_of_val(&label) as u32 + GetLengthSid(sid);
+        SetTokenInformation(token, TokenIntegrityLevel, (&raw const label).cast(), size)
+    }
+}
+
+#[test]
+fn nothing_is_sent_to_a_program_with_lower_integrity() {
+    let name = pipe("low");
+    let mut server = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--ignored", "--exact", "model::serve_with_low_integrity"])
+        .env(LOW_PIPE, &name)
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    while !Path::new(&name).exists() {
+        assert!(server.try_wait().unwrap().is_none());
+        thread::sleep(Duration::from_millis(1));
+    }
+    let is_open = Connection::open(&name, &this_folder()).is_some();
+    server.kill().unwrap();
+    server.wait().unwrap();
+    assert!(!is_open);
 }
 
 #[test]
