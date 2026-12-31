@@ -104,8 +104,37 @@ pub(crate) fn read(mut keys: &str) -> Option<String> {
     Some(text)
 }
 
+/// `keys`を`reading`と読むときの、最後のかなを消した打鍵と読み。「きょ」は1つのかなとして消す。
+/// そう読めなければ`None`。
+pub(crate) fn without_last_kana<'a>(keys: &str, reading: &'a str) -> Option<(String, &'a str)> {
+    let mut ends = both_ends(keys, reading)?;
+    ends.pop()?;
+    let (end, read) = ends.last().copied().unwrap_or((0, 0));
+    let reading = &reading[..read];
+    Some((keep_last_tsu(&keys[..end], reading), reading))
+}
+
+/// 後ろの子音が消えると、末尾の「っ」は1打鍵では読めなくなる。読める打鍵に替える。
+pub(crate) fn keep_last_tsu(keys: &str, reading: &str) -> String {
+    let count = reading
+        .chars()
+        .rev()
+        .take_while(|&kana| kana == 'っ')
+        .count();
+    (0..=count.min(keys.len()))
+        .map(|count| keys[..keys.len() - count].to_owned() + &"xtu".repeat(count))
+        .find(|keys| kana_ends(keys, reading).is_some())
+        .unwrap_or_else(|| keys.to_owned())
+}
+
 /// `keys`を`reading`と読むときの、かな1つごとの終わりの位置。そう読めなければ`None`。
 pub(crate) fn kana_ends(keys: &str, reading: &str) -> Option<Vec<usize>> {
+    let ends = both_ends(keys, reading)?;
+    Some(ends.into_iter().map(|(end, _)| end).collect())
+}
+
+/// かな1つごとの、`keys`と`reading`での終わりの位置。
+fn both_ends(keys: &str, reading: &str) -> Option<Vec<(usize, usize)>> {
     // 読み終えた長さごとに、最後のかなの始まりを覚える。
     let mut reached: BTreeMap<(usize, usize), (usize, usize)> = BTreeMap::new();
     let mut waiting = BTreeSet::from([(0, 0)]);
@@ -121,7 +150,7 @@ pub(crate) fn kana_ends(keys: &str, reading: &str) -> Option<Vec<usize>> {
     let mut ends = Vec::new();
     let mut state = (keys.len(), reading.len());
     while state != (0, 0) {
-        ends.push(state.0);
+        ends.push(state);
         state = *reached.get(&state)?;
     }
     ends.reverse();
@@ -194,6 +223,29 @@ mod tests {
         for keys in ["PR", "merg", "git status"] {
             assert_eq!(read(keys), None, "{keys}");
         }
+    }
+
+    #[test]
+    fn removes_the_last_kana() {
+        for (keys, reading, left_keys, left) in [
+            ("kore", "これ", "ko", "こ"),
+            ("ka", "か", "", ""),
+            ("eikyou", "えいきょう", "eikyo", "えいきょ"),
+            ("eikyo", "えいきょ", "ei", "えい"),
+            ("korette", "これって", "korextu", "これっ"),
+            ("korextu", "これっ", "kore", "これ"),
+            ("matcha", "まっちゃ", "maxtu", "まっ"),
+            ("akkka", "あっっか", "axtuxtu", "あっっ"),
+            ("konna", "こんな", "kon", "こん"),
+            ("konn", "こん", "ko", "こ"),
+            ("kinen", "きんえん", "kine", "きんえ"),
+            ("posuta-", "ぽすたー", "posuta", "ぽすた"),
+        ] {
+            let expected = Some((left_keys.to_owned(), left));
+            assert_eq!(without_last_kana(keys, reading), expected, "{keys}");
+        }
+        assert_eq!(without_last_kana("PR", "ぴーあーる"), None);
+        assert_eq!(without_last_kana("", ""), None);
     }
 
     #[test]
