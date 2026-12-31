@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::ops::Range;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::gguf::Gguf;
 use crate::kernel::{Activation, Linear, Pool, dot, exp, ln, vectorized};
@@ -22,6 +22,15 @@ pub(crate) struct Gpt2 {
     blocks: Vec<Block>,
     final_norm: Norm,
     head: Arc<Linear>,
+    recent: Mutex<Prefix>,
+}
+
+/// 直前に計算した並び。次の並びと先頭が同じなら、その分は計算し直さない。
+#[derive(Default)]
+struct Prefix {
+    tokens: Vec<u32>,
+    /// ブロックごとの`qkv`の出力。先頭に、`tokens`の分が順に並ぶ。
+    qkv: Vec<Arc<Vec<f32>>>,
 }
 
 struct Block {
@@ -89,6 +98,7 @@ impl Gpt2 {
             blocks,
             final_norm: norm(gguf, "output_norm", width)?,
             head: Arc::new(Linear::new(width, head, vec![0.0; vocabulary])),
+            recent: Mutex::default(),
         })
     }
 
@@ -123,7 +133,10 @@ impl Gpt2 {
             })
             .collect();
 
-        let states = self.forward(nodes.into());
+        let reusable = sequences.iter().map(|&(_, scored_from)| scored_from);
+        let reusable = reusable.min().unwrap_or(0).saturating_sub(1);
+        let first = sequences.first().map_or(&[][..], |(tokens, _)| tokens);
+        let (known, states) = self.forward(nodes.into(), first, reusable);
         let mut needed: Vec<usize> = targets.iter().flatten().map(|&(node, _)| node).collect();
         needed.sort_unstable();
         needed.dedup();
@@ -132,7 +145,7 @@ impl Gpt2 {
         for batch in needed.chunks(LOGIT_BATCH) {
             let selected: Vec<f32> = batch
                 .iter()
-                .flat_map(|&node| &states[node * self.width..][..self.width])
+                .flat_map(|&node| &states[(node - known) * self.width..][..self.width])
                 .copied()
                 .collect();
             let logits = self.pool.apply(
@@ -166,9 +179,38 @@ impl Gpt2 {
         self.token_embeddings.len() / self.width
     }
 
-    fn forward(&self, nodes: Arc<[Node]>) -> Vec<f32> {
+    /// 次の[`log_likelihoods`](Self::log_likelihoods)が`tokens`から始まるなら、その分を先に済ませる。
+    pub fn prepare(&self, tokens: &[u32]) {
+        let recent = self.recent.lock().unwrap_or_else(PoisonError::into_inner);
+        if recent.tokens.starts_with(tokens) {
+            return;
+        }
+        drop(recent);
+        let nodes = (tokens.iter().enumerate())
+            .map(|(position, &token)| Node {
+                token,
+                parent: position.checked_sub(1),
+                position,
+            })
+            .collect();
+        self.forward(nodes, tokens, tokens.len());
+    }
+
+    /// `nodes`の先頭には、`first`の最後を除くか全部のトークンが順に並ぶ。
+    /// 前の計算から`reusable`個までを使い回し、その数と、残りの出力を返す。
+    fn forward(&self, nodes: Arc<[Node]>, first: &[u32], reusable: usize) -> (usize, Vec<f32>) {
         let width = self.width;
-        let mut x: Vec<f32> = nodes
+        let mut recent = self.recent.lock().unwrap_or_else(PoisonError::into_inner);
+        let before = std::mem::take(&mut *recent);
+        let first = &first[..first.len().min(nodes.len())];
+        let known = (before
+            .tokens
+            .iter()
+            .zip(&first[..reusable.min(first.len())]))
+        .take_while(|(before, now)| before == now)
+        .count();
+        let mut computed = Vec::with_capacity(self.blocks.len());
+        let mut x: Vec<f32> = nodes[known..]
             .iter()
             .flat_map(|node| {
                 let token = &self.token_embeddings[node.token as usize * width..][..width];
@@ -176,12 +218,17 @@ impl Gpt2 {
                 token.iter().zip(position).map(|(a, b)| a + b)
             })
             .collect();
-        for block in &self.blocks {
+        for (index, block) in self.blocks.iter().enumerate() {
             let normalized = self.normalize(&x, &block.attention_norm);
-            let qkv = self
+            let mut qkv = self
                 .pool
                 .apply(&block.qkv, normalized, Activation::Identity);
-            let attended = self.attend(&nodes, qkv);
+            if known > 0 {
+                qkv = [&before.qkv[index][..known * 3 * width], &qkv].concat();
+            }
+            let qkv = Arc::new(qkv);
+            let attended = self.attend(&nodes, &qkv, known);
+            computed.push(qkv);
             let out = self
                 .pool
                 .apply(&block.attention_out, attended, Activation::Identity);
@@ -194,14 +241,18 @@ impl Gpt2 {
                 .apply(&block.contract, expanded, Activation::Identity);
             add(&mut x, &out);
         }
-        x
+        *recent = Prefix {
+            tokens: first.to_vec(),
+            qkv: computed,
+        };
+        (known, x)
     }
 
-    fn attend(&self, nodes: &Arc<[Node]>, qkv: Vec<f32>) -> Vec<f32> {
-        let (nodes, heads) = (Arc::clone(nodes), self.heads);
-        let parts = self
-            .pool
-            .split(nodes.len(), move |range| attend(&nodes, &qkv, heads, range));
+    fn attend(&self, nodes: &Arc<[Node]>, qkv: &Arc<Vec<f32>>, known: usize) -> Vec<f32> {
+        let (nodes, qkv, heads) = (Arc::clone(nodes), Arc::clone(qkv), self.heads);
+        let parts = self.pool.split(nodes.len() - known, move |range| {
+            attend(&nodes, &qkv, heads, known + range.start..known + range.end)
+        });
         parts.into_iter().flat_map(|(_, part)| part).collect()
     }
 
@@ -438,6 +489,32 @@ mod tests {
             bits(&normalize(&qkv, &norm, 1e-5)),
             bits(&portable_normalize(&qkv, &norm, 1e-5))
         );
+    }
+
+    #[test]
+    fn reusing_a_prefix_changes_no_bit() {
+        let bytes = random();
+        let fresh = |sequences: &[_]| load(&bytes, 2).unwrap().log_likelihoods(sequences);
+        let expected = fresh(&sequences()[..3]);
+        for prepared in [
+            &[1][..],
+            &[1, 2],
+            &[1, 2, 3, 4, 5, 6, 7],
+            &[1, 9],
+            &[8],
+            &[],
+        ] {
+            let gpt = load(&bytes, 2).unwrap();
+            gpt.prepare(prepared);
+            for _ in 0..2 {
+                assert_eq!(
+                    bits(&gpt.log_likelihoods(&sequences()[..3])),
+                    bits(&expected)
+                );
+            }
+            let other = [(vec![1, 2, 3, 4, 8], 2), (vec![1, 2, 5], 2)];
+            assert_eq!(bits(&gpt.log_likelihoods(&other)), bits(&fresh(&other)));
+        }
     }
 
     #[test]
