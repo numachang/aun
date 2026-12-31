@@ -9,8 +9,8 @@ register   DLLと辞書をC:\Program Files\aunに置き、IMEとして登録す�
 unregister 登録を解除し、置いたファイルを消す。PCの設定を変える。使用中のファイルは、PCを再起動したときに消える。
 enable     自分の入力方式の一覧に、aunを加える。registerが使う。
 disable    自分の入力方式の一覧から、aunを外す。unregisterが使う。
-use-small  大きい小型AIモデルを使う。すぐに切り替わる。
-use-xsmall 標準の小型AIモデルに戻す。
+use-xsmall 小さくて軽い小型AIモデルを使う。すぐに切り替わる。
+use-small  標準の小型AIモデルに戻す。
 check      登録とファイルが残っていないか調べる。何も変えない。
 
 registerとunregisterには、管理者の権限が要る。

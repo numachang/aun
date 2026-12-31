@@ -88,24 +88,24 @@ Microsoft IMEはそのまま残ります。Windowsキー＋スペースで切り
 
 ### モデルを選ぶ
 
-標準の小型AIモデルはxsmallです。smallは同音異義語に強い代わりに、メモリを約440MB使い（xsmallは約120MB）、答えも遅くなります。150ミリ秒に間に合わなかったときは、辞書だけの変換になります。
+標準の小型AIモデルはsmallです。同音異義語に強い代わりに、メモリを約440MB使います。変換の答えが150ミリ秒に間に合わなかったときは、辞書だけの変換になります。遅いPCやメモリの少ないPCでは、xsmall（約120MB）に変えられます。
 
-smallに変える。ふつうのPowerShellで実行でき、次に打つ文から変わる:
-
-```powershell
-.\setup.ps1 use-small
-```
-
-xsmallに戻す:
+xsmallに変える。ふつうのPowerShellで実行でき、次に打つ文から変わる:
 
 ```powershell
 .\setup.ps1 use-xsmall
 ```
 
+smallに戻す:
+
+```powershell
+.\setup.ps1 use-small
+```
+
 インストーラーで入れたときは、次のように実行します。
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File "C:\Program Files\aun\setup\setup.ps1" use-small
+powershell -ExecutionPolicy Bypass -File "C:\Program Files\aun\setup\setup.ps1" use-xsmall
 ```
 
 選んだものは、新しい版に入れ替えても残り、解除すると消えます。
