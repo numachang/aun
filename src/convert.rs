@@ -665,7 +665,10 @@ fn apply<'a>(limits: &Limits<'a>, nodes: &mut Vec<Node<'a>>) {
     nodes.sort_by_key(|node| node.start);
     for node in nodes {
         node.after_wall = limits.walls.contains(&node.start);
-        node.is_recased &= limits.word_at(node.start).is_none();
+        if limits.word_at(node.start).is_some() {
+            node.is_recased = false;
+            node.follows_japanese = None;
+        }
     }
 }
 
@@ -1414,6 +1417,19 @@ mod tests {
         let fixed = [fixed_words(0, vec![chopsticks])];
         let found = converter.convert_fixed("", "hashiwowataru", &fixed);
         assert_eq!(found.unwrap().text(), "箸を渡る");
+    }
+
+    #[test]
+    fn a_fixed_name_stays_when_the_word_before_it_becomes_english() {
+        let converter = converter("を 1 1 0 を\nさーばー 1 1 4000 サーバー");
+        for name in ["Kafka", "kafka"] {
+            let words = vec![
+                word("sa-ba-", "sa-ba-", "sa-ba-", Kind::English),
+                word("kafka", "kafka", name, Kind::English),
+            ];
+            let found = converter.convert_fixed("", "sa-ba-kafkawo", &[fixed_words(0, words)]);
+            assert_eq!(found.unwrap().text(), format!("sa-ba-{name}を"));
+        }
     }
 
     #[test]
