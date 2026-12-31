@@ -10,7 +10,7 @@
 {"keys":"kakuninshitaracommitshite.","context":"","expected":"確認したらcommitして。","tags":["mixed"]}
 {"keys":"READMEwoyondekara,issuewotateta.","context":"","expected":"READMEを読んでから、issueを立てた。","tags":["mixed"]}
 {"keys":"Slackdekekkawooshietekudasai.","context":"","expected":"Slackで結果を教えてください。","tags":["mixed"]}
-{"keys":"konoAPIhajsonwokaesu.","context":"","expected":"このAPIはjsonを返す。","tags":["mixed"]}
+{"keys":"konoAPIhajsonwokaesu.","context":"","expected":"このAPIはJSONを返す。","tags":["mixed"]}
 {"keys":"Macdebuildsurutotestgaochiru.","context":"","expected":"Macでbuildするとtestが落ちる。","tags":["mixed"]}
 {"keys":"asamadematsu.","context":"","expected":"朝まで待つ。","tags":["ambiguous"]}
 {"keys":"madehamakenokakokeidesu.","context":"英語の動詞の活用を覚える。","expected":"madeはmakeの過去形です。","tags":["ambiguous","mixed","clue-context"]}
@@ -66,7 +66,7 @@
 {"keys":"bunyawohirogeru.","context":"","expected":"分野を広げる。","tags":["n-reading"]}
 {"keys":"honyadehonwokau.","context":"","expected":"本屋で本を買う。","tags":["n-reading"]}
 {"keys":"shinyouwoushinau.","context":"","expected":"信用を失う。","tags":["n-reading"]}
-{"keys":"kesaprwomergeshita.","context":"","expected":"今朝prをmergeした。","tags":["mixed"]}
+{"keys":"kesaprwomergeshita.","context":"","expected":"今朝PRをmergeした。","tags":["mixed"]}
 {"keys":"python main.py","context":"","expected":"python main.py","tags":["mixed"]}
 {"keys":"ls -la","context":"","expected":"ls -la","tags":["mixed"]}
 {"keys":"cargo build --release","context":"","expected":"cargo build --release","tags":["mixed"]}
@@ -79,4 +79,21 @@
 {"keys":"ssh nas","context":"","expected":"ssh nas","tags":["mixed"]}
 {"keys":"mottokakkoyokunaranai?","context":"","expected":"もっとかっこよくならない？","tags":["mixed"]}
 {"keys":"really?","context":"","expected":"really?","tags":["mixed"]}
-{"keys":"atarasiiimewotamesu.","context":"","expected":"新しいimeを試す。","tags":["mixed"]}
+{"keys":"atarasiiimewotamesu.","context":"","expected":"新しいIMEを試す。","tags":["mixed"]}
+{"keys":"snowflakewotsukau.","context":"","expected":"Snowflakeを使う。","tags":["mixed"]}
+{"keys":"microsoftnosetsumeiwoyomu.","context":"","expected":"Microsoftの説明を読む。","tags":["mixed"]}
+{"keys":"uiwonaosu.","context":"","expected":"UIを直す。","tags":["ambiguous","mixed"]}
+{"keys":"konoimehatsukaiyasui.","context":"","expected":"このIMEは使いやすい。","tags":["ambiguous","mixed"]}
+{"keys":"visualstudiowohiraku.","context":"","expected":"Visual Studioを開く。","tags":["mixed"]}
+{"keys":"visual studiowohiraku.","context":"","expected":"Visual Studioを開く。","tags":["mixed"]}
+{"keys":"databricksdebunsekisuru.","context":"","expected":"Databricksで分析する。","tags":["mixed"]}
+{"keys":"kafkawotomeru.","context":"","expected":"Kafkaを止める。","tags":["ambiguous","mixed"]}
+{"keys":"node.jsdeugokasu.","context":"","expected":"Node.jsで動かす。","tags":["mixed"]}
+{"keys":"cursorwougokasu.","context":"","expected":"cursorを動かす。","tags":["mixed"]}
+{"keys":"docker compose up","context":"","expected":"docker compose up","tags":["mixed"]}
+{"keys":"snowflake","context":"","expected":"snowflake","tags":["mixed"]}
+{"keys":"Meta","context":"","expected":"Meta","tags":["ambiguous","mixed"]}
+{"keys":"Metawotsukau.","context":"","expected":"Metaを使う。","tags":["ambiguous","mixed"]}
+{"keys":"Zabbixdekanshisuru.","context":"","expected":"Zabbixで監視する。","tags":["mixed"]}
+{"keys":"uiuishiihyoujouwomiseru.","context":"","expected":"初々しい表情を見せる。","tags":["ambiguous"]}
+{"keys":"aiwotsutaeru.","context":"","expected":"愛を伝える。","tags":["ambiguous"]}

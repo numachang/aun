@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 
 const MAGIC: &[u8; 8] = b"aundict\n";
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 
 #[derive(Clone, Copy)]
 pub(crate) enum Section {

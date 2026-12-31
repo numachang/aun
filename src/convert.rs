@@ -21,6 +21,12 @@ const COMMA: PosId = 2658;
 
 const ENGLISH_BASE_COST: i32 = 4500;
 const ENGLISH_COST_PER_LEVEL: i32 = 50;
+const OTHER_CASE_COST: i32 = 1500;
+const CAPITALIZED_ENDS_MID_SYLLABLE_COST: i32 = 3500;
+const CAPITALIZED_ENDS_SHORT_COST: i32 = 2500;
+const SHORT_CAPITALIZED_LEN: usize = 3;
+const COMMON_ENGLISH_LEVEL: u8 = 20;
+const UNKNOWN_CAPITALIZED_COST_PER_KEY: i32 = 1000;
 const UNKNOWN_ENGLISH_BASE_COST: i32 = 5000;
 const UNKNOWN_ENGLISH_COST_PER_KEY: i32 = 1700;
 const UNKNOWN_ENGLISH_COST_PER_CASE_CHANGE: i32 = 3000;
@@ -53,7 +59,7 @@ pub enum Kind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Segment {
     pub keys: String,
-    /// かなで打った語は読み。英単語や記号は表記と同じ。
+    /// かなで打った語は読み。英単語は打鍵と同じ。記号は表記と同じ。
     pub reading: String,
     pub surface: String,
     pub kind: Kind,
@@ -129,15 +135,13 @@ impl<'a> Limits<'a> {
         {
             return false;
         }
-        let at = self
-            .words
-            .partition_point(|(keys, _)| keys.end <= node.start);
-        match self.words.get(at) {
-            Some((keys, word)) if keys.start <= node.start => {
-                *keys == (node.start..node.end) && node.spells(word)
-            }
-            _ => true,
-        }
+        self.word_at(node.start)
+            .is_none_or(|(keys, word)| *keys == (node.start..node.end) && node.spells(word))
+    }
+
+    fn word_at(&self, at: usize) -> Option<&(Range<usize>, &'a Segment)> {
+        let index = self.words.partition_point(|(keys, _)| keys.end <= at);
+        self.words.get(index).filter(|(keys, _)| keys.start <= at)
     }
 }
 
@@ -154,6 +158,9 @@ struct Node<'a> {
     word: Option<WordId>,
     topic_discount: i32,
     after_wall: bool,
+    is_recased: bool,
+    /// 直前が日本語のときだけ使うなら`Some(true)`、日本語でないときだけ使うなら`Some(false)`。
+    follows_japanese: Option<bool>,
 }
 
 #[derive(Clone, Copy)]
@@ -265,7 +272,7 @@ impl Converter {
     ) -> Result<Vec<Conversion>, UnsupportedKey> {
         let tables = self.dictionary.tables();
         let (nodes, best) = tables.best(context, keys, fixed)?;
-        let best_text = best.text();
+        let mut seen_texts = BTreeSet::from([best.text()]);
         let mut paths = tables.paths::<TextHash>(keys, &nodes);
         paths.ends.sort_by_key(|(_, arrival)| arrival.cost);
         let mut seen = BTreeSet::new();
@@ -274,7 +281,7 @@ impl Converter {
             .iter()
             .filter(|(text, _)| seen.insert(*text))
             .map(|&(_, end)| trace(keys, &nodes, &paths.steps, end))
-            .filter(|other| other.text() != best_text);
+            .filter(|other| seen_texts.insert(other.text()));
         Ok(std::iter::once(best).chain(others).collect())
     }
 }
@@ -323,7 +330,8 @@ impl<'a> Tables<'a> {
         let mut discounted = false;
         for node in nodes {
             if node.from_dictionary || node.kind == Kind::English {
-                node.topic_discount = topic.discount(node.start..node.end, node.surface);
+                node.topic_discount =
+                    topic.discount(node.start..node.end, node.surface_ignoring_recase());
                 discounted |= node.topic_discount > 0;
             }
         }
@@ -353,6 +361,7 @@ impl<'a> Tables<'a> {
             // 数字と長い英字の並びは途中で切ったノードを作らないので、区切りで終わりにする。
             let within = &keys[..limits.wall_after(start).unwrap_or(keys.len())];
             self.push_english(within, start, &mut nodes);
+            self.push_names(within, start, &mut nodes);
             nodes.extend(option(within, start));
             nodes.extend(self.file_name(within, start));
             nodes.extend(non_letter(within, start));
@@ -389,6 +398,8 @@ impl<'a> Tables<'a> {
                 word: word.id,
                 topic_discount: 0,
                 after_wall: false,
+                is_recased: false,
+                follows_japanese: None,
             }));
             self.push_japanese(kana, start, end, &prefix, nodes);
         }
@@ -402,14 +413,76 @@ impl<'a> Tables<'a> {
         let whole_run = (letters > MAX_ENGLISH_LEN).then_some(letters);
         for len in (1..=letters.min(MAX_ENGLISH_LEN)).chain(whole_run) {
             let word = &keys[start..start + len];
-            let noun = Node::noun(start, len, word, Kind::English, self.english_cost(word));
-            nodes.push(Node {
-                left: NOUN_VERBAL,
-                right: NOUN_VERBAL,
-                ..noun
-            });
-            nodes.push(noun);
+            let mut cost = self.english_cost(word);
+            if len < letters && starts_with_one_capital(word) {
+                if splits_syllable(word, &keys[start + len..]) && !self.has_cased_spelling(word) {
+                    cost += CAPITALIZED_ENDS_MID_SYLLABLE_COST;
+                }
+                if len <= SHORT_CAPITALIZED_LEN && !self.is_common_english(word) {
+                    cost += CAPITALIZED_ENDS_SHORT_COST;
+                }
+            }
+            let noun = Node::noun(start, len, word, Kind::English, cost);
+            if !self.prefers_cased_spelling(keys, start..start + len) {
+                push_noun(noun, nodes);
+                continue;
+            }
+            let follows_japanese = needs_japanese_before(keys, start);
+            if follows_japanese.is_some() {
+                push_noun(
+                    Node {
+                        follows_japanese: Some(false),
+                        ..noun
+                    },
+                    nodes,
+                );
+            }
+            push_noun(
+                Node {
+                    cost: cost + OTHER_CASE_COST,
+                    follows_japanese,
+                    ..noun
+                },
+                nodes,
+            );
         }
+    }
+
+    fn push_names(&self, keys: &'a str, start: usize, nodes: &mut Vec<Node<'a>>) {
+        for len in 1..=(keys.len() - start).min(MAX_ENGLISH_LEN) {
+            let typed = &keys[start..start + len];
+            let Some(name) = self.english.cased(typed) else {
+                continue;
+            };
+            if is_part_of_identifier_or_number(keys, start..start + len) {
+                continue;
+            }
+            let mut cost = self.english_cost(typed);
+            if !name.precedes_typed {
+                cost += OTHER_CASE_COST;
+            }
+            let noun = Node {
+                reading: typed,
+                is_recased: true,
+                follows_japanese: needs_japanese_before(keys, start),
+                ..Node::noun(start, len, name.surface, Kind::English, cost)
+            };
+            push_noun(noun, nodes);
+        }
+    }
+
+    fn has_cased_spelling(&self, word: &str) -> bool {
+        self.english.cased(&word.to_ascii_lowercase()).is_some()
+    }
+
+    fn is_common_english(&self, word: &str) -> bool {
+        let level = self.english.level(&word.to_ascii_lowercase());
+        level.is_some_and(|level| level <= COMMON_ENGLISH_LEVEL)
+    }
+
+    fn prefers_cased_spelling(&self, keys: &str, word: Range<usize>) -> bool {
+        let name = self.english.cased(&keys[word.clone()]);
+        name.is_some_and(|name| name.precedes_typed) && !is_part_of_identifier_or_number(keys, word)
     }
 
     fn english_cost(&self, word: &str) -> i32 {
@@ -432,7 +505,10 @@ impl<'a> Tables<'a> {
             .filter(|&&extension| after.starts_with(extension))
             .max_by_key(|extension| extension.len())?;
         let len = name.len() + 1 + extension.len();
-        let cost = self.english_cost(name);
+        let mut cost = self.english_cost(name);
+        if self.prefers_cased_spelling(keys, start..start + len) {
+            cost = cost.max(self.english_cost(&rest[..len])) + OTHER_CASE_COST;
+        }
         Some(Node::noun(start, len, &rest[..len], Kind::English, cost))
     }
 
@@ -511,6 +587,13 @@ impl<'a> Tables<'a> {
     ) -> Vec<((History, T), Arrival)> {
         let mut extended: Vec<((History, T), Arrival)> = Vec::new();
         for &(state, arrival) in states {
+            let is_japanese = state.kind == Kind::Japanese;
+            if node
+                .follows_japanese
+                .is_some_and(|needed| needed != is_japanese)
+            {
+                continue;
+            }
             let connection = self.connection(&state, node.kind, node.left);
             let Some(connection) = connection.or(node.after_wall.then_some(0)) else {
                 continue;
@@ -548,6 +631,15 @@ impl<'a> Tables<'a> {
     }
 }
 
+fn push_noun<'a>(noun: Node<'a>, nodes: &mut Vec<Node<'a>>) {
+    nodes.push(Node {
+        left: NOUN_VERBAL,
+        right: NOUN_VERBAL,
+        ..noun
+    });
+    nodes.push(noun);
+}
+
 fn apply<'a>(limits: &Limits<'a>, nodes: &mut Vec<Node<'a>>) {
     nodes.retain(|node| limits.allows(node));
     let missing: Vec<_> = limits
@@ -569,23 +661,33 @@ fn apply<'a>(limits: &Limits<'a>, nodes: &mut Vec<Node<'a>>) {
     nodes.sort_by_key(|node| node.start);
     for node in nodes {
         node.after_wall = limits.walls.contains(&node.start);
+        if limits.word_at(node.start).is_some() {
+            node.is_recased = false;
+            node.follows_japanese = None;
+        }
     }
 }
 
 fn trace(keys: &str, nodes: &[Node<'_>], steps: &[Step], end: Arrival) -> Conversion {
-    let mut segments = Vec::new();
+    let mut path = Vec::new();
     let mut next = end.last_step;
     while let Some(step) = next {
-        let node = &nodes[steps[step].node];
-        segments.push(Segment {
-            keys: keys[node.start..node.end].to_owned(),
-            reading: node.reading.to_owned(),
-            surface: node.surface.to_owned(),
-            kind: node.kind,
-        });
+        path.push(&nodes[steps[step].node]);
         next = steps[step].previous;
     }
-    segments.reverse();
+    let has_japanese = path.iter().any(|node| node.kind == Kind::Japanese);
+    let mut segments: Vec<_> = (path.iter().rev())
+        .map(|node| Segment {
+            keys: keys[node.start..node.end].to_owned(),
+            reading: node.reading.to_owned(),
+            surface: if has_japanese {
+                node.surface.to_owned()
+            } else {
+                node.surface_ignoring_recase().to_owned()
+            },
+            kind: node.kind,
+        })
+        .collect();
     keep_ascii_punctuation(&mut segments);
     Conversion {
         segments,
@@ -629,9 +731,39 @@ fn unknown_english_cost(word: &str) -> i32 {
         .windows(2)
         .filter(|pair| pair[0] != pair[1])
         .count();
+    let cost_per_key = if starts_with_one_capital(word) {
+        UNKNOWN_CAPITALIZED_COST_PER_KEY
+    } else {
+        UNKNOWN_ENGLISH_COST_PER_KEY
+    };
     UNKNOWN_ENGLISH_BASE_COST
-        + UNKNOWN_ENGLISH_COST_PER_KEY * word.len() as i32
+        + cost_per_key * word.len() as i32
         + UNKNOWN_ENGLISH_COST_PER_CASE_CHANGE * case_changes as i32
+}
+
+fn starts_with_one_capital(word: &str) -> bool {
+    let is_lower = |key: &u8| key.is_ascii_lowercase();
+    matches!(word.as_bytes(), [first, second, ..] if first.is_ascii_uppercase() && is_lower(second))
+}
+
+fn splits_syllable(word: &str, rest: &str) -> bool {
+    let is_vowel = |key: char| "aiueo".contains(key);
+    !word.ends_with(is_vowel) && rest.starts_with(is_vowel)
+}
+
+fn is_part_of_identifier_or_number(keys: &str, word: Range<usize>) -> bool {
+    let joins = |key: char| matches!(key, '-' | '_' | '/' | '\\' | '@' | '=' | ':');
+    let (before, after) = (&keys[..word.start], &keys[word.end..]);
+    let is_digit = |key: char| key.is_ascii_digit();
+    (before.ends_with(joins) && needs_japanese_before(keys, word.start).is_none())
+        || after.starts_with(joins)
+        || (keys[..word.end].ends_with(is_digit) && after.starts_with(is_digit))
+}
+
+/// 直前の`-`は、長音か（`sa-ba-kafka`）、綴りをつなぐ記号か（`kafka-redis`）が打鍵だけでは決まらない。
+/// 長音のときだけ、名前を大文字に直す。
+fn needs_japanese_before(keys: &str, at: usize) -> Option<bool> {
+    (keys[..at].ends_with('-') && follows_kana(keys, at)).then_some(true)
 }
 
 fn follows_kana(keys: &str, at: usize) -> bool {
@@ -683,6 +815,8 @@ fn non_letter(keys: &str, start: usize) -> Option<Node<'_>> {
         word: None,
         topic_discount: 0,
         after_wall: false,
+        is_recased: false,
+        follows_japanese: None,
     })
 }
 
@@ -700,6 +834,14 @@ impl<'a> Node<'a> {
         self.surface == word.surface && self.reading == word.reading && self.kind == word.kind
     }
 
+    fn surface_ignoring_recase(&self) -> &'a str {
+        if self.is_recased {
+            self.reading
+        } else {
+            self.surface
+        }
+    }
+
     fn noun(start: usize, len: usize, surface: &'a str, kind: Kind, cost: i32) -> Self {
         Self {
             start,
@@ -714,6 +856,8 @@ impl<'a> Node<'a> {
             word: None,
             topic_discount: 0,
             after_wall: false,
+            is_recased: false,
+            follows_japanese: None,
         }
     }
 }
@@ -725,6 +869,8 @@ mod tests {
     use crate::dictionary::tests::{EMPTY, NO_VECTORS, open};
 
     type Sequences<'a> = (&'a str, &'a str);
+
+    const NAMES: &str = "Kafka\nGo?\nVisual Studio\nNode.js\nS3\nWeb";
 
     fn converter(japanese: &str) -> Converter {
         with_sequences(japanese, ("", ""))
@@ -740,6 +886,7 @@ mod tests {
         let sources = Sources {
             words: &words,
             english: &english,
+            names: NAMES,
             pairs,
             triples,
             ..EMPTY
@@ -835,6 +982,92 @@ mod tests {
         assert_eq!(convert(words, "kesaPR"), "今朝PR");
         assert_eq!(convert(words, "APIhajson"), "APIはjson");
         assert_eq!(convert(words, "GitHub"), "GitHub");
+    }
+
+    const USE: &str = "を 1 1 0 を\nつかう 1 1 4000 使う\nあ 1 1 3000 あ\nか 1 1 3000 か\nあぷり 1 1 4000 アプリ\nなか 1 1 3000 中";
+
+    #[test]
+    fn names_typed_in_lowercase_are_recased_only_with_japanese() {
+        for (keys, expected) in [
+            ("kafkawotsukau", "Kafkaを使う"),
+            ("KAFKAwotsukau", "KAFKAを使う"),
+            ("visualstudiowotsukau", "Visual Studioを使う"),
+            ("visual studiowotsukau", "Visual Studioを使う"),
+            ("node.jswotsukau", "Node.jsを使う"),
+            ("s3wotsukau", "S3を使う"),
+            ("s30wotsukau", "s30を使う"),
+            ("gowotsukau", "goを使う"),
+            (
+                "my_kafka_go.kafka-gowotsukau",
+                "my_kafka_go。kafka-goを使う",
+            ),
+            ("kafka/s3wotsukau", "kafka/s3を使う"),
+            ("node.js/wotsukau", "node.js/を使う"),
+            ("kafka", "kafka"),
+            (
+                "go kafka node.js visual studio",
+                "go kafka node.js visual studio",
+            ),
+        ] {
+            assert_eq!(convert(USE, keys), expected);
+        }
+    }
+
+    #[test]
+    fn a_name_after_a_hyphen_is_recased_only_if_the_hyphen_is_a_long_vowel() {
+        let words = format!("{USE}\nさーばー 1 1 4000 サーバー");
+        for (keys, expected) in [
+            ("sa-ba-kafkawotsukau", "サーバーKafkaを使う"),
+            ("kafka-kafkawotsukau", "kafka-kafkaを使う"),
+        ] {
+            assert_eq!(convert(&words, keys), expected);
+        }
+    }
+
+    #[test]
+    fn a_recased_name_is_still_a_clue() {
+        let words = "の 1 1 0 の\nこうせい 1 1 3000 公正\nこうせい 1 1 3200 構成";
+        let vectors = [
+            ("kafka", [1.0, 0.0, 0.0]),
+            ("visual", [1.0, 0.0, 0.0]),
+            ("構成", [1.0, 0.1, 0.0]),
+            ("公正", [0.0, 1.0, 0.0]),
+        ];
+        let converter = with_vectors(words, &vectors);
+        assert_eq!(text(&converter, "", "nokousei"), "の公正");
+        assert_eq!(text(&converter, "", "kafkanokousei"), "Kafkaの構成");
+        assert_eq!(text(&converter, "Kafka", "nokousei"), "の構成");
+        for keys in ["visual studionokousei", "visualstudionokousei"] {
+            assert_eq!(text(&converter, "", keys), "Visual Studioの構成");
+        }
+    }
+
+    #[test]
+    fn the_other_spelling_of_a_name_is_a_later_candidate() {
+        for (keys, spellings) in [
+            ("kafkawo", ["Kafkaを", "kafkaを"]),
+            ("gowo", ["goを", "Goを"]),
+            ("node.jswo", ["Node.jsを", "node.jsを"]),
+        ] {
+            let found = converter(USE).candidates("", keys).unwrap();
+            let cost = |text: &str| found.iter().find(|c| c.text() == text).unwrap().cost;
+            assert!(cost(spellings[0]) < cost(spellings[1]), "{keys}");
+        }
+        let texts = candidate_texts(&converter(USE), "", "kafka");
+        assert_eq!(texts.iter().filter(|&text| text == "kafka").count(), 1);
+    }
+
+    #[test]
+    fn a_capitalized_word_does_not_turn_into_japanese_midway() {
+        for (keys, expected) in [
+            ("Meta", "Meta"),
+            ("Metawotsukau", "Metaを使う"),
+            ("Tanakawotsukau", "Tanakaを使う"),
+            ("Webapuri", "Webアプリ"),
+            ("PRapuri", "PRアプリ"),
+        ] {
+            assert_eq!(convert(USE, keys), expected);
+        }
     }
 
     #[test]
@@ -1185,6 +1418,19 @@ mod tests {
         let fixed = [fixed_words(0, vec![chopsticks])];
         let found = converter.convert_fixed("", "hashiwowataru", &fixed);
         assert_eq!(found.unwrap().text(), "箸を渡る");
+    }
+
+    #[test]
+    fn a_fixed_name_stays_when_the_word_before_it_becomes_english() {
+        let converter = converter("を 1 1 0 を\nさーばー 1 1 4000 サーバー");
+        for name in ["Kafka", "kafka"] {
+            let words = vec![
+                word("sa-ba-", "sa-ba-", "sa-ba-", Kind::English),
+                word("kafka", "kafka", name, Kind::English),
+            ];
+            let found = converter.convert_fixed("", "sa-ba-kafkawo", &[fixed_words(0, words)]);
+            assert_eq!(found.unwrap().text(), format!("sa-ba-{name}を"));
+        }
     }
 
     #[test]
