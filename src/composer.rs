@@ -782,12 +782,14 @@ fn without_last(word: &Segment) -> Option<Segment> {
         shorter.reading = reading.to_owned();
         shorter.keys = keys;
     } else {
-        if word.surface.chars().count() != word.keys.len() {
-            return None;
-        }
         shorter.keys.pop();
         shorter.reading.pop();
-        shorter.surface.pop();
+        if word.surface.chars().count() == word.keys.len() {
+            shorter.surface.pop();
+        } else {
+            // 「Visual Studio」のように空白を足した名前は、打ったとおりの綴りに戻す。
+            shorter.surface.clone_from(&shorter.keys);
+        }
     }
     Some(shorter)
 }
@@ -933,6 +935,7 @@ mod tests {
         let sources = Sources {
             words: &words,
             english: &english,
+            names: "Snowflake\nVisual Studio\nSlack?",
             pairs,
             ..EMPTY
         };
@@ -1574,6 +1577,33 @@ mod tests {
         let left = typed("matte").then(&[Key::Backspace]);
         assert_eq!(left.composer.view().keys, "maxtu");
         assert_eq!(left.enter("te").shown(), "待って");
+    }
+
+    #[test]
+    fn backspace_erases_one_letter_of_a_recased_name() {
+        let shown = erased(WORDS, "snowflakede");
+        assert_eq!(shown[1..4], ["Snowflake", "Snowflak", "Snowfla"]);
+        let shown = erased(WORDS, "visualstudiode");
+        assert_eq!(shown[1..4], ["Visual Studio", "visualstudi", "visualstud"]);
+    }
+
+    #[test]
+    fn a_name_offers_both_spellings() {
+        let texts = |session: &Session| -> Vec<String> {
+            let list = session.composer.view().candidates.unwrap();
+            list.texts.iter().map(|&text| text.to_owned()).collect()
+        };
+        for (keys, spellings) in [
+            ("snowflakewo", ["Snowflake", "snowflake"]),
+            ("slackwo", ["slack", "Slack"]),
+        ] {
+            let chosen = session(keys).then(&[Key::Space, Key::Left, Key::Space]);
+            assert_eq!(texts(&chosen)[..2], spellings);
+            let mut chosen = chosen.then(&[Key::Space]);
+            assert_eq!(chosen.shown(), format!("[{}]|を", spellings[1]));
+            let committed = chosen.press(Key::Enter).commit;
+            assert_eq!(committed, Some(format!("{}を", spellings[1])));
+        }
     }
 
     #[test]

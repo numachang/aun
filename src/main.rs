@@ -35,7 +35,6 @@ const SCOWL_LISTS: &[&str] = &[
 const MAX_SCOWL_LEVEL: u8 = 60;
 
 const TECHNICAL_WORDS: &str = include_str!("technical-words.txt");
-const TECHNICAL_LEVEL: u8 = 20;
 
 const VECTOR_TEXT: &str = "chive/chive-1.3-mc90.txt";
 const DICTIONARY_FILE: &str = "aun.dict";
@@ -287,8 +286,7 @@ fn prepare(data: &Path) -> Result<(), Error> {
         words += &read(&data.join(format!("mozc/dictionary{index:02}.txt")))?;
     }
     let connections = read(&data.join("mozc/connection_single_column.txt"))?;
-    let mut english = read_english(&data.join("scowl/final"))?;
-    english.push((TECHNICAL_LEVEL, TECHNICAL_WORDS.to_owned()));
+    let english = read_english(&data.join("scowl/final"))?;
     let pairs = read(&data.join("nwc/2gm-0000"))?;
     let triples = read(&data.join("nwc/3gm-0000"))?;
     let symbols = read(&data.join("mozc/symbol.tsv"))?;
@@ -300,6 +298,7 @@ fn prepare(data: &Path) -> Result<(), Error> {
         words: &words,
         connections: &connections,
         english: &english,
+        names: TECHNICAL_WORDS,
         pairs: &pairs,
         triples: &triples,
         symbols: &symbols,

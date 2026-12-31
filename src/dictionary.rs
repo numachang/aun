@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::BufRead;
 use std::ops::Range;
@@ -11,9 +12,10 @@ pub(crate) type PosId = u16;
 
 /// 読み、表記（それぞれ位置と長さ）、左右の品詞、コスト、語の並びでの番号。
 const WORD_LEN: usize = 5 + 5 + 2 + 2 + 2 + 3;
-/// 単語（位置と長さ）と段階。
-const ENGLISH_LEN: usize = 5 + 1;
+/// 小文字での打ち方か単語、段階、大文字を含む綴り（なければ空）、その綴りを先に出すか。
+const ENGLISH_LEN: usize = 5 + 1 + 5 + 1;
 const SYMBOL_LEN: usize = 5 + 5;
+const NAME_LEVEL: u8 = 20;
 
 pub(crate) struct Word<'a> {
     pub reading: &'a str,
@@ -22,6 +24,19 @@ pub(crate) struct Word<'a> {
     pub cost: i32,
     pub surface: &'a str,
     pub id: Option<WordId>,
+}
+
+/// 小文字で打った名前の、大文字を含む綴り。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Cased<'a> {
+    pub surface: &'a str,
+    /// 打ったとおりの綴りより先に出す。
+    pub is_first: bool,
+}
+
+struct EnglishEntry<'a> {
+    level: u8,
+    cased: Option<Cased<'a>>,
 }
 
 /// [`build`](Self::build)が作ったバイト列を、そのまま読む。
@@ -47,6 +62,9 @@ pub struct Sources<'a> {
     pub connections: &'a str,
     /// 段階と、その段階の英単語を1行に1つ並べたもの。段階は小さいほどよく使う。
     pub english: &'a [(u8, String)],
+    /// 名前や略語の綴りを1行に1つ並べたもの。小文字で打っても、この綴りにする。
+    /// `?`で終わる行は、ふつうの英単語でもあるので、打ったとおりの綴りを先に出す。
+    pub names: &'a str,
     /// `語 語<Tab>回数`の行。
     pub pairs: &'a str,
     /// `語 語 語<Tab>回数`の行。
@@ -71,7 +89,7 @@ impl Dictionary {
     pub fn build(sources: Sources<'_>, vectors: impl BufRead) -> Result<Vec<u8>, String> {
         let words = parse_words(sources.words)?;
         let surfaces: BTreeSet<&str> = words.iter().map(|word| word.surface).collect();
-        let english = english_levels(sources.english);
+        let english = english_entries(sources.english, sources.names);
         let sequences = sequences::build(&surfaces, sources.pairs, sources.triples)?;
         let keep = |word: &str| surfaces.contains(word) || level_of(&english, word).is_some();
         let vectors =
@@ -89,9 +107,14 @@ impl Dictionary {
             format::push_u24(&mut word_records, id.unwrap_or(NO_WORD_ID));
         }
         let mut english_records = Vec::with_capacity(english.len() * ENGLISH_LEN);
-        for (word, &level) in &english {
+        for (word, entry) in &english {
             strings.push(&mut english_records, word)?;
-            english_records.push(level);
+            english_records.push(entry.level);
+            strings.push(
+                &mut english_records,
+                entry.cased.map_or("", |name| name.surface),
+            )?;
+            english_records.push(entry.cased.is_some_and(|name| name.is_first).into());
         }
         let mut vector_records = Vec::new();
         let mut vector_values = Vec::with_capacity(vectors.rows.len() * vectors.dimension);
@@ -225,22 +248,40 @@ fn parse_symbols(text: &str) -> Vec<(&str, &str)> {
     symbols
 }
 
-fn english_levels(lists: &[(u8, String)]) -> BTreeMap<&str, u8> {
-    let mut levels = BTreeMap::new();
+fn english_entries<'a>(
+    lists: &'a [(u8, String)],
+    names: &'a str,
+) -> BTreeMap<Cow<'a, str>, EnglishEntry<'a>> {
+    let mut entries = BTreeMap::new();
+    let mut add = |word: Cow<'a, str>, level: u8, cased: Option<Cased<'a>>| {
+        let entry = (entries.entry(word)).or_insert(EnglishEntry { level, cased });
+        entry.level = entry.level.min(level);
+        entry.cased = cased.or(entry.cased);
+    };
     for (level, words) in lists {
         for word in words.lines() {
-            let known = levels.entry(word).or_insert(*level);
-            *known = *level.min(known);
+            add(Cow::Borrowed(word), *level, None);
         }
     }
-    levels
+    for line in names.lines() {
+        let surface = line.strip_suffix('?').unwrap_or(line);
+        let typed = surface.to_ascii_lowercase();
+        let cased = (surface != typed).then_some(Cased {
+            surface,
+            is_first: surface == line,
+        });
+        for typed in BTreeSet::from([typed.replace(' ', ""), typed]) {
+            add(Cow::Owned(typed), NAME_LEVEL, cased);
+        }
+    }
+    entries
 }
 
-fn level_of(levels: &BTreeMap<&str, u8>, word: &str) -> Option<u8> {
-    levels
+fn level_of(entries: &BTreeMap<Cow<'_, str>, EnglishEntry<'_>>, word: &str) -> Option<u8> {
+    entries
         .get(word)
-        .or_else(|| levels.get(word.to_ascii_lowercase().as_str()))
-        .copied()
+        .or_else(|| entries.get(word.to_ascii_lowercase().as_str()))
+        .map(|entry| entry.level)
 }
 
 fn build_connections(text: &str) -> Result<(usize, Vec<u8>), String> {
@@ -357,7 +398,17 @@ pub(crate) struct English<'a> {
     words: &'a [[u8; ENGLISH_LEN]],
 }
 
-impl English<'_> {
+impl<'a> English<'a> {
+    /// すべて小文字で打った名前の、大文字を含む綴り。
+    pub(crate) fn cased(&self, typed: &str) -> Option<Cased<'a>> {
+        let record = &self.words[format::find(self.words, self.strings, typed)?];
+        let surface = std::str::from_utf8(format::string_at(self.strings, record, 6)).ok()?;
+        (!surface.is_empty()).then_some(Cased {
+            surface,
+            is_first: record[11] != 0,
+        })
+    }
+
     pub(crate) fn level(&self, word: &str) -> Option<u8> {
         let find = |word: &str| format::find(self.words, self.strings, word);
         let at = find(word).or_else(|| find(&word.to_ascii_lowercase()))?;
@@ -393,6 +444,7 @@ pub(crate) mod tests {
         words: "",
         connections: "0",
         english: &[],
+        names: "",
         pairs: "",
         triples: "",
         symbols: "",
@@ -411,6 +463,7 @@ pub(crate) mod tests {
                     わたる\t1\t1\t5000\t渡る",
             connections: "2\n0\n1\n2\n3",
             english: &english,
+            names: "",
             pairs: "橋 を\t100\nを 渡る\t100\n箸 を\t50",
             triples: "橋 を 渡る\t100",
             symbols: "記号\t⌒\tはし",
@@ -435,6 +488,27 @@ pub(crate) mod tests {
         let sake = japanese.extend(&sa, "け").unwrap();
         assert_eq!(surfaces(&sake), ["酒"]);
         assert!(japanese.extend(&sake, "の").is_none());
+    }
+
+    #[test]
+    fn finds_names_typed_in_lowercase() {
+        let english = [(10, "slack\nvisual".to_owned())];
+        let sources = Sources {
+            english: &english,
+            names: "Slack?\nVisual Studio\ngrep",
+            ..EMPTY
+        };
+        let dictionary = open(sources, NO_VECTORS);
+        let english = dictionary.tables().english;
+        let cased = |surface, is_first| Some(Cased { surface, is_first });
+        assert_eq!(english.cased("slack"), cased("Slack", false));
+        assert_eq!(english.cased("visualstudio"), cased("Visual Studio", true));
+        assert_eq!(english.cased("visual studio"), cased("Visual Studio", true));
+        for typed in ["Slack", "visual", "grep"] {
+            assert_eq!(english.cased(typed), None);
+        }
+        assert_eq!(english.level("slack"), Some(10));
+        assert_eq!(english.level("grep"), Some(NAME_LEVEL));
     }
 
     #[test]
