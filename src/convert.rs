@@ -690,6 +690,10 @@ fn keep_ascii_punctuation(segments: &mut [Segment]) {
     }
 }
 
+const LINE_BREAKS: [char; 7] = [
+    '\n', '\r', '\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}',
+];
+
 fn choose_brackets(context: &str, segments: &mut [Segment]) {
     let has = |kind| segments.iter().any(|segment| segment.kind == kind);
     let is_english = has(Kind::English) && !has(Kind::Japanese);
@@ -699,7 +703,7 @@ fn choose_brackets(context: &str, segments: &mut [Segment]) {
             let opened = (segment.keys == "]")
                 .then(|| last_open_bracket(&before))
                 .flatten();
-            let line = before.rsplit(char::is_control).next().unwrap_or_default();
+            let line = before.rsplit(LINE_BREAKS).next().unwrap_or_default();
             let is_ascii = match (opened, line.trim_end().chars().next_back()) {
                 (Some(open), _) => open == '[',
                 (None, Some(last)) => last.is_ascii(),
@@ -1127,6 +1131,8 @@ mod tests {
             ("", "[made]wo", "「made」を"),
             ("arr", "[", "["),
             ("foo = ", "[1]", "[1]"),
+            ("foo\t", "[", "["),
+            ("foo\n\t", "[", "「"),
             ("arr[", "1]", "1]"),
             ("foo = [\n", "1]", "1]"),
             ("彼は「\n", "asa]", "朝」"),
