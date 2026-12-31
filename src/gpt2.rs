@@ -102,6 +102,10 @@ impl Gpt2 {
         })
     }
 
+    pub fn block_count(&self) -> usize {
+        self.blocks.len()
+    }
+
     pub fn context_length(&self) -> usize {
         self.context_length
     }

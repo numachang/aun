@@ -7,8 +7,14 @@ use crate::convert::Conversion;
 use crate::gguf::Gguf;
 use crate::gpt2::Gpt2;
 
+/// 1位と英字が違う候補を比べる、コストの差の上限。英字を日本語に変えすぎないように狭くする。
 const MAX_COST_GAP: i32 = 1000;
-const MAX_SCORED: usize = 5;
+/// 1位と英字が同じ候補を比べる、コストの差の上限。
+const MAX_COST_GAP_WITH_SAME_LETTERS: i32 = 4000;
+const MAX_SCORED: usize = 20;
+/// 小さいモデルは、比べる候補が増えると間違いも増えるので、[`MAX_COST_GAP`]以内のこの数までにする。
+const MAX_SCORED_BY_SMALL_MODEL: usize = 5;
+const LARGE_MODEL_BLOCKS: usize = 12;
 const COST_PER_LOG_LIKELIHOOD: f64 = 1000.0;
 const CONTEXT_CHARS: usize = 40;
 const MAX_THREADS: usize = 4;
@@ -50,9 +56,16 @@ impl Comparison {
     /// 2つ以上なければ、比べるものがない。`candidates`のうち選んだものの番号も返す。
     pub fn new(context: &str, candidates: &[Conversion]) -> Option<(Self, Vec<usize>)> {
         let first = candidates.first()?;
+        let first_letters = letters(&first.text());
+        let is_close = |candidate: &Conversion| {
+            let gap = candidate.cost.saturating_sub(first.cost);
+            gap <= MAX_COST_GAP
+                || gap <= MAX_COST_GAP_WITH_SAME_LETTERS
+                    && letters(&candidate.text()) == first_letters
+        };
         let mut spellings = HashSet::new();
         let close: Vec<usize> = (0..candidates.len())
-            .filter(|&at| candidates[at].cost.saturating_sub(first.cost) <= MAX_COST_GAP)
+            .filter(|&at| is_close(&candidates[at]))
             .filter(|&at| spellings.insert(ignoring_case_and_spaces(&candidates[at].text())))
             .take(MAX_SCORED)
             .collect();
@@ -77,6 +90,11 @@ impl Comparison {
 
 fn ignoring_case_and_spaces(text: &str) -> String {
     text.replace(' ', "").to_ascii_lowercase()
+}
+
+fn letters(text: &str) -> String {
+    let letters = text.chars().filter(char::is_ascii_alphabetic);
+    letters.map(|letter| letter.to_ascii_lowercase()).collect()
 }
 
 pub struct Rescorer {
@@ -116,7 +134,11 @@ impl Rescorer {
             self.prepare(&comparison.context);
             return None;
         }
-        let sequences: Vec<_> = (comparison.candidates.iter())
+        let candidates = self.comparable(&comparison.candidates);
+        if candidates.len() < 2 {
+            return None;
+        }
+        let sequences: Vec<_> = (candidates.iter())
             .map(|candidate| self.sequence(&comparison.context, candidate))
             .collect();
         let readable =
@@ -125,7 +147,7 @@ impl Rescorer {
             return None;
         }
         let scores = self.model.log_likelihoods(&sequences);
-        (comparison.candidates.iter())
+        (candidates.iter())
             .zip(scores)
             .enumerate()
             .min_by_key(|(_, (candidate, score))| {
@@ -133,6 +155,17 @@ impl Rescorer {
                 i64::from(candidate.cost).saturating_sub(likelihood)
             })
             .map(|(at, _)| at)
+    }
+
+    /// `candidates`は、1位から順にコストの小さい順に並ぶ。
+    fn comparable<'a>(&self, candidates: &'a [Close]) -> &'a [Close] {
+        if self.model.block_count() >= LARGE_MODEL_BLOCKS {
+            return candidates;
+        }
+        let close =
+            |candidate: &&Close| candidate.cost.saturating_sub(candidates[0].cost) <= MAX_COST_GAP;
+        let count = candidates.iter().take_while(close).count();
+        &candidates[..count.min(MAX_SCORED_BY_SMALL_MODEL)]
     }
 
     fn sequence(&self, context: &str, candidate: &Close) -> (Vec<u32>, usize) {
@@ -277,14 +310,14 @@ mod tests {
             .collect()
     }
 
-    fn unigram(likes: &[(&str, f32)]) -> Vec<u8> {
+    fn unigram(likes: &[(&str, f32)], blocks: usize) -> Vec<u8> {
         let words: Vec<&str> = likes.iter().map(|&(word, _)| word).collect();
         let tokens = vocabulary(&words);
         let tokens: Vec<&[u8]> = tokens.iter().map(String::as_bytes).collect();
         let shape = Shape {
             width: 2,
             heads: 1,
-            blocks: 1,
+            blocks,
             context: 64,
             vocabulary: tokens.len(),
         };
@@ -309,7 +342,11 @@ mod tests {
     }
 
     fn rescorer(likes: &[(&str, f32)]) -> Rescorer {
-        Rescorer::parse(&unigram(likes)).unwrap()
+        Rescorer::parse(&unigram(likes, 1)).unwrap()
+    }
+
+    fn large_rescorer(likes: &[(&str, f32)]) -> Rescorer {
+        Rescorer::parse(&unigram(likes, LARGE_MODEL_BLOCKS)).unwrap()
     }
 
     fn conversion(surface: &str, cost: i32) -> Conversion {
@@ -366,24 +403,42 @@ mod tests {
 
     #[test]
     fn only_close_candidates_are_compared() {
-        let rescorer = rescorer(&[("橋", 0.0), ("箸", 9.0)]);
-        let far = [("橋", 3000), ("箸", 4001)].map(|(s, c)| conversion(s, c));
-        assert_eq!(rescorer.choose("川に", &far), None);
-        assert_eq!(rescorer.choose("川に", &far[..1]), None);
-        assert_eq!(rescorer.choose("川に", &[]), None);
+        let likes = [("橋", 0.0), ("箸", 9.0)];
+        for (rescorer, gap, most) in [
+            (rescorer(&likes), 1000, 5),
+            (large_rescorer(&likes), 4000, 20),
+        ] {
+            let pick = |cost: i32| {
+                let candidates = [conversion("橋", 3000), conversion("箸", 3000 + cost)];
+                rescorer.choose("川に", &candidates)
+            };
+            assert_eq!(pick(gap), Some(1));
+            assert_eq!(pick(gap + 1), None);
+
+            let others: Vec<_> = (1..=most).map(|count| "橋".repeat(count)).collect();
+            let others = others.iter().map(|other| (other.as_str(), 0));
+            let last: Vec<_> = others.chain([("箸", 0)]).collect();
+            assert_ne!(chosen(&rescorer, &last), "箸");
+            assert_eq!(chosen(&rescorer, &last[1..]), "箸");
+        }
         assert_eq!(
-            chosen(&rescorer, &[("橋", 3000), ("端", 4001), ("箸", 4000)]),
-            "箸"
+            rescorer(&likes).choose("川に", &[conversion("橋", 0)]),
+            None
         );
-        let sixth = [
-            ("橋", 0),
-            ("端", 1),
-            ("嘴", 2),
-            ("梯", 3),
-            ("階", 4),
-            ("箸", 5),
-        ];
-        assert_ne!(chosen(&rescorer, &sixth), "箸");
+        assert_eq!(rescorer(&likes).choose("川に", &[]), None);
+    }
+
+    #[test]
+    fn a_candidate_with_other_letters_must_be_closer() {
+        let compared = |first: &str, second: &str, cost: i32| {
+            let candidates = [conversion(first, 0), conversion(second, cost)];
+            Comparison::new("", &candidates).is_some()
+        };
+        assert!(compared("noteに書く", "の手に書く", 1000));
+        assert!(!compared("noteに書く", "の手に書く", 1001));
+        assert!(!compared("の手に書く", "noteに書く", 1001));
+        assert!(compared("noteに書く", "noteに各", 1001));
+        assert!(compared("Noteに書く", "noteに各", 1001));
     }
 
     #[test]
@@ -432,14 +487,21 @@ mod tests {
 
     #[test]
     fn a_comparison_keeps_the_end_of_the_context_and_survives_a_trip() {
-        let mut both = conversion("橋", 0);
-        both.segments.push(Segment {
-            keys: " PR".to_owned(),
-            reading: " PR".to_owned(),
-            surface: " PR".to_owned(),
-            kind: Kind::English,
-        });
-        let candidates = [both, conversion("端", 1001), conversion("箸", 7)];
+        let with_letters = |surface: &str, cost: i32| {
+            let mut both = conversion(surface, cost);
+            both.segments.push(Segment {
+                keys: " PR".to_owned(),
+                reading: " PR".to_owned(),
+                surface: " PR".to_owned(),
+                kind: Kind::English,
+            });
+            both
+        };
+        let candidates = [
+            with_letters("橋", 0),
+            conversion("端", 1001),
+            with_letters("箸", 7),
+        ];
         let context = format!("前{}", "a\n".repeat(20));
         let (comparison, close) = Comparison::new(&context, &candidates).unwrap();
         assert_eq!(close, [0, 2]);

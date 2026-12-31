@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-MODEL = Path("data/zenz/zenz-v3.1-xsmall-Q5_K_M.gguf")
+MODEL = Path("data/zenz/zenz-v3.1-small-Q5_K_M.gguf")
 THREADS = 4  # aunがモデルの採点に使うスレッド数の上限
 
 SETS = ["ijidokun", "wikipedia"]

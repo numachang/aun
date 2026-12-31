@@ -10,8 +10,8 @@ use aun_windows::model::{pipe_name, serve};
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
 use windows_core::{PCWSTR, w};
 
-const STANDARD: &str = "model.gguf";
-const LARGE: &str = "model-small.gguf";
+const STANDARD: &str = "model-small.gguf";
+const LIGHT: &str = "model.gguf";
 
 struct Loaded<M> {
     file: &'static str,
@@ -47,9 +47,9 @@ fn chosen() -> &'static str {
         )
     };
     // SAFETY: 読めたときは、必ず0で終わる。
-    let is_large =
-        read.is_ok() && unsafe { PCWSTR(name.as_ptr()).as_wide() == w!("small").as_wide() };
-    if is_large { LARGE } else { STANDARD }
+    let is_light =
+        read.is_ok() && unsafe { PCWSTR(name.as_ptr()).as_wide() == w!("xsmall").as_wide() };
+    if is_light { LIGHT } else { STANDARD }
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -81,7 +81,7 @@ mod tests {
 
     /// PCの設定に触れないように、`HKEY_CURRENT_USER`を一時ファイルのレジストリに替える。
     #[test]
-    fn only_small_chooses_the_large_model() {
+    fn only_xsmall_chooses_the_light_model() {
         let file = env::temp_dir().join(format!("aun-test-{}.hiv", std::process::id()));
         let mut settings = HKEY::default();
         let path = HSTRING::from(file.as_path());
@@ -96,10 +96,10 @@ mod tests {
         }
         assert_eq!(chosen(), STANDARD);
         for (name, expected) in [
-            ("small", LARGE),
-            ("xsmall", STANDARD),
+            ("xsmall", LIGHT),
+            ("small", STANDARD),
             ("", STANDARD),
-            ("small-but-much-longer-than-the-buffer", STANDARD),
+            ("xsmall-but-much-longer-than-the-buffer", STANDARD),
         ] {
             let value: Vec<u16> = name.encode_utf16().chain([0]).collect();
             unsafe {
@@ -134,11 +134,11 @@ mod tests {
         let unused = |_: &str| -> Result<String, ()> { panic!("読み直した") };
         let load = |file: &str| Ok::<_, ()>(file.to_owned());
         loaded.follow(STANDARD, unused);
-        loaded.follow(LARGE, load);
-        assert_eq!(loaded.model, LARGE);
-        loaded.follow(LARGE, unused);
+        loaded.follow(LIGHT, load);
+        assert_eq!(loaded.model, LIGHT);
+        loaded.follow(LIGHT, unused);
         loaded.follow(STANDARD, |_| Err(()));
-        assert_eq!(loaded.model, LARGE);
+        assert_eq!(loaded.model, LIGHT);
         loaded.follow(STANDARD, unused);
     }
 }

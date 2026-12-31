@@ -92,10 +92,10 @@ mise install
    cargo run --release -- eval eval/public.jsonl
    ```
 
-   `--model`を付けると、僅差の候補を小型AIモデルで選び直す。`convert`でも使える。モデルは、小さい`xsmall`と大きい`small`の2つがある
+   `--model`を付けると、僅差の候補を小型AIモデルで選び直す。`convert`でも使える。モデルは、標準の`small`と、小さい`xsmall`の2つがある
 
    ```sh
-   cargo run --release -- eval --model data/zenz/zenz-v3.1-xsmall-Q5_K_M.gguf eval/public.jsonl
+   cargo run --release -- eval --model data/zenz/zenz-v3.1-small-Q5_K_M.gguf eval/public.jsonl
    ```
 
    変更の仕上げには、`--summary`を付けて`eval/holdout.jsonl`を測る。間違えた文は表示されない
@@ -131,7 +131,7 @@ PRと`main`では、GitHub Actions（[ci.yml](../.github/workflows/ci.yml)）が
 - 公開の文例の正解が減った
 - 1打鍵か候補を開く時間の、中央値か95%の値が、2割を超えて遅くなった（モデルの採点は揺れが大きいので、5割）。ただし、0.05ミリ秒以内の差は見逃す
 
-応答時間は`aun bench`で測ります。公開の文例を1打鍵ずつ打ち、キーを処理する時間をマイクロ秒で出します。画面に描く時間は含みません。手元で比べるときは、`scripts/compare.sh <変更前のフォルダー> <変更後のフォルダー>`を使います。
+モデルは、軽いxsmallで測ります。応答時間は`aun bench`で測ります。公開の文例を1打鍵ずつ打ち、キーを処理する時間をマイクロ秒で出します。画面に描く時間は含みません。手元で比べるときは、`scripts/compare.sh <変更前のフォルダー> <変更後のフォルダー>`を使います。
 
 辞書は配布元から取得し、リポジトリには入れません。日本語は[Mozc](https://github.com/google/mozc/tree/master/src/data/dictionary_oss)、英語は[SCOWL](https://github.com/en-wl/wordlist)のデータです。SCOWLにない技術用語や製品名は、[`src/technical-words.txt`](../src/technical-words.txt)に1行に1つ、正しい大文字と小文字で足し、`aun prepare`で辞書を作り直します。ふつうの英単語でもある名前には、`Slack?`のように`?`を付けます。付けると、打ったとおりの綴りを先に出します。
 
@@ -166,7 +166,7 @@ PRと`main`では、GitHub Actions（[ci.yml](../.github/workflows/ci.yml)）が
 
 本体のDLLは、同じフォルダーの`aun.dict`と`meanings.tsv`を読みます。`aun.dict`がなければ、すべてのキーをアプリに渡します。`meanings.tsv`がなければ、候補の意味を出しません。
 
-小型AIモデルのプログラム（`aun_model.exe`）も、一緒に`target/release/`にできます。同じフォルダーの`model.gguf`（xsmall）を読み、終わらせるまで動き続けます。`model-small.gguf`（small）は、[選んだとき](windows-trial.md#モデルを選ぶ)だけ読みます。
+小型AIモデルのプログラム（`aun_model.exe`）も、一緒に`target/release/`にできます。同じフォルダーの`model-small.gguf`（small）を読み、終わらせるまで動き続けます。`model.gguf`（xsmall）は、[選んだとき](windows-trial.md#モデルを選ぶ)だけ使います。
 
 Visual C++のランタイムが入っていないPCでも読み込めるように、ランタイムをDLLに含めます（[.cargo/config.toml](../.cargo/config.toml)の`crt-static`）。環境変数`RUSTFLAGS`を使うとこの設定が無視され、DLLのビルドが止まります。
 
