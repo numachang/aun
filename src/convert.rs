@@ -4,7 +4,6 @@ use std::ops::Range;
 
 use crate::dictionary::{Dictionary, PosId, Prefix, Tables};
 use crate::meanings::Meanings;
-use crate::rescore::MAX_COST_GAP;
 use crate::romaji::{Kana, kana_at};
 use crate::sequences::{History, WordId};
 use crate::topic::{FirstPassWord, Topic};
@@ -22,7 +21,7 @@ const COMMA: PosId = 2658;
 
 const ENGLISH_BASE_COST: i32 = 4500;
 const ENGLISH_COST_PER_LEVEL: i32 = 50;
-const OTHER_CASE_COST: i32 = MAX_COST_GAP + 500;
+const OTHER_CASE_COST: i32 = 1500;
 const CAPITALIZED_ENDS_MID_SYLLABLE_COST: i32 = 3500;
 const CAPITALIZED_ENDS_SHORT_COST: i32 = 2500;
 const SHORT_CAPITALIZED_LEN: usize = 3;
@@ -412,9 +411,7 @@ impl<'a> Tables<'a> {
         for len in (1..=letters.min(MAX_ENGLISH_LEN)).chain(whole_run) {
             let word = &keys[start..start + len];
             let mut cost = self.english_cost(word);
-            if self.prefers_cased_spelling(word)
-                && !is_part_of_identifier_or_number(keys, start..start + len)
-            {
+            if self.prefers_cased_spelling(keys, start..start + len) {
                 cost += OTHER_CASE_COST;
             }
             if len < letters && starts_with_one_capital(word) {
@@ -460,10 +457,9 @@ impl<'a> Tables<'a> {
         level.is_some_and(|level| level <= COMMON_ENGLISH_LEVEL)
     }
 
-    fn prefers_cased_spelling(&self, typed: &str) -> bool {
-        self.english
-            .cased(typed)
-            .is_some_and(|name| name.precedes_typed)
+    fn prefers_cased_spelling(&self, keys: &str, word: Range<usize>) -> bool {
+        let name = self.english.cased(&keys[word.clone()]);
+        name.is_some_and(|name| name.precedes_typed) && !is_part_of_identifier_or_number(keys, word)
     }
 
     fn english_cost(&self, word: &str) -> i32 {
@@ -486,10 +482,10 @@ impl<'a> Tables<'a> {
             .filter(|&&extension| after.starts_with(extension))
             .max_by_key(|extension| extension.len())?;
         let len = name.len() + 1 + extension.len();
-        if self.prefers_cased_spelling(&rest[..len]) {
-            return None;
+        let mut cost = self.english_cost(name);
+        if self.prefers_cased_spelling(keys, start..start + len) {
+            cost = cost.max(self.english_cost(&rest[..len])) + OTHER_CASE_COST;
         }
-        let cost = self.english_cost(name);
         Some(Node::noun(start, len, &rest[..len], Kind::English, cost))
     }
 
@@ -1017,6 +1013,7 @@ mod tests {
                 "my_kafka_go。kafka-goを使う",
             ),
             ("kafka/s3wotsukau", "kafka/s3を使う"),
+            ("node.js/wotsukau", "node.js/を使う"),
             ("kafka", "kafka"),
             (
                 "go kafka node.js visual studio",
@@ -1028,14 +1025,15 @@ mod tests {
     }
 
     #[test]
-    fn the_other_spelling_of_a_name_is_a_distant_candidate() {
+    fn the_other_spelling_of_a_name_is_a_later_candidate() {
         for (keys, spellings) in [
             ("kafkawo", ["Kafkaを", "kafkaを"]),
             ("gowo", ["goを", "Goを"]),
+            ("node.jswo", ["Node.jsを", "node.jsを"]),
         ] {
             let found = converter(USE).candidates("", keys).unwrap();
             let cost = |text: &str| found.iter().find(|c| c.text() == text).unwrap().cost;
-            assert_eq!(cost(spellings[1]) - cost(spellings[0]), OTHER_CASE_COST);
+            assert!(cost(spellings[0]) < cost(spellings[1]), "{keys}");
         }
         let texts = candidate_texts(&converter(USE), "", "kafka");
         assert_eq!(texts.iter().filter(|&text| text == "kafka").count(), 1);
