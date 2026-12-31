@@ -181,6 +181,12 @@ impl Composer {
         if let Some(text) = &response.commit {
             self.remember(text);
         }
+        if let Key::Char(bracket) = key
+            && is_bracket(bracket)
+            && response.pass_key
+        {
+            self.remember(bracket.encode_utf8(&mut [0; 4]));
+        }
         response
     }
 
@@ -273,17 +279,24 @@ impl Composer {
 }
 
 fn start(converter: &Converter, context: impl FnOnce() -> String, key: Key) -> (State, Response) {
-    match key {
-        Key::Char(c) if starts_input(c) => {
-            let input = Input::new(converter, context(), c);
-            // 半角の括弧はアプリに渡し、閉じ括弧の補完などを妨げない。
-            if is_bracket(c) && input.text().is_ascii() {
-                return (State::Empty, PASSED);
-            }
-            (State::Typing(input), USED)
-        }
-        _ => (State::Empty, PASSED),
+    match first_input(converter, context, key) {
+        Some(input) => (State::Typing(input), USED),
+        None => (State::Empty, PASSED),
     }
+}
+
+/// `key`で始まる入力。アプリに渡すキーなら`None`。
+fn first_input(converter: &Converter, context: impl FnOnce() -> String, key: Key) -> Option<Input> {
+    let Key::Char(key) = key else {
+        return None;
+    };
+    if !starts_input(key) {
+        return None;
+    }
+    let input = Input::new(converter, context(), key);
+    // 半角の括弧はアプリに渡し、閉じ括弧の補完などを妨げない。
+    let passes = is_bracket(key) && input.text().is_ascii();
+    (!passes).then_some(input)
 }
 
 fn typing(converter: &Converter, mut input: Input, key: Key) -> (State, Response) {
@@ -382,13 +395,12 @@ fn append(converter: &Converter, mut input: Input, key: char) -> (State, Respons
 
 fn commit_and_start(converter: &Converter, input: Input, key: char) -> (State, Response) {
     let text = input.text();
-    if !starts_input(key) {
-        return (State::Empty, commit(text, true));
-    }
     // 確定する文字列は、まだアプリに書かれていない。
-    let context = recent(input.context + &text);
-    let next = Input::new(converter, context, key);
-    (State::Typing(next), commit(text, false))
+    let context = || recent(input.context + &text);
+    match first_input(converter, context, Key::Char(key)) {
+        Some(next) => (State::Typing(next), commit(text, false)),
+        None => (State::Empty, commit(text, true)),
+    }
 }
 
 fn commit(text: String, pass_key: bool) -> Response {
@@ -1045,9 +1057,22 @@ mod tests {
             assert_eq!(session.press(Key::Char('[')), response, "{context}");
             assert_eq!(session.shown(), shown);
         }
+        let mut chosen = session("git").then(&[Key::ShiftSpace]);
+        assert_eq!(chosen.press(Key::Char('[')), committed("git", true));
         let mut quote = session("[");
         assert_eq!(quote.press(Key::Enter), committed("「", false));
         assert_eq!(session("[kouen]").shown(), "「|公園|」");
+    }
+
+    #[test]
+    fn a_passed_bracket_is_remembered_when_the_app_shows_no_text() {
+        let mut session = session("git");
+        session.context = None;
+        assert_eq!(session.press(Key::Enter), committed("git", true));
+        assert_eq!(session.press(Key::Char('[')), PASSED);
+        let mut session = session.enter("kouen");
+        assert_eq!(session.press(Key::Enter), committed("公園", false));
+        assert_eq!(session.press(Key::Char(']')), PASSED);
     }
 
     #[test]
