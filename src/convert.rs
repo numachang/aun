@@ -697,8 +697,7 @@ fn keep_ascii_punctuation(segments: &mut [Segment]) {
 fn choose_brackets(context: &str, segments: &mut [Segment]) {
     let has = |kind| segments.iter().any(|segment| segment.kind == kind);
     let is_english = has(Kind::English) && !has(Kind::Japanese);
-    let line_start = context.rfind(char::is_control).map_or(0, |at| at + 1);
-    let mut line = context[line_start..].to_owned();
+    let mut line = (context.rsplit(char::is_control).next().unwrap_or_default()).to_owned();
     for segment in segments {
         if segment.kind == Kind::Symbol && matches!(segment.keys.as_str(), "[" | "]") {
             let opened = (segment.keys == "]")
@@ -1120,6 +1119,7 @@ mod tests {
             ("", "[", "「"),
             ("彼は", "[", "「"),
             ("foo = [\n", "[", "「"),
+            ("foo = [\u{85}", "[", "「"),
             ("", "[asa]", "「朝」"),
             ("", "asa[made]", "朝「made」"),
             ("彼は", "[made]", "「made」"),
