@@ -67,13 +67,13 @@ mise install
 
 打鍵列を渡すと変換結果を表示するコマンドです。[仕様](spec.md)のうち、日英の区切りとかな漢字変換をまとめて解く部分だけが動きます。学習は使いません。小型AIモデルは、`--model`を付けたときだけ使います。
 
-1. 辞書、語の並び、単語ベクトル、候補の意味、小型AIモデルを取得する。約1.2GBをダウンロードして、`data/`に約4.5GBを置く。展開に`xz`を使う（Git Bashには入っている。Macでは`brew install xz`）。WindowsではGit Bashで実行する
+1. 辞書、語の並び、単語ベクトル、候補の意味、小型AIモデルを取得する。約1.2GBをダウンロードして、`data/`に約4.5GBを置く。展開に`xz`と`bzip2`を使う（Git Bashには入っている。Macでは`xz`だけ`brew install xz`で入れる）。WindowsではGit Bashで実行する
 
    ```sh
    sh scripts/fetch-data.sh
    ```
 
-2. 取得した辞書、語の並び、単語ベクトルを、変換で使う約480MBのファイル（`data/aun.dict`）にまとめる。約30秒かかり、メモリを3.5GBほど使う。`convert`と`eval`は、小型AIモデルのほかはこのファイルだけを読む。候補の意味は、別の約4MBのファイル（`data/meanings.tsv`）にまとめる。最初に1回実行し、データを取得し直したときと、「辞書の形式の版が違う」と表示されたときに、もう一度実行する
+2. 取得した辞書、語の並び、単語ベクトルを、変換で使う約550MBのファイル（`data/aun.dict`）にまとめる。約30秒かかり、メモリを3.5GBほど使う。`convert`と`eval`は、小型AIモデルのほかはこのファイルだけを読む。候補の意味は、別の約4MBのファイル（`data/meanings.tsv`）にまとめる。最初に1回実行し、データを取得し直したときと、「辞書の形式の版が違う」と表示されたときに、もう一度実行する
 
    ```sh
    cargo run --release -- prepare
@@ -134,6 +134,11 @@ PRと`main`では、GitHub Actions（[ci.yml](../.github/workflows/ci.yml)）が
 モデルは、軽いxsmallで測ります。応答時間は`aun bench`で測ります。公開の文例を1打鍵ずつ打ち、キーを処理する時間をマイクロ秒で出します。画面に描く時間は含みません。手元で比べるときは、`scripts/compare.sh <変更前のフォルダー> <変更後のフォルダー>`を使います。
 
 辞書は配布元から取得し、リポジトリには入れません。日本語は[Mozc](https://github.com/google/mozc/tree/master/src/data/dictionary_oss)、英語は[SCOWL](https://github.com/en-wl/wordlist)のデータです。SCOWLにない技術用語や製品名は、[`src/technical-words.txt`](../src/technical-words.txt)に1行に1つ、正しい大文字と小文字で足し、`aun prepare`で辞書を作り直します。ふつうの英単語でもある名前には、`Slack?`のように`?`を付けます。付けると、打ったとおりの綴りを先に出します。
+
+Mozcにない人名と固有名詞は、次の2つ（どちらもApache-2.0）から足します。読みが短い語は、ふつうの言葉の邪魔になりやすいので足しません。
+
+- [mozcdic-ut-personal-names](https://github.com/utuhiro78/mozcdic-ut-personal-names): 人名。読みが3文字以上の語を足す。
+- [mozcdic-ut-sudachidict](https://github.com/utuhiro78/mozcdic-ut-sudachidict): [SudachiDict](https://github.com/WorksApplications/SudachiDict)をMozcの形式に変えたもの。読みが4文字以上の語を、コストを1000上げて足す。
 
 語の並びの頻度は、[日本語ウェブコーパス2010](https://www.s-yata.jp/corpus/nwc2010/ngrams/)の形態素N-gramのうち、頻度100以上の2語と3語の並びです。利用の条件はなく、二次配布も自由です。
 

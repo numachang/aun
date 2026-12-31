@@ -1,9 +1,10 @@
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::thread;
 
 use serde::{Deserialize, Serialize};
 
-use crate::convert::Conversion;
+use crate::convert::{Conversion, Segment};
 use crate::gguf::Gguf;
 use crate::gpt2::Gpt2;
 
@@ -14,6 +15,9 @@ const MAX_COST_GAP_WITH_SAME_LETTERS: i32 = 4000;
 const MAX_SCORED: usize = 20;
 /// 小さいモデルは、比べる候補が増えると間違いも増えるので、[`MAX_COST_GAP`]以内のこの数までにする。
 const MAX_SCORED_BY_SMALL_MODEL: usize = 5;
+/// モデルは人名をあまり知らず、辞書にある名前を、よくある別の名前に崩すことがある。
+const COST_PER_SPLIT_LONG_WORD: i32 = 6000;
+const LONG_READING_CHARS: usize = 5;
 const LARGE_MODEL_BLOCKS: usize = 12;
 const COST_PER_LOG_LIKELIHOOD: f64 = 1000.0;
 const CONTEXT_CHARS: usize = 40;
@@ -57,6 +61,17 @@ impl Comparison {
     pub fn new(context: &str, candidates: &[Conversion]) -> Option<(Self, Vec<usize>)> {
         let first = candidates.first()?;
         let first_letters = letters(&first.text());
+        let long_words: Vec<_> = words_with_key_ranges(first)
+            .filter(|(_, word)| is_long(word))
+            .map(|(keys, _)| keys)
+            .collect();
+        let split_cost = |candidate: &Conversion| {
+            let is_split = |long: &&Range<usize>| {
+                words_with_key_ranges(candidate)
+                    .any(|(keys, _)| long.start < keys.start && keys.start < long.end)
+            };
+            COST_PER_SPLIT_LONG_WORD * long_words.iter().filter(is_split).count() as i32
+        };
         let is_close = |candidate: &Conversion| {
             let gap = candidate.cost.saturating_sub(first.cost);
             gap <= MAX_COST_GAP
@@ -80,12 +95,31 @@ impl Comparison {
                         .map(|segment| segment.reading.as_str())
                         .collect(),
                     surface: candidates[at].text(),
-                    cost: candidates[at].cost,
+                    cost: (candidates[at].cost).saturating_add(split_cost(&candidates[at])),
                 })
                 .collect(),
         };
         Some((comparison, close))
     }
+}
+
+fn words_with_key_ranges(
+    conversion: &Conversion,
+) -> impl Iterator<Item = (Range<usize>, &Segment)> {
+    let mut end = 0;
+    conversion.segments.iter().map(move |segment| {
+        let start = end;
+        end += segment.keys.len();
+        (start..end, segment)
+    })
+}
+
+fn is_long(word: &Segment) -> bool {
+    word.reading.chars().count() >= LONG_READING_CHARS && word.surface.contains(is_kanji)
+}
+
+fn is_kanji(c: char) -> bool {
+    matches!(c, '一'..='鿿' | '々')
 }
 
 fn ignoring_case_and_spaces(text: &str) -> String {
@@ -139,7 +173,7 @@ impl Rescorer {
             return None;
         }
         let sequences: Vec<_> = (candidates.iter())
-            .map(|candidate| self.sequence(&comparison.context, candidate))
+            .map(|(_, candidate)| self.sequence(&comparison.context, candidate))
             .collect();
         let readable =
             |(tokens, _): &(Vec<u32>, usize)| tokens.len() <= self.model.context_length();
@@ -149,23 +183,23 @@ impl Rescorer {
         let scores = self.model.log_likelihoods(&sequences);
         (candidates.iter())
             .zip(scores)
-            .enumerate()
-            .min_by_key(|(_, (candidate, score))| {
+            .min_by_key(|((_, candidate), score)| {
                 let likelihood = (score * COST_PER_LOG_LIKELIHOOD).round() as i64;
                 i64::from(candidate.cost).saturating_sub(likelihood)
             })
-            .map(|(at, _)| at)
+            .map(|((at, _), _)| *at)
     }
 
-    /// `candidates`は、1位から順にコストの小さい順に並ぶ。
-    fn comparable<'a>(&self, candidates: &'a [Close]) -> &'a [Close] {
+    fn comparable<'a>(&self, candidates: &'a [Close]) -> Vec<(usize, &'a Close)> {
+        let numbered = candidates.iter().enumerate();
         if self.model.block_count() >= LARGE_MODEL_BLOCKS {
-            return candidates;
+            return numbered.collect();
         }
-        let close =
-            |candidate: &&Close| candidate.cost.saturating_sub(candidates[0].cost) <= MAX_COST_GAP;
-        let count = candidates.iter().take_while(close).count();
-        &candidates[..count.min(MAX_SCORED_BY_SMALL_MODEL)]
+        let limit = candidates[0].cost.saturating_add(MAX_COST_GAP);
+        numbered
+            .filter(|(_, candidate)| candidate.cost <= limit)
+            .take(MAX_SCORED_BY_SMALL_MODEL)
+            .collect()
     }
 
     fn sequence(&self, context: &str, candidate: &Close) -> (Vec<u32>, usize) {
@@ -279,7 +313,7 @@ fn byte_symbol(byte: u8) -> char {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::convert::{Kind, Segment};
+    use crate::convert::Kind;
     use crate::gguf::build::Builder;
     use crate::gpt2::build::{Shape, model};
 
@@ -399,6 +433,46 @@ mod tests {
         let weak = self::rescorer(&[("橋", 1.0), ("箸", 1.5)]);
         assert_eq!(chosen(&weak, &[("橋", 3000), ("箸", 3400)]), "箸");
         assert_eq!(chosen(&weak, &[("橋", 3000), ("箸", 3600)]), "橋");
+    }
+
+    #[test]
+    fn a_long_word_is_not_easily_split_into_a_likelier_name() {
+        let word = |keys: &str, reading: &str, surface: &str| Segment {
+            keys: keys.to_owned(),
+            reading: reading.to_owned(),
+            surface: surface.to_owned(),
+            kind: Kind::Japanese,
+        };
+        let pick = |rescorer: &Rescorer, segments: Vec<Segment>, split: Vec<Segment>| {
+            let candidate = |segments, cost| Conversion { segments, cost };
+            rescorer.choose("", &[candidate(segments, 3000), candidate(split, 3500)])
+        };
+        let kazumasa = vec![word("ishikawakazumasa", "いしかわかずまさ", "石川数正")];
+        let split_name = vec![
+            word("ishikawa", "いしかわ", "石川"),
+            word("kazumasa", "かずまさ", "和正"),
+        ];
+        let likes = [("数", 0.0), ("和", 5.0)];
+        assert_eq!(
+            pick(
+                &large_rescorer(&likes),
+                kazumasa.clone(),
+                split_name.clone()
+            ),
+            Some(0)
+        );
+        assert_eq!(
+            pick(
+                &large_rescorer(&[("数", 0.0), ("和", 9.0)]),
+                kazumasa,
+                split_name
+            ),
+            Some(1)
+        );
+        let short = vec![word("hashiwo", "はしを", "橋を")];
+        let split = vec![word("hashi", "はし", "箸"), word("wo", "を", "を")];
+        let likes = [("橋", 0.0), ("箸", 5.0)];
+        assert_eq!(pick(&large_rescorer(&likes), short, split), Some(1));
     }
 
     #[test]

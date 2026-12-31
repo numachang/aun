@@ -1,3 +1,4 @@
+mod extra_words;
 mod meaning_sources;
 
 use std::collections::BTreeMap;
@@ -45,6 +46,9 @@ const TECHNICAL_WORDS: &str = include_str!("technical-words.txt");
 const BENCH_ROUNDS: usize = 3;
 
 const VECTOR_TEXT: &str = "chive/chive-1.3-mc90.txt";
+// Mozcの`id.def`の番号。
+const NOUN: u16 = 1851;
+const PROPER_NOUN: u16 = 1920;
 const DICTIONARY_FILE: &str = "aun.dict";
 const MEANINGS_FILE: &str = "meanings.tsv";
 
@@ -406,6 +410,26 @@ fn prepare(data: &Path) -> Result<(), Error> {
     for index in 0..10 {
         words += &read(&data.join(format!("mozc/dictionary{index:02}.txt")))?;
     }
+    let names = read(&data.join("names/personal-names.txt"))?;
+    let sudachi = read(&data.join("names/sudachidict.txt"))?;
+    let extra = extra_words::missing_from(
+        &words,
+        &[
+            extra_words::List {
+                text: &names,
+                assigned_part_of_speech: PROPER_NOUN,
+                cost_penalty: 0,
+                min_reading_chars: 3,
+            },
+            extra_words::List {
+                text: &sudachi,
+                assigned_part_of_speech: NOUN,
+                cost_penalty: 1000,
+                min_reading_chars: 4,
+            },
+        ],
+    );
+    let all_words = format!("{words}{extra}");
     let connections = read(&data.join("mozc/connection_single_column.txt"))?;
     let english = read_english(&data.join("scowl/final"))?;
     let pairs = read(&data.join("nwc/2gm"))?;
@@ -416,7 +440,7 @@ fn prepare(data: &Path) -> Result<(), Error> {
         BufReader::new(fs::File::open(&source).map_err(|error| missing(&source, &error))?);
 
     let sources = Sources {
-        words: &words,
+        words: &all_words,
         connections: &connections,
         english: &english,
         names: TECHNICAL_WORDS,
