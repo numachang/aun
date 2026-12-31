@@ -892,6 +892,9 @@ mod tests {
             "tanaka+work@example.co.jp",
             "https://example.com/sake",
             "https://example.com/sake?q=tanaka&n=1",
+            "https://example.com/?names[]=tanaka",
+            "https://[::1]/sake?names[0]=tanaka",
+            "$HOME/src/tanaka/main.rs",
             "src/tanaka/main.rs",
             r"C:\src\tanaka\main.rs",
             "@tanaka $sake /make",
@@ -903,6 +906,14 @@ mod tests {
         }
         assert_eq!(text(&converter, "", "@tanaka desu."), "@tanaka です。");
         assert_eq!(text(&converter, "", "@tanaka,desu."), "@tanaka、です。");
+        assert_eq!(
+            text(&converter, "$", "HOME/src/tanaka/main.rs"),
+            "HOME/src/tanaka/main.rs"
+        );
+        assert_eq!(
+            text(&converter, "", "(https://example.com/?names[]=tanaka)desu."),
+            "(https://example.com/?names[]=tanaka)です。"
+        );
     }
 
     #[test]
