@@ -472,21 +472,12 @@ impl<'a> Tables<'a> {
             };
             let end = at + key_count;
             nodes.extend(self.japanese.exact_words(&prefix).map(|word| Node {
-                start,
-                end,
                 left: word.left,
                 right: word.right,
-                cost: word.cost,
-                surface: word.surface,
                 reading: word.reading,
-                kind: Kind::Japanese,
                 from_dictionary: true,
                 word: word.id,
-                topic_discount: 0,
-                learned_discount: 0,
-                after_wall: false,
-                is_recased: false,
-                follows_japanese: None,
+                ..Node::noun(start, end - start, word.surface, Kind::Japanese, word.cost)
             }));
             self.push_japanese(kana, start, end, &prefix, nodes);
         }
@@ -1095,21 +1086,9 @@ fn non_letter(keys: &str, start: usize) -> Option<Node<'_>> {
     };
     let len = if pos == NUMBER { surface.len() } else { 1 };
     Some(Node {
-        start,
-        end: start + len,
         left: pos,
         right: pos,
-        cost: 0,
-        surface,
-        reading: surface,
-        kind,
-        from_dictionary: false,
-        word: None,
-        topic_discount: 0,
-        learned_discount: 0,
-        after_wall: false,
-        is_recased: false,
-        follows_japanese: None,
+        ..Node::noun(start, len, surface, kind, 0)
     })
 }
 
