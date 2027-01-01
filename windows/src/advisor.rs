@@ -6,11 +6,11 @@ use std::sync::{Arc, OnceLock, Weak};
 use std::thread;
 use std::time::Duration;
 
-use aun::{Comparison, Conversion, Converter, Lesson, Question};
+use aun::{Comparison, Conversion, Converter, Question};
 
 use crate::guard::catch;
-use crate::model::{Connection, Request};
-use crate::retyping::{self, Retyped};
+use crate::model::{Connection, Notice};
+use crate::retyping;
 
 pub trait Model: Send + Sync {
     /// `None`なら、辞書の変換のままにする。
@@ -19,11 +19,8 @@ pub trait Model: Send + Sync {
     /// 入力が始まったときに呼ぶ。直前の文章が`context`の問いに、あとで速く答えられるようにする。
     fn prepare(&self, _context: &str) {}
 
-    /// 使う人が直したことを、ほかのアプリにも伝わるように残す。
-    fn learn(&self, _lessons: Vec<Lesson>) {}
-
-    /// 使う人が選んでいれば、打ち直した入力を残す。
-    fn record(&self, _retyped: Retyped) {}
+    /// 通知の中身を残す。
+    fn notify(&self, _notice: Notice) {}
 }
 
 pub struct InstalledModel {
@@ -38,27 +35,23 @@ impl Model for InstalledModel {
         let connection = Connection::open(&self.pipe, &self.folder)?;
         let mut candidates = question.candidates(converter);
         let (comparison, close) = Comparison::new(&question.context, &candidates)?;
-        let chosen = *close.get(connection.ask(&Request::Choose(comparison))?)?;
+        let chosen = *close.get(connection.choose(comparison)?)?;
         Some(candidates.swap_remove(chosen))
     }
 
     fn prepare(&self, context: &str) {
         if let Some(connection) = Connection::open(&self.pipe, &self.folder) {
-            connection.ask(&Request::Choose(Comparison::without_candidates(context)));
+            connection.choose(Comparison::without_candidates(context));
         }
     }
 
-    fn learn(&self, lessons: Vec<Lesson>) {
-        if let Some(connection) = Connection::open(&self.pipe, &self.folder) {
-            connection.ask(&Request::Learn(lessons));
-        }
-    }
-
-    fn record(&self, retyped: Retyped) {
-        if retyping::is_on()
-            && let Some(connection) = Connection::open(&self.pipe, &self.folder)
-        {
-            connection.ask(&Request::Record(retyped));
+    fn notify(&self, notice: Notice) {
+        let is_allowed = match notice {
+            Notice::Learn(_) => true,
+            Notice::Record(_) => retyping::is_on(),
+        };
+        if is_allowed && let Some(connection) = Connection::open(&self.pipe, &self.folder) {
+            connection.notify(notice);
         }
     }
 }
@@ -70,8 +63,7 @@ pub struct Advisor {
 
 enum Job {
     Prepare(String),
-    Learn(Vec<Lesson>),
-    Record(Retyped),
+    Notify(Notice),
     Answer {
         converter: &'static Converter,
         question: Question,
@@ -118,12 +110,8 @@ impl Advisor {
         self.send(Job::Prepare(context));
     }
 
-    pub fn learn(&self, lessons: Vec<Lesson>) {
-        self.send(Job::Learn(lessons));
-    }
-
-    pub fn record(&self, retyped: Retyped) {
-        self.send(Job::Record(retyped));
+    pub fn notify(&self, notice: Notice) {
+        self.send(Job::Notify(notice));
     }
 
     fn send(&self, job: Job) {
@@ -138,8 +126,7 @@ impl Advisor {
             for job in jobs {
                 match job {
                     Job::Prepare(context) => catch((), || model.prepare(&context)),
-                    Job::Learn(lessons) => catch((), || model.learn(lessons)),
-                    Job::Record(retyped) => catch((), || model.record(retyped)),
+                    Job::Notify(notice) => catch((), || model.notify(notice)),
                     Job::Answer {
                         converter,
                         question,
