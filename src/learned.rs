@@ -6,9 +6,17 @@ use serde::{Deserialize, Serialize};
 use crate::convert::{Kind, Segment};
 use crate::topic::is_hiragana;
 
-const MIN_READING_CHARS: usize = 2;
 const MAX_READING_CHARS: usize = 16;
 const MAX_SITE_KEYS: usize = 24;
+const SYMBOL_COMES_FIRST_STREAK: u8 = 2;
+
+fn is_single_char(reading: &str) -> bool {
+    reading.chars().count() == 1
+}
+
+fn is_kana(c: char) -> bool {
+    is_hiragana(c) || matches!(c, 'ァ'..='ヺ')
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 struct Word {
@@ -41,7 +49,13 @@ enum Change {
 pub struct Learned {
     japanese: BTreeMap<String, Choices>,
     english: BTreeMap<String, Choices>,
-    symbols: BTreeMap<String, String>,
+    symbols: BTreeMap<String, ChosenSymbol>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct ChosenSymbol {
+    latest: String,
+    streak: u8,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -62,6 +76,14 @@ pub(crate) struct Choice<'a> {
     pub strength: Strength,
 }
 
+impl Choices {
+    fn at_site(&self, keys: &str, at: &Range<usize>) -> Option<&String> {
+        let mut newest_first = self.sites.iter().rev();
+        let (_, surface) = newest_first.find(|(site, _)| site.matches(keys, at))?;
+        Some(surface)
+    }
+}
+
 impl Word {
     fn joined(words: &[Segment]) -> Option<Self> {
         let kind = words.first()?.kind;
@@ -78,9 +100,11 @@ impl Word {
 
     fn is_sound(&self) -> bool {
         let is_letters = |text: &str| !text.is_empty() && text.chars().all(|c| c.is_alphabetic());
-        (MIN_READING_CHARS..=MAX_READING_CHARS).contains(&self.reading.chars().count())
+        self.reading.chars().count() <= MAX_READING_CHARS
             && is_letters(&self.reading)
             && is_letters(&self.surface)
+            && (!is_single_char(&self.reading)
+                || self.kind == Kind::Japanese && !self.surface.chars().all(is_kana))
     }
 }
 
@@ -142,22 +166,39 @@ impl Learned {
     pub(crate) fn has_symbol(&self, reading: &str, symbol: &str) -> bool {
         self.symbols
             .get(reading)
-            .is_some_and(|chosen| chosen == symbol)
+            .is_some_and(|chosen| chosen.latest == symbol)
+    }
+
+    pub(crate) fn first_symbol(&self, reading: &str) -> Option<&str> {
+        let chosen = self.symbols.get(reading)?;
+        let comes_first = chosen.streak >= SYMBOL_COMES_FIRST_STREAK && !is_single_char(reading);
+        comes_first.then_some(&chosen.latest)
     }
 
     pub fn apply(&mut self, lesson: Lesson) {
         match lesson.0 {
             Change::Symbol(word) => {
-                self.symbols.insert(word.reading, word.surface);
+                let chosen = self.symbols.entry(word.reading).or_default();
+                if chosen.latest != word.surface {
+                    chosen.latest = word.surface;
+                    chosen.streak = 0;
+                }
+                chosen.streak = chosen.streak.saturating_add(1);
             }
             Change::Learn { word, .. } | Change::Forget(word) if !word.is_sound() => {}
             Change::Learn { word, sites } => {
+                if let Some(symbol) = self.symbols.get_mut(&word.reading) {
+                    symbol.streak = 0;
+                }
+                let adds_to_streak = !is_single_char(&word.reading);
                 let choices = self.words_mut(word.kind).entry(word.reading).or_default();
                 if choices.latest != word.surface {
                     choices.latest.clone_from(&word.surface);
                     choices.streak = 0;
                 }
-                choices.streak = choices.streak.saturating_add(1);
+                if adds_to_streak {
+                    choices.streak = choices.streak.saturating_add(1);
+                }
                 choices.sites.retain(|(known, _)| !sites.contains(known));
                 let sites = sites.into_iter();
                 choices
@@ -206,10 +247,11 @@ impl Learned {
         at: &Range<usize>,
     ) -> Option<Choice<'_>> {
         let (reading, choices) = self.words(kind).get_key_value(reading)?;
-        let mut newest_first = choices.sites.iter().rev();
-        let here = newest_first.find(|(site, _)| site.matches(keys, at));
-        let (surface, strength) = match here {
-            Some((_, surface)) => (surface, Strength::SameSite),
+        if is_single_char(reading) {
+            return None;
+        }
+        let (surface, strength) = match choices.at_site(keys, at) {
+            Some(surface) => (surface, Strength::SameSite),
             None if choices.streak == 0 => return None,
             None => (&choices.latest, Strength::Streak(choices.streak)),
         };
@@ -218,6 +260,18 @@ impl Learned {
             surface,
             strength,
         })
+    }
+
+    pub(crate) fn single_char_word(
+        &self,
+        kind: Kind,
+        reading: &str,
+        keys: &str,
+        at: &Range<usize>,
+    ) -> Option<&str> {
+        let choices = self.words(kind).get(reading)?;
+        let surface = choices.at_site(keys, at)?;
+        is_single_char(reading).then_some(surface)
     }
 
     fn words(&self, kind: Kind) -> &BTreeMap<String, Choices> {

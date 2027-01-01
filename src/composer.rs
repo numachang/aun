@@ -2,7 +2,9 @@ use std::collections::BTreeSet;
 use std::mem;
 use std::ops::Range;
 
-use crate::convert::{Conversion, Converter, Fixed, Kind, Segment, is_bracket, wide_symbol};
+use crate::convert::{
+    Conversion, Converter, Fixed, Kind, LINE_BREAKS, Segment, is_bracket, wide_symbol,
+};
 use crate::form::{Form, cases, numerals};
 use crate::learned::Lesson;
 use crate::romaji::{kana_ends, keep_last_tsu, read, without_last_kana};
@@ -116,9 +118,14 @@ enum State {
     Choosing(Input, Choice),
 }
 
+struct Before {
+    context: String,
+    is_known_line_start: bool,
+}
+
 struct Input {
     keys: String,
-    context: String,
+    before: Before,
     fixed: Vec<Fixed>,
     /// [`Question`]の答えのうち、辞書の変換と違うところ。続きを打っても残す。
     advice: Vec<Fixed>,
@@ -130,6 +137,26 @@ struct Phrase {
     keys: Range<usize>,
     words: Vec<Segment>,
     text: String,
+}
+
+impl Before {
+    fn text(text: String) -> Self {
+        Self {
+            is_known_line_start: text.chars().next_back().is_none_or(is_line_break),
+            context: recent(text),
+        }
+    }
+
+    fn remembered(committed: &str) -> Self {
+        Self {
+            context: committed.to_owned(),
+            is_known_line_start: false,
+        }
+    }
+}
+
+fn is_line_break(c: char) -> bool {
+    LINE_BREAKS.contains(&c)
 }
 
 impl Phrase {
@@ -180,8 +207,9 @@ impl Composer {
     ) -> Response {
         let (state, response) = match mem::take(&mut self.state) {
             State::Empty => {
-                let context = || recent(context().unwrap_or_else(|| self.committed.clone()));
-                start(converter, context, key)
+                let before =
+                    || context().map_or_else(|| Before::remembered(&self.committed), Before::text);
+                start(converter, before, key)
             }
             State::Typing(input) => typing(converter, input, key),
             State::Choosing(input, choice) => choosing(converter, input, choice, key),
@@ -229,7 +257,7 @@ impl Composer {
     pub fn question(&self) -> Option<Question> {
         match &self.state {
             State::Typing(input) if !input.is_answered => Some(Question {
-                context: input.context.clone(),
+                context: input.before.context.clone(),
                 keys: input.keys.clone(),
                 fixed: input.fixed.clone(),
             }),
@@ -287,9 +315,9 @@ impl Composer {
     }
 }
 
-fn start(converter: &Converter, context: impl FnOnce() -> String, key: Key) -> (State, Response) {
+fn start(converter: &Converter, before: impl FnOnce() -> Before, key: Key) -> (State, Response) {
     let input = match key {
-        Key::Char(key) if starts_input(key) => first_input(converter, context, key),
+        Key::Char(key) if starts_input(key) => first_input(converter, before, key),
         _ => None,
     };
     match input {
@@ -299,12 +327,8 @@ fn start(converter: &Converter, context: impl FnOnce() -> String, key: Key) -> (
 }
 
 /// `key`で始まる入力。アプリに渡すキーなら`None`。
-fn first_input(
-    converter: &Converter,
-    context: impl FnOnce() -> String,
-    key: char,
-) -> Option<Input> {
-    let input = Input::new(converter, context(), key);
+fn first_input(converter: &Converter, before: impl FnOnce() -> Before, key: char) -> Option<Input> {
+    let input = Input::new(converter, before(), key);
     // 半角の記号はアプリに渡し、閉じ括弧の補完などを妨げない。
     let passes = wide_symbol(key).is_some() && input.text().is_ascii();
     (!passes).then_some(input)
@@ -404,9 +428,9 @@ fn commit_and_start(converter: &Converter, input: Input, key: char) -> (State, R
     let text = input.text();
     let lessons = input.lessons(converter);
     // 確定する文字列は、まだアプリに書かれていない。
-    let context = || recent(input.context + &text);
+    let before = || Before::text(input.before.context + &text);
     let continues = starts_input(key) || wide_symbol(key).is_some();
-    let next = continues.then(|| first_input(converter, context, key));
+    let next = continues.then(|| first_input(converter, before, key));
     match next.flatten() {
         Some(next) => (State::Typing(next), commit(text, lessons, false)),
         None => (State::Empty, commit(text, lessons, true)),
@@ -486,10 +510,10 @@ impl Choice {
 }
 
 impl Input {
-    fn new(converter: &Converter, context: String, key: char) -> Self {
+    fn new(converter: &Converter, before: Before, key: char) -> Self {
         let mut input = Self {
             keys: key.to_string(),
-            context,
+            before,
             fixed: Vec::new(),
             advice: Vec::new(),
             is_answered: false,
@@ -514,20 +538,46 @@ impl Input {
     }
 
     fn solve_as_is(&mut self, converter: &Converter) {
-        let conversion = converter
-            .convert_fixed(&self.context, &self.keys, &self.fixed)
-            .expect("打鍵には、表示できるASCIIしか入れない");
         self.is_answered = false;
-        let words = with_advice(conversion.segments, &self.advice, &self.fixed);
+        let words = if self.fixed.is_empty() {
+            self.convert_without_fixes(converter)
+        } else {
+            self.convert(converter, &self.fixed)
+        };
         self.phrases = group(words, &self.fixed);
+    }
+
+    fn convert_without_fixes(&self, converter: &Converter) -> Vec<Segment> {
+        self.first_symbol(converter)
+            .map_or_else(|| self.convert(converter, &[]), |symbol| vec![symbol])
+    }
+
+    fn convert(&self, converter: &Converter, fixed: &[Fixed]) -> Vec<Segment> {
+        let conversion = converter
+            .convert_fixed(&self.before.context, &self.keys, fixed)
+            .expect("打鍵には、表示できるASCIIしか入れない");
+        with_advice(conversion.segments, &self.advice, fixed)
+    }
+
+    fn first_symbol(&self, converter: &Converter) -> Option<Segment> {
+        if !self.before.is_known_line_start {
+            return None;
+        }
+        let reading = read(&self.keys)?;
+        let learned = converter.learned();
+        let symbol = learned.first_symbol(&reading)?;
+        (converter.symbols(&reading).contains(&symbol)).then(|| Segment {
+            keys: self.keys.clone(),
+            surface: symbol.to_owned(),
+            reading,
+            kind: Kind::Japanese,
+        })
     }
 
     fn advise(&mut self, converter: &Converter, answer: Option<&Conversion>) {
         self.advice.clear();
         if let Some(answer) = answer {
-            self.solve_as_is(converter);
-            let words = self.phrases.iter().flat_map(|phrase| &phrase.words);
-            self.advice = differences(&words.cloned().collect::<Vec<_>>(), &answer.segments);
+            self.advice = differences(&self.convert(converter, &self.fixed), &answer.segments);
         }
         self.solve(converter);
         self.is_answered = true;
@@ -545,9 +595,7 @@ impl Input {
         if self.fixed.is_empty() {
             return Vec::new();
         }
-        let untouched = converter.convert_fixed(&self.context, &self.keys, &[]);
-        let untouched = untouched.expect("打鍵には、表示できるASCIIしか入れない");
-        let untouched = with_advice(untouched.segments, &self.advice, &[]);
+        let untouched = self.convert_without_fixes(converter);
         let phrases = self.phrases.iter();
         let words: Vec<_> = phrases.flat_map(|phrase| phrase.words.clone()).collect();
         let (old, new) = (spans(&untouched), spans(&words));
@@ -804,7 +852,7 @@ impl Input {
             })
             .collect();
         let conversions = converter
-            .candidates_fixed(&self.context, &self.keys, &others_as_shown)
+            .candidates_fixed(&self.before.context, &self.keys, &others_as_shown)
             .expect("打鍵には、表示できるASCIIしか入れない");
         let hiragana = self.kana(at);
         let in_katakana = hiragana.clone().map(|word| Segment {
@@ -851,6 +899,7 @@ impl Input {
             )
             .filter_map(&mut unseen)
             .collect();
+        let shows_symbol = symbols.iter().any(|symbol| symbol.surface == phrase.text);
         let mut symbols: Vec<_> = (symbols.into_iter().map(|word| vec![word]))
             .filter_map(&mut unseen)
             .collect();
@@ -863,6 +912,7 @@ impl Input {
             let mut first = symbols.iter().take(CANDIDATES_PER_PAGE);
             first.position(|symbol| COMMON_SYMBOLS.contains(&symbol.text.as_str()))
         });
+        let front = front.filter(|_| !shows_symbol);
         if let Some(front) = front {
             candidates.insert(1, symbols.remove(front));
         }
@@ -1476,6 +1526,69 @@ mod tests {
         assert_eq!(session.list().unwrap().0[..3], ["公園", "⇢", "講演"]);
     }
 
+    fn arrow_at(context: Option<&str>, times: usize) -> Session {
+        let words = WORDS.replace(' ', "\t");
+        let sources = Sources {
+            words: &words,
+            symbols: "\n記号\t⇒\tこうえん\t\n記号\t→\tこうえん\t",
+            ..EMPTY
+        };
+        let mut session = Session::with(Converter::new(open(sources, NO_VECTORS)));
+        session.context = Some("前の文。".to_owned());
+        for _ in 0..times {
+            let open = session.enter("kouen").then(&[Key::Space]);
+            session = open.choose("[→]").learn();
+        }
+        session.context = context.map(str::to_owned);
+        session
+    }
+
+    #[test]
+    fn a_symbol_chosen_twice_comes_first_at_the_start_of_a_line() {
+        for (context, times, shown) in [
+            (Some(""), 2, "→"),
+            (Some("引用した文\n"), 2, "→"),
+            (Some("引用した文\r"), 2, "→"),
+            (Some(""), 1, "公園"),
+            (Some("文の途中の"), 2, "公園"),
+            (None, 2, "公園"),
+        ] {
+            let session = arrow_at(context, times).enter("kouen");
+            assert_eq!(session.shown(), shown, "{context:?} {times}");
+        }
+        let longer = arrow_at(Some(""), 2).enter("kouende");
+        assert_eq!(longer.shown(), "公園で");
+    }
+
+    #[test]
+    fn a_symbol_shown_first_keeps_the_words_next_in_the_list() {
+        let open = arrow_at(Some(""), 2).enter("kouen").then(&[Key::Space]);
+        assert_eq!(open.shown(), "[→]");
+        assert_eq!(open.list().unwrap().0[..3], ["→", "公園", "講演"]);
+    }
+
+    #[test]
+    fn a_symbol_shown_first_stays_when_the_model_answers() {
+        let mut session = arrow_at(Some(""), 2).enter("kouen");
+        let question = session.composer.question().unwrap();
+        let answer = &question.candidates(&session.converter)[1];
+        (session.composer).answer(&session.converter, &question, Some(answer));
+        assert_eq!(session.shown(), "→");
+    }
+
+    #[test]
+    fn choosing_a_word_over_the_symbol_brings_the_word_back() {
+        let open = arrow_at(Some(""), 2).enter("kouen").then(&[Key::Space]);
+        let session = open.choose("[公園]").learn().enter("kouen");
+        assert_eq!(session.shown(), "公園");
+    }
+
+    #[test]
+    fn accepting_the_symbol_shown_first_teaches_nothing() {
+        let mut session = arrow_at(Some(""), 2).enter("kouen");
+        assert_eq!(session.press(Key::Enter), committed("→", false));
+    }
+
     #[test]
     fn symbols_beyond_the_first_page_come_after_every_conversion() {
         let (session, arrows) = arrows(20);
@@ -1837,7 +1950,23 @@ mod tests {
     }
 
     #[test]
-    fn numbers_one_kana_and_long_text_are_not_learned() {
+    fn a_word_of_one_kana_is_learned_only_in_the_same_place() {
+        let words = "へんこう 1 1 100 変更\nもじ 1 1 100 文字\nご 1 1 100 語\nご 1 1 2000 後\n\
+                     ごと 1 1 50 ごと\nを 1 1 0 を\nと 1 1 0 と";
+        let session = Session::with(converter_with(words, "", NO_VECTORS)).enter("henkougo");
+        assert_eq!(session.shown(), "変更|語");
+        let session = session.then(&[Key::Left, Key::Space]);
+        let session = session.choose("変更|[後]").learn();
+        let (session, shown) = session.retyped("henkougowo");
+        assert_eq!(shown, "変更|後を");
+        let (session, shown) = session.retyped("henkougoto");
+        assert_eq!(shown, "変更ごと");
+        let (_, shown) = session.retyped("mojigo");
+        assert_eq!(shown, "文字|語");
+    }
+
+    #[test]
+    fn numbers_one_kana_left_as_kana_and_long_text_are_not_learned() {
         let katakana = &[Key::To(Form::Katakana)];
         let long = "kouen".repeat(5);
         for (keys, changes) in [

@@ -155,6 +155,7 @@ Remove-Item "$env:LOCALAPPDATA\aun\learned.jsonl"
 | 打つ | `kesaPRwomergeshita.`と打って、Enter | 変換され、Enterで確定する |
 | 打鍵の表示 | `kesa`と、1文字ずつ打つ | 入力のすぐ下に、打ったローマ字が出る。`ke`では「け」のまま、`kesa`で「今朝」になる |
 | 記号 | `ue`と打ち、Spaceで一覧を開く | 2番目に「↑」がある |
+| 行の頭の記号 | 行の頭で`migi`を「→」に直して確定するのを、2回くり返す。次の行の頭と、文の途中で`migi`と打つ | 行の頭では始めから「→」、文の途中では「右」になる |
 | 数字 | `1`と打ち、Spaceを2回 | 「①」が選ばれる。続けてSpaceを押すと「１」「一」「Ⅰ」などに変わる |
 | 選ぶ | `kouen`と打ち、Spaceと数字キーで選ぶ | 候補の窓が文字の近くに出て、選んだ候補に変わる |
 | 名前 | `snowflakewotsukau`、`Metawotsukau`と打つ | 「Snowflakeを使う」「Metaを使う」になる |

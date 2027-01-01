@@ -11,7 +11,7 @@ use crate::learned::{Choice, Learned, Lesson, Strength};
 use crate::meanings::Meanings;
 use crate::romaji::{Kana, kana_at};
 use crate::sequences::{History, WordId};
-use crate::topic::{FirstPassWord, Topic};
+use crate::topic::{FirstPassWord, Topic, is_hiragana};
 
 // Mozcの`id.def`の番号。
 const SENTENCE_EDGE: PosId = 0;
@@ -331,7 +331,8 @@ impl<'a> Tables<'a> {
         }
         let mut nodes = self.nodes(keys, &Limits::new(fixed), learned);
         let first = self.shortest_path(context, keys, &nodes);
-        let best = if self.discount_by_topic(context, keys, &first, &mut nodes) {
+        let is_replaced = favor_instead_of_words(learned, keys, &first, &mut nodes);
+        let best = if self.discount_by_topic(context, keys, &first, &mut nodes) || is_replaced {
             self.shortest_path(context, keys, &nodes)
         } else {
             first
@@ -734,6 +735,37 @@ fn favor<'a>(
     }
 }
 
+/// 「変更｜語」の「語」のように漢字などの語になったところだけを替え、「ごと」や「しか」の一部には当てない。
+fn favor_instead_of_words(
+    learned: &Learned,
+    keys: &str,
+    first: &Conversion,
+    nodes: &mut [Node<'_>],
+) -> bool {
+    let mut is_replaced = false;
+    let mut end = 0;
+    for word in &first.segments {
+        let start = end;
+        end += word.keys.len();
+        if word.surface.chars().all(is_hiragana) {
+            continue;
+        }
+        let learned = learned.single_char_word(word.kind, &word.reading, keys, &(start..end));
+        let Some(surface) = learned else {
+            continue;
+        };
+        for node in nodes.iter_mut() {
+            if (node.start, node.end, node.kind) == (start, end, word.kind)
+                && (node.surface, node.reading) == (surface, &word.reading)
+            {
+                node.learned_discount = DECISIVE_LEARNED_DISCOUNT;
+                is_replaced = true;
+            }
+        }
+    }
+    is_replaced
+}
+
 fn push_noun<'a>(noun: Node<'a>, nodes: &mut Vec<Node<'a>>) {
     nodes.push(Node {
         left: NOUN_VERBAL,
@@ -823,7 +855,7 @@ fn keep_ascii_punctuation(segments: &mut [Segment]) {
     }
 }
 
-const LINE_BREAKS: [char; 7] = [
+pub(crate) const LINE_BREAKS: [char; 7] = [
     '\n', '\r', '\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}',
 ];
 
