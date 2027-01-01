@@ -172,11 +172,12 @@ mod tests {
         let pipe = format!(r"\\.\pipe\aun-test-{}-recording", process::id());
         let (sender, received) = channel();
         let served = pipe.clone();
-        thread::spawn(move || {
+        let server = thread::spawn(move || {
             let receive = move |notice| sender.send(notice).unwrap();
             serve(&served, |_| None, receive)
         });
         while !Path::new(&pipe).exists() {
+            assert!(!server.is_finished());
             thread::sleep(Duration::from_millis(1));
         }
         let folder = env::current_exe().unwrap().parent().unwrap().to_owned();

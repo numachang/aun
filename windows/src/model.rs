@@ -51,7 +51,9 @@ const HIGH_INTEGRITY: u32 = 0x3000;
 /// 答えの要らない通知。
 #[derive(Debug, Deserialize, Serialize)]
 pub enum Notice {
+    /// 使う人が直したこと。ほかのアプリにも伝わるように残す。
     Learn(Vec<Lesson>),
+    /// 打ち直した入力。使う人が選んだときだけ残す。
     Record(Retyped),
 }
 

@@ -19,7 +19,7 @@ pub trait Model: Send + Sync {
     /// 入力が始まったときに呼ぶ。直前の文章が`context`の問いに、あとで速く答えられるようにする。
     fn prepare(&self, _context: &str) {}
 
-    /// 使う人が直したことや、打ち直した入力を残す。
+    /// 通知の中身を残す。
     fn notify(&self, _notice: Notice) {}
 }
 
