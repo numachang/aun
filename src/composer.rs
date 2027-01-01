@@ -118,11 +118,9 @@ enum State {
     Choosing(Input, Choice),
 }
 
-/// 入力の前にあるもの。
 struct Before {
     context: String,
-    /// アプリの文章から、行の頭だと分かっている。
-    starts_line: bool,
+    is_known_line_start: bool,
 }
 
 struct Input {
@@ -142,9 +140,9 @@ struct Phrase {
 }
 
 impl Before {
-    fn in_app(text: String) -> Self {
+    fn text(text: String) -> Self {
         Self {
-            starts_line: text.chars().next_back().is_none_or(is_line_break),
+            is_known_line_start: text.chars().next_back().is_none_or(is_line_break),
             context: recent(text),
         }
     }
@@ -152,7 +150,7 @@ impl Before {
     fn remembered(committed: &str) -> Self {
         Self {
             context: committed.to_owned(),
-            starts_line: false,
+            is_known_line_start: false,
         }
     }
 }
@@ -209,9 +207,8 @@ impl Composer {
     ) -> Response {
         let (state, response) = match mem::take(&mut self.state) {
             State::Empty => {
-                let before = || {
-                    context().map_or_else(|| Before::remembered(&self.committed), Before::in_app)
-                };
+                let before =
+                    || context().map_or_else(|| Before::remembered(&self.committed), Before::text);
                 start(converter, before, key)
             }
             State::Typing(input) => typing(converter, input, key),
@@ -431,7 +428,7 @@ fn commit_and_start(converter: &Converter, input: Input, key: char) -> (State, R
     let text = input.text();
     let lessons = input.lessons(converter);
     // 確定する文字列は、まだアプリに書かれていない。
-    let before = || Before::in_app(input.before.context + &text);
+    let before = || Before::text(input.before.context + &text);
     let continues = starts_input(key) || wide_symbol(key).is_some();
     let next = continues.then(|| first_input(converter, before, key));
     match next.flatten() {
@@ -543,15 +540,14 @@ impl Input {
     fn solve_as_is(&mut self, converter: &Converter) {
         self.is_answered = false;
         let words = if self.fixed.is_empty() {
-            self.untouched(converter)
+            self.convert_without_fixes(converter)
         } else {
             self.convert(converter, &self.fixed)
         };
         self.phrases = group(words, &self.fixed);
     }
 
-    /// 使う人が何も直さないときの表示。
-    fn untouched(&self, converter: &Converter) -> Vec<Segment> {
+    fn convert_without_fixes(&self, converter: &Converter) -> Vec<Segment> {
         self.first_symbol(converter)
             .map_or_else(|| self.convert(converter, &[]), |symbol| vec![symbol])
     }
@@ -563,9 +559,8 @@ impl Input {
         with_advice(conversion.segments, &self.advice, fixed)
     }
 
-    /// 行の頭で入力全体がその読みのときに、変換より先に出す記号。
     fn first_symbol(&self, converter: &Converter) -> Option<Segment> {
-        if !self.before.starts_line {
+        if !self.before.is_known_line_start {
             return None;
         }
         let reading = read(&self.keys)?;
@@ -600,7 +595,7 @@ impl Input {
         if self.fixed.is_empty() {
             return Vec::new();
         }
-        let untouched = self.untouched(converter);
+        let untouched = self.convert_without_fixes(converter);
         let phrases = self.phrases.iter();
         let words: Vec<_> = phrases.flat_map(|phrase| phrase.words.clone()).collect();
         let (old, new) = (spans(&untouched), spans(&words));

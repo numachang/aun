@@ -712,7 +712,6 @@ fn favor<'a>(
             let streak = i32::from(streak.min(MAX_LEARNED_STREAK));
             (LEARNED_DISCOUNT_PER_CHOICE * streak, false)
         }
-        Strength::SameSiteInsteadOfWord => return,
     };
     let mut is_known = false;
     for node in &mut nodes[first_at_start..] {
@@ -736,8 +735,7 @@ fn favor<'a>(
     }
 }
 
-/// 「変更｜語」の「語」のように、`first`で漢字などの語になったところだけを、覚えた語に替える。
-/// 読みの短い語を、「しか」や「ごと」の一部に当てないため。
+/// 「変更｜語」の「語」のように漢字などの語になったところだけを替え、「ごと」や「しか」の一部には当てない。
 fn favor_instead_of_words(
     learned: &Learned,
     keys: &str,
@@ -752,15 +750,13 @@ fn favor_instead_of_words(
         if word.surface.chars().all(is_hiragana) {
             continue;
         }
-        let Some(choice) = learned.choice(word.kind, &word.reading, keys, &(start..end)) else {
+        let learned = learned.single_char_word(word.kind, &word.reading, keys, &(start..end));
+        let Some(surface) = learned else {
             continue;
         };
-        if !matches!(choice.strength, Strength::SameSiteInsteadOfWord) {
-            continue;
-        }
         for node in nodes.iter_mut() {
             if (node.start, node.end, node.kind) == (start, end, word.kind)
-                && (node.surface, node.reading) == (choice.surface, choice.reading)
+                && (node.surface, node.reading) == (surface, &word.reading)
             {
                 node.learned_discount = DECISIVE_LEARNED_DISCOUNT;
                 is_replaced = true;

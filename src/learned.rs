@@ -6,14 +6,12 @@ use serde::{Deserialize, Serialize};
 use crate::convert::{Kind, Segment};
 use crate::topic::is_hiragana;
 
-/// これより短い読みは助詞と紛れるので、どこでも選ばれやすくはせず、直したときと同じ場所でだけ使う。
-const MIN_READING_CHARS_ANYWHERE: usize = 2;
 const MAX_READING_CHARS: usize = 16;
 const MAX_SITE_KEYS: usize = 24;
 const SYMBOL_COMES_FIRST_STREAK: u8 = 2;
 
-fn is_usable_anywhere(reading: &str) -> bool {
-    reading.chars().count() >= MIN_READING_CHARS_ANYWHERE
+fn is_single_char(reading: &str) -> bool {
+    reading.chars().count() == 1
 }
 
 fn is_kana(c: char) -> bool {
@@ -69,8 +67,6 @@ struct Choices {
 
 pub(crate) enum Strength {
     SameSite,
-    /// 場所は同じでも読みが短いので、別の語がそこにあるときだけ使う。
-    SameSiteInsteadOfWord,
     Streak(u8),
 }
 
@@ -78,6 +74,14 @@ pub(crate) struct Choice<'a> {
     pub reading: &'a str,
     pub surface: &'a str,
     pub strength: Strength,
+}
+
+impl Choices {
+    fn at_site(&self, keys: &str, at: &Range<usize>) -> Option<&String> {
+        let mut newest_first = self.sites.iter().rev();
+        let (_, surface) = newest_first.find(|(site, _)| site.matches(keys, at))?;
+        Some(surface)
+    }
 }
 
 impl Word {
@@ -99,7 +103,7 @@ impl Word {
         self.reading.chars().count() <= MAX_READING_CHARS
             && is_letters(&self.reading)
             && is_letters(&self.surface)
-            && (is_usable_anywhere(&self.reading)
+            && (!is_single_char(&self.reading)
                 || self.kind == Kind::Japanese && !self.surface.chars().all(is_kana))
     }
 }
@@ -167,7 +171,7 @@ impl Learned {
 
     pub(crate) fn first_symbol(&self, reading: &str) -> Option<&str> {
         let chosen = self.symbols.get(reading)?;
-        let comes_first = chosen.streak >= SYMBOL_COMES_FIRST_STREAK && is_usable_anywhere(reading);
+        let comes_first = chosen.streak >= SYMBOL_COMES_FIRST_STREAK && !is_single_char(reading);
         comes_first.then_some(&chosen.latest)
     }
 
@@ -186,7 +190,7 @@ impl Learned {
                 if let Some(symbol) = self.symbols.get_mut(&word.reading) {
                     symbol.streak = 0;
                 }
-                let adds_to_streak = is_usable_anywhere(&word.reading);
+                let adds_to_streak = !is_single_char(&word.reading);
                 let choices = self.words_mut(word.kind).entry(word.reading).or_default();
                 if choices.latest != word.surface {
                     choices.latest.clone_from(&word.surface);
@@ -243,11 +247,11 @@ impl Learned {
         at: &Range<usize>,
     ) -> Option<Choice<'_>> {
         let (reading, choices) = self.words(kind).get_key_value(reading)?;
-        let mut newest_first = choices.sites.iter().rev();
-        let here = newest_first.find(|(site, _)| site.matches(keys, at));
-        let (surface, strength) = match here {
-            Some((_, surface)) if is_usable_anywhere(reading) => (surface, Strength::SameSite),
-            Some((_, surface)) => (surface, Strength::SameSiteInsteadOfWord),
+        if is_single_char(reading) {
+            return None;
+        }
+        let (surface, strength) = match choices.at_site(keys, at) {
+            Some(surface) => (surface, Strength::SameSite),
             None if choices.streak == 0 => return None,
             None => (&choices.latest, Strength::Streak(choices.streak)),
         };
@@ -256,6 +260,18 @@ impl Learned {
             surface,
             strength,
         })
+    }
+
+    pub(crate) fn single_char_word(
+        &self,
+        kind: Kind,
+        reading: &str,
+        keys: &str,
+        at: &Range<usize>,
+    ) -> Option<&str> {
+        let choices = self.words(kind).get(reading)?;
+        let surface = choices.at_site(keys, at)?;
+        is_single_char(reading).then_some(surface)
     }
 
     fn words(&self, kind: Kind) -> &BTreeMap<String, Choices> {
