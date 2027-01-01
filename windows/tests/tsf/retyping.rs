@@ -95,6 +95,12 @@ fn secret_and_private_and_abandoned_input_is_not_recorded() {
         app.enter("koum");
         app.press(VK_BACK);
         app.field.terminate_composition();
+        app.field.clear();
+        app.enter("koum");
+        app.press(VK_BACK);
+        app.press(VK_ESCAPE);
+        app.enter("kouen");
+        app.press(VK_RETURN);
     });
     assert_eq!(records, []);
 }

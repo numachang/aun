@@ -393,11 +393,14 @@ impl Service {
                 advisor.learn(response.lessons);
             }
         }
-        self.record(key, response.commit.as_deref(), response.pass_key);
-        self.show(document, response.commit, attributes) && !response.pass_key
+        let is_written = self.show(document, response.commit.clone(), attributes);
+        if is_written {
+            self.record(key, response.commit.as_deref());
+        }
+        is_written && !response.pass_key
     }
 
-    fn record(&self, key: Key, commit: Option<&str>, is_passed: bool) {
+    fn record(&self, key: Key, commit: Option<&str>) {
         let mut strokes = self.strokes.borrow_mut();
         if self.is_private.get() {
             strokes.discard();
@@ -408,9 +411,11 @@ impl Service {
             advisor.record(retyped);
         }
         let composer = self.composer.borrow();
-        let is_committed = commit.is_some() && composer.is_empty();
-        if !is_committed && !is_passed {
+        let is_erased = key == Key::Backspace && commit.is_none();
+        if is_erased || !composer.is_empty() {
             strokes.push(key, composer.view().keys);
+        } else {
+            strokes.discard();
         }
     }
 
