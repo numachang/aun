@@ -3,7 +3,7 @@ use std::mem;
 use std::ops::Range;
 
 use crate::convert::{
-    Conversion, Converter, Fixed, Kind, LINE_BREAKS, Segment, is_bracket, wide_symbol,
+    Conversion, Converter, Fixed, Kind, LINE_BREAKS, Segment, is_bracket, spans, wide_symbol,
 };
 use crate::form::{Form, cases, numerals};
 use crate::learned::Lesson;
@@ -345,7 +345,7 @@ fn typing(converter: &Converter, mut input: Input, key: Key) -> (State, Response
             return (State::Choosing(input, choice), USED);
         }
         Key::Left => {
-            let choice = Choice::new(&input, input.last_focus());
+            let choice = Choice::new(&input, input.previous_focus(input.phrases.len()));
             return (State::Choosing(input, choice), USED);
         }
         Key::To(form) => {
@@ -583,6 +583,10 @@ impl Input {
         self.is_answered = true;
     }
 
+    fn words(&self) -> impl DoubleEndedIterator<Item = &Segment> + Clone {
+        self.phrases.iter().flat_map(|phrase| &phrase.words)
+    }
+
     fn text(&self) -> String {
         self.phrases.iter().map(|p| p.text.as_str()).collect()
     }
@@ -596,9 +600,9 @@ impl Input {
             return Vec::new();
         }
         let untouched = self.convert_without_fixes(converter);
-        let phrases = self.phrases.iter();
-        let words: Vec<_> = phrases.flat_map(|phrase| phrase.words.clone()).collect();
-        let (old, new) = (spans(&untouched), spans(&words));
+        let words: Vec<_> = self.words().cloned().collect();
+        let old: Vec<_> = spans(&untouched).collect();
+        let new: Vec<_> = spans(&words).collect();
         let is_same = |at: usize| old.contains(&new[at]);
         let is_particle = |at: usize| is_same(at) && words[at].surface.chars().all(is_hiragana);
         let learned = converter.learned();
@@ -643,10 +647,6 @@ impl Input {
         lessons
     }
 
-    fn last_focus(&self) -> usize {
-        self.previous_focus(self.phrases.len())
-    }
-
     fn previous_focus(&self, at: usize) -> usize {
         let selectable = |&at: &usize| self.phrases[at].is_selectable();
         (0..at)
@@ -666,7 +666,7 @@ impl Input {
         if self.keys.bytes().all(|key| key.is_ascii_digit()) {
             return false;
         }
-        let mut words = self.phrases.iter().flat_map(|phrase| &phrase.words);
+        let mut words = self.words();
         words
             .clone()
             .next_back()
@@ -678,8 +678,7 @@ impl Input {
     ///
     /// 消すたびに別の漢字に変わらないように、続きを打つか変換キーを押すまで変換し直さない。
     fn erase(&mut self, converter: &Converter) -> bool {
-        let phrases = self.phrases.iter();
-        let mut words: Vec<_> = phrases.flat_map(|phrase| phrase.words.clone()).collect();
+        let mut words: Vec<_> = self.words().cloned().collect();
         let Some(shorter) = words.pop().and_then(|last| without_last(&last)) else {
             let keys = self.keys[..self.keys.len() - 1].to_owned();
             self.replace_keys(keys);
@@ -734,18 +733,13 @@ impl Input {
     /// 文節を縮めるか伸ばすときの区切り。表示中の読みのかなごとに置き、読めない語では1打鍵ごとに置く。
     fn steps(&self, at: usize) -> Vec<usize> {
         let phrase = &self.phrases[at];
-        let mut start = phrase.keys.start;
         let mut steps = Vec::new();
-        for word in &phrase.words {
-            let reading = match word.kind {
-                Kind::Japanese => Some(word.reading.clone()),
-                _ => read(&word.keys),
-            };
-            let ends = reading
+        for (at, word) in spans(&phrase.words) {
+            let ends = reading_of(word)
                 .and_then(|reading| kana_ends(&word.keys, &reading))
                 .unwrap_or_else(|| (1..=word.keys.len()).collect());
+            let start = phrase.keys.start + at.start;
             steps.extend(ends.into_iter().map(|end| start + end));
-            start += word.keys.len();
         }
         steps
     }
@@ -772,13 +766,8 @@ impl Input {
 
     fn words_in(&self, converter: &Converter, keys: &Range<usize>, form: Form) -> Vec<Segment> {
         if form.is_letters() {
-            let typed = &self.keys[keys.clone()];
-            return vec![Segment {
-                keys: typed.to_owned(),
-                reading: typed.to_owned(),
-                surface: form.write(&self.next_case(keys, form)),
-                kind: Kind::English,
-            }];
+            let surface = form.write(&self.next_case(keys, form));
+            return vec![english(&self.keys[keys.clone()], surface)];
         }
         let phrases = (self.phrases.iter()).filter(|phrase| keys.contains(&phrase.keys.start));
         let mut words = Vec::new();
@@ -814,27 +803,11 @@ impl Input {
         cases[next].clone()
     }
 
-    fn letters(&self, at: usize) -> Segment {
-        let keys = &self.keys[self.phrases[at].keys.clone()];
-        Segment {
-            keys: keys.to_owned(),
-            reading: keys.to_owned(),
-            surface: keys.to_owned(),
-            kind: Kind::English,
-        }
-    }
-
     fn kana(&self, at: usize) -> Option<Segment> {
-        let reading: String = self.phrases[at]
-            .words
-            .iter()
-            .map(|word| match word.kind {
-                Kind::Japanese => Some(word.reading.clone()),
-                _ => read(&word.keys),
-            })
-            .collect::<Option<_>>()?;
+        let phrase = &self.phrases[at];
+        let reading: String = phrase.words.iter().map(reading_of).collect::<Option<_>>()?;
         Some(Segment {
-            keys: self.keys[self.phrases[at].keys.clone()].to_owned(),
+            keys: self.keys[phrase.keys.clone()].to_owned(),
             surface: reading.clone(),
             reading,
             kind: Kind::Japanese,
@@ -855,12 +828,8 @@ impl Input {
             .candidates_fixed(&self.before.context, &self.keys, &others_as_shown)
             .expect("打鍵には、表示できるASCIIしか入れない");
         let hiragana = self.kana(at);
-        let in_katakana = hiragana.clone().map(|word| Segment {
-            surface: Form::Katakana.write(&word.surface),
-            ..word
-        });
-        let typed = self.letters(at);
-        let reading = hiragana.as_ref().map(|word| word.reading.clone());
+        let typed = &self.keys[phrase.keys.clone()];
+        let typed = english(typed, typed.to_owned());
         let learned = converter.learned();
         let numbers = numerals(&typed.keys).into_iter().map(|surface| Segment {
             surface,
@@ -877,7 +846,6 @@ impl Input {
             })
             .chain(numbers)
             .collect();
-        let as_typed = [hiragana, in_katakana, Some(typed.clone())];
 
         let mut seen = BTreeSet::new();
         let mut unseen = |words: Vec<Segment>| {
@@ -895,7 +863,7 @@ impl Input {
             .chain(
                 conversions
                     .into_iter()
-                    .map(|conversion| within(conversion.segments, &phrase.keys)),
+                    .map(|conversion| within(&conversion.segments, &phrase.keys)),
             )
             .filter_map(&mut unseen)
             .collect();
@@ -904,8 +872,8 @@ impl Input {
             .filter_map(&mut unseen)
             .collect();
         let is_chosen = |symbol: &str| {
-            let reading = reading.as_ref();
-            reading.is_some_and(|reading| learned.has_symbol(reading, symbol))
+            let word = hiragana.as_ref();
+            word.is_some_and(|word| learned.has_symbol(&word.reading, symbol))
         };
         let front = (symbols.iter().position(|symbol| is_chosen(&symbol.text))).or_else(|| {
             // 「きごう」のように、あらゆる記号を並べる読みでは、始めのほうだけを見る。
@@ -921,6 +889,8 @@ impl Input {
         let later = symbols.split_off(symbols.len().min(CANDIDATES_PER_PAGE - at));
         candidates.splice(at..at, symbols);
         candidates.extend(later);
+        let in_katakana = hiragana.as_ref().map(|word| in_kana(word, Form::Katakana));
+        let as_typed = [hiragana, in_katakana, Some(typed)];
         let as_typed = as_typed.into_iter().flatten().map(|word| vec![word]);
         candidates.extend(as_typed.filter_map(unseen));
         candidates
@@ -953,6 +923,23 @@ fn without_last(word: &Segment) -> Option<Segment> {
     Some(shorter)
 }
 
+fn english(keys: &str, surface: String) -> Segment {
+    Segment {
+        keys: keys.to_owned(),
+        reading: keys.to_owned(),
+        surface,
+        kind: Kind::English,
+    }
+}
+
+/// 語の読み。日本語でない語は、打鍵をローマ字として読み直す。
+fn reading_of(word: &Segment) -> Option<String> {
+    match word.kind {
+        Kind::Japanese => Some(word.reading.clone()),
+        _ => read(&word.keys),
+    }
+}
+
 fn in_kana(word: &Segment, form: Form) -> Segment {
     let reading = match word.kind {
         Kind::Japanese => Some(word.reading.clone()),
@@ -977,8 +964,8 @@ fn differences(old: &[Segment], new: &[Segment]) -> Vec<Fixed> {
     let mut differences = Vec::new();
     for end in ends(new).filter(|end| old_ends.contains(end)) {
         let keys = start..end;
-        let words = within(new.to_vec(), &keys);
-        if words != within(old.to_vec(), &keys) {
+        let words = within(new, &keys);
+        if words != within(old, &keys) {
             differences.push(Fixed {
                 keys,
                 words: Some(words),
@@ -990,10 +977,7 @@ fn differences(old: &[Segment], new: &[Segment]) -> Vec<Fixed> {
 }
 
 fn ends(words: &[Segment]) -> impl Iterator<Item = usize> {
-    words.iter().scan(0, |end, word| {
-        *end += word.keys.len();
-        Some(*end)
-    })
+    spans(words).map(|(at, _)| at.end)
 }
 
 /// 区切りが合うところに`advice`を当てる。使う人が直したところには当てない。
@@ -1013,27 +997,9 @@ fn with_advice(mut words: Vec<Segment>, advice: &[Fixed], fixed: &[Fixed]) -> Ve
     words
 }
 
-fn spans(words: &[Segment]) -> Vec<(Range<usize>, &Segment)> {
-    let mut end = 0;
-    let mut spans = Vec::new();
-    for word in words {
-        let start = end;
-        end += word.keys.len();
-        spans.push((start..end, word));
-    }
-    spans
-}
-
-fn within(words: Vec<Segment>, keys: &Range<usize>) -> Vec<Segment> {
-    let mut at = 0;
-    words
-        .into_iter()
-        .filter(|word| {
-            let start = at;
-            at += word.keys.len();
-            keys.contains(&start)
-        })
-        .collect()
+fn within(words: &[Segment], keys: &Range<usize>) -> Vec<Segment> {
+    let inside = spans(words).filter(|(at, _)| keys.contains(&at.start));
+    inside.map(|(_, word)| word.clone()).collect()
 }
 
 fn group(words: Vec<Segment>, fixed: &[Fixed]) -> Vec<Phrase> {
@@ -1126,7 +1092,21 @@ mod tests {
 
     impl Session {
         fn new() -> Self {
-            Self::with(converter_with(WORDS, "", NO_VECTORS))
+            Self::of(WORDS)
+        }
+
+        fn of(words: &str) -> Self {
+            Self::with(converter_with(words, "", NO_VECTORS))
+        }
+
+        fn with_symbols(symbols: &str) -> Self {
+            let words = WORDS.replace(' ', "\t");
+            let sources = Sources {
+                words: &words,
+                symbols,
+                ..EMPTY
+            };
+            Self::with(Converter::new(open(sources, NO_VECTORS)))
         }
 
         fn with(converter: Converter) -> Self {
@@ -1482,14 +1462,7 @@ mod tests {
         let symbols: String = (arrows.iter())
             .map(|arrow| format!("記号\t{arrow}\tやじるし こうえん\n"))
             .collect();
-        let words = WORDS.replace(' ', "\t");
-        let sources = Sources {
-            words: &words,
-            symbols: &symbols,
-            ..EMPTY
-        };
-        let converter = Converter::new(open(sources, NO_VECTORS));
-        (Session::with(converter), arrows)
+        (Session::with_symbols(&symbols), arrows)
     }
 
     #[test]
@@ -1508,13 +1481,7 @@ mod tests {
     #[test]
     fn one_common_symbol_comes_second_until_another_is_chosen() {
         let symbols = "\n記号\t▷\tこうえん\t\n記号\t→\tこうえん\t\n記号\t⇢\tこうえん\t";
-        let words = WORDS.replace(' ', "\t");
-        let sources = Sources {
-            words: &words,
-            symbols,
-            ..EMPTY
-        };
-        let session = Session::with(Converter::new(open(sources, NO_VECTORS)));
+        let session = Session::with_symbols(symbols);
         let session = session.enter("kouen").then(&[Key::Space]);
         let (texts, _) = session.list().unwrap();
         assert_eq!(texts[..3], ["公園", "→", "講演"]);
@@ -1527,13 +1494,7 @@ mod tests {
     }
 
     fn arrow_at(context: Option<&str>, times: usize) -> Session {
-        let words = WORDS.replace(' ', "\t");
-        let sources = Sources {
-            words: &words,
-            symbols: "\n記号\t⇒\tこうえん\t\n記号\t→\tこうえん\t",
-            ..EMPTY
-        };
-        let mut session = Session::with(Converter::new(open(sources, NO_VECTORS)));
+        let mut session = Session::with_symbols("\n記号\t⇒\tこうえん\t\n記号\t→\tこうえん\t");
         session.context = Some("前の文。".to_owned());
         for _ in 0..times {
             let open = session.enter("kouen").then(&[Key::Space]);
@@ -1609,7 +1570,7 @@ mod tests {
     fn one_kana() -> Session {
         let words = "け 1 1 0 家\nけ 1 1 100 け\nけさ 1 1 100 今朝\nきょ 1 1 0 虚\n\
                      と 1 1 0 戸\nけ 1 1 200 毛";
-        Session::with(converter_with(words, "", NO_VECTORS))
+        Session::of(words)
     }
 
     #[test]
@@ -1832,7 +1793,7 @@ mod tests {
 
     fn learner() -> Session {
         let words = WORDS.replace("3200 講演", "4500 講演");
-        Session::with(converter_with(&words, "", NO_VECTORS))
+        Session::of(&words)
     }
 
     impl Session {
@@ -1953,7 +1914,7 @@ mod tests {
     fn a_word_of_one_kana_is_learned_only_in_the_same_place() {
         let words = "へんこう 1 1 100 変更\nもじ 1 1 100 文字\nご 1 1 100 語\nご 1 1 2000 後\n\
                      ごと 1 1 50 ごと\nを 1 1 0 を\nと 1 1 0 と";
-        let session = Session::with(converter_with(words, "", NO_VECTORS)).enter("henkougo");
+        let session = Session::of(words).enter("henkougo");
         assert_eq!(session.shown(), "変更|語");
         let session = session.then(&[Key::Left, Key::Space]);
         let session = session.choose("変更|[後]").learn();
@@ -2000,7 +1961,7 @@ mod tests {
 
     fn erased(words: &str, keys: &str) -> Vec<String> {
         let words = words.replace(", ", "\n");
-        let mut session = Session::with(converter_with(&words, "", NO_VECTORS)).enter(keys);
+        let mut session = Session::of(&words).enter(keys);
         let mut shown = vec![session.shown().replace('|', "")];
         while !session.composer.is_empty() {
             session = session.then(&[Key::Backspace]);
@@ -2045,7 +2006,7 @@ mod tests {
     #[test]
     fn what_backspace_leaves_is_converted_when_more_is_typed_or_space_is_pressed() {
         let words = "えいきょう 1 1 100 影響\nえい 1 1 100 英\nまっ 1 1 100 待っ\nて 1 1 100 て";
-        let typed = |keys| Session::with(converter_with(words, "", NO_VECTORS)).enter(keys);
+        let typed = |keys| Session::of(words).enter(keys);
         let left = typed("eikyou").then(&[Key::Backspace, Key::Backspace]);
         assert_eq!(left.shown(), "えい");
         assert_eq!(left.composer.question(), None);
@@ -2069,16 +2030,12 @@ mod tests {
 
     #[test]
     fn a_name_offers_both_spellings() {
-        let texts = |session: &Session| -> Vec<String> {
-            let list = session.composer.view().candidates.unwrap();
-            list.texts.iter().map(|&text| text.to_owned()).collect()
-        };
         for (keys, spellings) in [
             ("snowflakewo", ["Snowflake", "snowflake"]),
             ("slackwo", ["slack", "Slack"]),
         ] {
             let chosen = session(keys).then(&[Key::Space, Key::Left, Key::Space]);
-            assert_eq!(texts(&chosen)[..2], spellings);
+            assert_eq!(chosen.list().unwrap().0[..2], spellings);
             let mut chosen = chosen.then(&[Key::Space]);
             assert_eq!(chosen.shown(), format!("[{}]|を", spellings[1]));
             let committed = chosen.press(Key::Enter).commit;
@@ -2361,7 +2318,7 @@ mod tests {
     fn boundaries_follow_the_reading_that_is_shown() {
         let words =
             "きんえん 1 1 100 禁煙\nきんえ 1 1 100 近江\nき 1 1 3000 木\nんえん 1 1 100 ん円";
-        let session = |keys| Session::with(converter_with(words, "", NO_VECTORS)).enter(keys);
+        let session = |keys| Session::of(words).enter(keys);
         let shorter = session("kinen").then(&[Key::Left, Key::ShiftLeft]);
         assert_eq!(shorter.shown(), "[近江]|n");
         let shorter = shorter.then(&[Key::ShiftLeft]);
@@ -2381,7 +2338,7 @@ mod tests {
             .map(|n| format!("か 1 1 {} 蚊{n}\n", 1000 + n))
             .collect();
         let open = || {
-            Session::with(converter_with(words.trim_end(), "", NO_VECTORS))
+            Session::of(words.trim_end())
                 .enter("ka")
                 .then(&[Key::Space])
         };

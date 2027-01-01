@@ -6,6 +6,8 @@ use std::io::BufRead;
 use aun::MeaningEntry;
 use serde::Deserialize;
 
+use crate::is_hiragana;
+
 pub const CREDITS: &[&str] = &[
     "語の意味。aun prepareが、次の2つから語を選び、長い意味を短くして作った。",
     "1. ウィクショナリー日本語版（https://ja.wiktionary.org/）の執筆者による記事を、kaikki.orgが取り出したデータ。",
@@ -236,10 +238,6 @@ fn shorten_one(sense: &str) -> String {
 
 fn is_kanji(c: char) -> bool {
     matches!(c, '一'..='鿿' | '㐀'..='䶿' | '々')
-}
-
-fn is_hiragana(c: char) -> bool {
-    matches!(c, 'ぁ'..='ゖ' | 'ー')
 }
 
 /// 音読みは、カタカナで書かれていることがある。

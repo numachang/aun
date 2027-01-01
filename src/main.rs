@@ -262,9 +262,12 @@ fn eval(
     for (tag, (hits, total)) in scores {
         println!("{tag}: {hits}/{total}");
     }
-    times.sort();
-    if let (Some(median), Some(max)) = (times.get(times.len() / 2), times.last()) {
-        println!("1文の変換: 中央値 {}、最大 {}", millis(median), millis(max));
+    if let Some([median, _, max]) = spread(times) {
+        println!(
+            "1文の変換: 中央値 {}、最大 {}",
+            millis(&median),
+            millis(&max)
+        );
     }
     if rescorer.is_some() {
         println!(
@@ -314,20 +317,14 @@ fn bench(file: &Path, model: Option<&Path>) -> Result<(), Error> {
             }
         }
     }
-    for (name, mut times) in [
+    for (name, times) in [
         ("1打鍵", best.typing),
         ("候補を開く", best.opening),
         ("モデルの採点", best.scoring),
     ] {
-        times.sort();
-        if let Some(max) = times.last() {
-            let micros = |time: Duration| time.as_micros();
-            println!(
-                "{name}\t{}\t{}\t{}",
-                micros(times[times.len() / 2]),
-                micros(times[times.len() * 95 / 100]),
-                micros(*max)
-            );
+        if let Some(spread) = spread(times) {
+            let [median, most, max] = spread.map(|time| time.as_micros());
+            println!("{name}\t{median}\t{most}\t{max}");
         }
     }
     Ok(())
@@ -381,16 +378,22 @@ fn rescore(
     Ok(candidates.swap_remove(chosen.unwrap_or(0)))
 }
 
-fn print_spread(label: &str, mut times: Vec<Duration>) {
+/// 中央値、95%、最大。`times`が空なら`None`。
+fn spread(mut times: Vec<Duration>) -> Option<[Duration; 3]> {
     times.sort();
-    if let Some(max) = times.last() {
-        println!(
-            "{label}: 中央値 {}、95% {}、最大 {}",
-            millis(&times[times.len() / 2]),
-            millis(&times[times.len() * 95 / 100]),
-            millis(max)
-        );
+    let max = *times.last()?;
+    Some([times[times.len() / 2], times[times.len() * 95 / 100], max])
+}
+
+fn print_spread(label: &str, times: Vec<Duration>) {
+    if let Some(spread) = spread(times) {
+        let [median, most, max] = spread.map(|time| millis(&time));
+        println!("{label}: 中央値 {median}、95% {most}、最大 {max}");
     }
+}
+
+fn is_hiragana(c: char) -> bool {
+    matches!(c, 'ぁ'..='ゖ' | 'ー')
 }
 
 fn bracket(context: &str) -> String {
