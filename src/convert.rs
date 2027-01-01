@@ -11,7 +11,7 @@ use crate::learned::{Choice, Learned, Lesson, Strength};
 use crate::meanings::Meanings;
 use crate::romaji::{Kana, kana_at};
 use crate::sequences::{History, WordId};
-use crate::topic::{FirstPassWord, Topic, is_hiragana};
+use crate::topic::{Topic, is_hiragana};
 
 // Mozcの`id.def`の番号。
 const SENTENCE_EDGE: PosId = 0;
@@ -90,10 +90,11 @@ impl Conversion {
 
 /// 語と、その語の打鍵の範囲。
 pub(crate) fn spans(words: &[Segment]) -> impl Iterator<Item = (Range<usize>, &Segment)> {
-    words.iter().scan(0, |end, word| {
-        let start = *end;
-        *end += word.keys.len();
-        Some((start..*end, word))
+    let mut end = 0;
+    words.iter().map(move |word| {
+        let start = end;
+        end += word.keys.len();
+        (start..end, word)
     })
 }
 
@@ -136,12 +137,10 @@ impl<'a> Limits<'a> {
         let mut words = Vec::new();
         for range in fixed {
             walls.extend([range.keys.start, range.keys.end]);
-            let mut start = range.keys.start;
-            for word in range.words.iter().flatten() {
-                let end = start + word.keys.len();
-                walls.insert(end);
-                words.push((start..end, word));
-                start = end;
+            let start = range.keys.start;
+            for (at, word) in spans(range.words.as_deref().unwrap_or_default()) {
+                walls.insert(start + at.end);
+                words.push((start + at.start..start + at.end, word));
             }
         }
         Self { walls, words }
@@ -395,20 +394,7 @@ impl<'a> Tables<'a> {
         first: &Conversion,
         nodes: &mut [Node<'_>],
     ) -> bool {
-        let mut end = 0;
-        let chosen: Vec<_> = first
-            .segments
-            .iter()
-            .map(|segment| {
-                let start = end;
-                end += segment.keys.len();
-                FirstPassWord {
-                    keys: start..end,
-                    surface: &segment.surface,
-                }
-            })
-            .collect();
-        let topic = Topic::new(self.vectors, context, keys, &chosen);
+        let topic = Topic::new(self.vectors, context, keys, &first.segments);
         let mut discounted = false;
         for node in nodes {
             if node.from_dictionary || node.kind == Kind::English {
@@ -797,19 +783,16 @@ fn favor_instead_of_words(
     nodes: &mut [Node<'_>],
 ) -> bool {
     let mut is_replaced = false;
-    let mut end = 0;
-    for word in &first.segments {
-        let start = end;
-        end += word.keys.len();
+    for (at, word) in spans(&first.segments) {
         if word.surface.chars().all(is_hiragana) {
             continue;
         }
-        let learned = learned.single_char_word(word.kind, &word.reading, keys, &(start..end));
+        let learned = learned.single_char_word(word.kind, &word.reading, keys, &at);
         let Some(surface) = learned else {
             continue;
         };
         for node in nodes.iter_mut() {
-            if (node.start, node.end, node.kind) == (start, end, word.kind)
+            if (node.start, node.end, node.kind) == (at.start, at.end, word.kind)
                 && (node.surface, node.reading) == (surface, &word.reading)
             {
                 node.learned_discount = DECISIVE_LEARNED_DISCOUNT;
