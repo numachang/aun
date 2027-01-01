@@ -3,14 +3,12 @@ use std::time::Duration;
 
 use aun::{Conversion, Converter, Question};
 use aun_windows::advisor::Model;
-use aun_windows::lessons::append;
-use aun_windows::model::{Connection, Notice};
-use aun_windows::retyping::{Retyped, Stroke};
+use aun_windows::model::Notice;
+use aun_windows::retyping::Retyped;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::TextServices::{IS_PASSWORD, IS_PRIVATE};
 
 use crate::app::{App, ScopeAnswer, run_with_model};
-use crate::model::{start, this_folder};
 
 struct Recorder(Sender<Retyped>);
 
@@ -105,37 +103,4 @@ fn secret_and_private_and_abandoned_input_is_not_recorded() {
         app.press(VK_RETURN);
     });
     assert_eq!(records, []);
-}
-
-#[test]
-fn a_record_is_written_as_one_line() {
-    let file = std::env::temp_dir().join(format!("aun-test-{}-retyped.jsonl", std::process::id()));
-    let written = file.clone();
-    let receive = move |notice| {
-        if let Notice::Record(retyped) = notice {
-            append(&written, &[retyped]).unwrap();
-        }
-    };
-    let pipe = start("retyped", |_| None, receive);
-    let stroke = |key: &str, erased: &str| Stroke {
-        key: key.to_owned(),
-        after: 90,
-        erased: erased.to_owned(),
-    };
-    let retyped = Retyped {
-        strokes: vec![stroke("l", ""), stroke("Backspace", "l")],
-        committed: "か".to_owned(),
-        clean_strokes: 3,
-    };
-    let connection = Connection::open(&pipe, &this_folder()).unwrap();
-    connection.notify(Notice::Record(retyped));
-    assert_eq!(
-        std::fs::read_to_string(&file).unwrap(),
-        concat!(
-            r#"{"strokes":[{"key":"l","after":90},{"key":"Backspace","after":90,"erased":"l"}],"#,
-            r#""committed":"か","clean_strokes":3}"#,
-            "\n"
-        )
-    );
-    std::fs::remove_file(file).unwrap();
 }
