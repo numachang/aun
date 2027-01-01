@@ -29,13 +29,18 @@ fn writer(name: &str) -> (InstalledModel, PathBuf) {
     (InstalledModel { pipe, folder }, file)
 }
 
-fn choose_lecture(app: &App) {
-    app.enter("kouen");
+/// `typed`を打ち、2番目の候補に直して確定する。
+fn choose_second(app: &App, typed: &str, expected: &str) {
+    app.enter(typed);
     app.press(VK_SPACE);
     app.press(VK_SPACE);
     app.press(VK_RETURN);
-    assert_eq!(app.shown(), "講演");
+    assert_eq!(app.shown(), expected);
     app.field.clear();
+}
+
+fn choose_lecture(app: &App) {
+    choose_second(app, "kouen", "講演");
 }
 
 fn expect(app: &App, shown: &str) {
@@ -79,12 +84,7 @@ fn one_correction_counts_once_even_after_it_is_read_back() {
             assert_eq!(app.shown(), format!("<{shown}>"));
             app.press(VK_ESCAPE);
         };
-        app.enter("kyouju");
-        app.press(VK_SPACE);
-        app.press(VK_SPACE);
-        app.press(VK_RETURN);
-        assert_eq!(app.shown(), "享受");
-        app.field.clear();
+        choose_second(app, "kyouju", "享受");
         elsewhere("私は教授");
         wait_for(&written);
         elsewhere("私は教授");

@@ -184,7 +184,15 @@ impl Service {
         if self.converter.is_none() {
             trace(|| "no dictionary".into());
         }
-        Some((self.activation.borrow().clone()?, self.converter?))
+        Some((self.activation()?, self.converter?))
+    }
+
+    fn activation(&self) -> Option<Rc<Activation>> {
+        self.activation.borrow().clone()
+    }
+
+    fn is_shown_in(&self, composition: &ITfComposition) -> bool {
+        (self.shown.borrow().as_ref()).is_some_and(|shown| shown.composition == *composition)
     }
 
     fn action(&self, context: &ITfContext, wparam: WPARAM, lparam: LPARAM) -> Option<Action> {
@@ -337,9 +345,7 @@ impl Service {
                     return;
                 };
                 // 許しが遅れて来る間に、別の入力が始まっていることがある。
-                let is_same = (service.shown.borrow().as_ref())
-                    .is_some_and(|shown| shown.composition == composition);
-                if is_same {
+                if service.is_shown_in(&composition) {
                     let is_shown = service.show(&document, None, attributes);
                     if !is_shown {
                         service.popup.take();
@@ -460,8 +466,7 @@ impl Service {
         self.focus.take();
         self.popup.take();
         let shown = self.shown.take();
-        let activation = self.activation.borrow().clone();
-        if let (Some(shown), Some(activation)) = (shown, activation) {
+        if let (Some(shown), Some(activation)) = (shown, self.activation()) {
             let _ = edit(
                 &self.guard,
                 activation.client,
@@ -538,8 +543,7 @@ impl Service {
 
     fn focus_changed(self: &Rc<Self>, is_in_front: bool) {
         self.is_in_front.set(is_in_front);
-        let activation = self.activation.borrow().clone();
-        if let Some(activation) = activation {
+        if let Some(activation) = self.activation() {
             if is_in_front && let Some(icon) = &activation.icon {
                 icon.refresh();
             }
@@ -751,8 +755,7 @@ impl ITfCompartmentEventSink_Impl for TextService_Impl {
     /// キーで切り替えたときのほかに、アプリが切り替えたときにも来る。
     fn OnChange(&self, _: *const GUID) -> Result<()> {
         self.notified(|service| {
-            let activation = service.activation.borrow().clone();
-            let Some(activation) = activation else {
+            let Some(activation) = service.activation() else {
                 return;
             };
             if !is_set(&activation.open_close) {
@@ -768,11 +771,9 @@ impl ITfCompartmentEventSink_Impl for TextService_Impl {
 impl ITfCompositionSink_Impl for TextService_Impl {
     fn OnCompositionTerminated(&self, cookie: u32, composition: Ref<ITfComposition>) -> Result<()> {
         self.notified(|service| {
-            let is_ours = service
-                .shown
-                .borrow()
+            let is_ours = composition
                 .as_ref()
-                .is_some_and(|shown| Some(&shown.composition) == composition.as_ref());
+                .is_some_and(|composition| service.is_shown_in(composition));
             if !is_ours {
                 return;
             }
@@ -826,8 +827,7 @@ impl ITfTextLayoutSink_Impl for TextService_Impl {
                 }
                 return;
             }
-            let activation = service.activation.borrow().clone();
-            if let Some(activation) = activation {
+            if let Some(activation) = service.activation() {
                 service.place_popup(activation.client);
             }
         })

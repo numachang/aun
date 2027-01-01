@@ -98,8 +98,7 @@ fn a_left_click_on_the_mode_icon_turns_aun_off_and_on() {
         assert!(app.is_open());
         click(&item, TF_LBI_CLK_LEFT);
         assert!(!app.is_open());
-        assert_eq!(app.shown(), "公園");
-        assert_eq!(app.field.composing(), None);
+        app.assert_ended("公園");
         click(&item, TF_LBI_CLK_LEFT);
         assert!(app.is_open());
     });

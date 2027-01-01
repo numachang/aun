@@ -51,18 +51,15 @@ fn screen(app: &App, draws: bool) -> Rc<Screen> {
     screen
 }
 
-fn element<I: Interface>(app: &App, screen: &Screen) -> I {
+/// 出ているものがないか、`I`でなければ`None`。
+fn element<I: Interface>(app: &App, screen: &Screen) -> Option<I> {
     let elements: ITfUIElementMgr = app.manager.cast().unwrap();
-    unsafe { elements.GetUIElement(screen.element.get().unwrap()) }
-        .unwrap()
-        .cast()
-        .unwrap()
+    let element = unsafe { elements.GetUIElement(screen.element.get()?) }.unwrap();
+    element.cast().ok()
 }
 
 fn shown_keys(app: &App, screen: &Screen) -> Option<String> {
-    let elements: ITfUIElementMgr = app.manager.cast().unwrap();
-    let element = unsafe { elements.GetUIElement(screen.element.get()?) }.unwrap();
-    let keys: ITfReadingInformationUIElement = element.cast().ok()?;
+    let keys: ITfReadingInformationUIElement = element(app, screen)?;
     Some(unsafe { keys.GetString() }.unwrap().try_into().unwrap())
 }
 
@@ -93,9 +90,14 @@ fn window() -> Option<HWND> {
 
 fn visible_at() -> Option<(i32, i32)> {
     let window = window().filter(|&window| unsafe { IsWindowVisible(window) }.as_bool())?;
-    let mut rect = RECT::default();
-    unsafe { GetWindowRect(window, &mut rect) }.unwrap();
-    Some((rect.left, rect.top))
+    let area = area_of(window);
+    Some((area.left, area.top))
+}
+
+fn area_of(window: HWND) -> RECT {
+    let mut area = RECT::default();
+    unsafe { GetWindowRect(window, &mut area) }.unwrap();
+    area
 }
 
 fn at(left: i32, top: i32) -> Option<RECT> {
@@ -107,14 +109,19 @@ fn at(left: i32, top: i32) -> Option<RECT> {
     })
 }
 
+/// 入力欄の下に、候補の一覧を開く。
+fn open_list(app: &App) {
+    app.field.owner.position.set(at(200, 100));
+    app.enter("kouen");
+    app.press(VK_SPACE);
+}
+
 #[test]
 fn an_app_that_draws_the_list_itself_gets_its_contents_and_no_window() {
     run(|app| unsafe {
         let screen = screen(app, true);
-        app.field.owner.position.set(at(200, 100));
-        app.enter("kouen");
-        app.press(VK_SPACE);
-        let element: ITfCandidateListUIElement = element(app, &screen);
+        open_list(app);
+        let element: ITfCandidateListUIElement = element(app, &screen).unwrap();
         assert_eq!(texts(&element)[..2], ["公園", "講演"]);
         assert_eq!(element.GetSelection().unwrap(), 0);
         assert_eq!(element.GetDocumentMgr().unwrap(), app.field.document);
@@ -160,7 +167,7 @@ fn the_keys_are_shown_below_the_input_until_the_list_opens() {
         app.press_character('e');
         app.press(VK_SPACE);
         assert_eq!(shown_keys(app, &screen), None);
-        let _: ITfCandidateListUIElement = element(app, &screen);
+        let _: ITfCandidateListUIElement = element(app, &screen).unwrap();
         app.press(VK_ESCAPE);
         assert_eq!(shown_keys(app, &screen).as_deref(), Some("make"));
         assert!(visible_at().is_some());
@@ -176,7 +183,7 @@ fn an_app_that_draws_the_keys_itself_gets_them_and_no_window() {
         app.field.owner.position.set(at(200, 100));
         app.enter("kou");
         assert_eq!(shown_keys(app, &screen).as_deref(), Some("kou"));
-        let element: ITfReadingInformationUIElement = element(app, &screen);
+        let element: ITfReadingInformationUIElement = element(app, &screen).unwrap();
         assert_eq!(
             element.GetContext().unwrap(),
             app.field.document.GetTop().unwrap()
@@ -190,11 +197,9 @@ fn an_app_that_draws_the_keys_itself_gets_them_and_no_window() {
 fn the_window_follows_the_phrase_without_taking_the_focus() {
     run(|app| unsafe {
         let screen = screen(app, false);
-        app.field.owner.position.set(at(200, 100));
-        app.enter("kouen");
-        app.press(VK_SPACE);
+        open_list(app);
         assert_eq!(visible_at(), Some((200, 124)));
-        let element: ITfCandidateListUIElement = element(app, &screen);
+        let element: ITfCandidateListUIElement = element(app, &screen).unwrap();
         assert!(element.IsShown().unwrap().as_bool());
         let window = window().unwrap();
         let style = WINDOW_EX_STYLE(GetWindowLongPtrW(window, GWL_EXSTYLE) as u32);
@@ -232,9 +237,7 @@ fn the_window_goes_above_a_phrase_at_the_bottom_of_the_screen() {
         app.field.owner.position.set(at(work.left, top));
         app.enter("kouen");
         app.press(VK_SPACE);
-        let mut rect = RECT::default();
-        GetWindowRect(window().unwrap(), &mut rect).unwrap();
-        assert_eq!(rect.bottom, top - 4);
+        assert_eq!(area_of(window().unwrap()).bottom, top - 4);
     });
 }
 
@@ -299,9 +302,7 @@ fn the_app_can_destroy_its_window_with_the_list_open() {
         )
         .unwrap();
         app.field.owner.window.set(owner);
-        app.field.owner.position.set(at(200, 100));
-        app.enter("kouen");
-        app.press(VK_SPACE);
+        open_list(app);
         assert_eq!(GetWindow(window().unwrap(), GW_OWNER).unwrap(), owner);
         DestroyWindow(owner).unwrap();
         assert_eq!(window(), None);
@@ -357,9 +358,7 @@ fn screen_readers_hear_the_window_open_change_and_close() {
 #[test]
 fn the_window_marks_only_the_selected_row() {
     run(|app| unsafe {
-        app.field.owner.position.set(at(200, 100));
-        app.enter("kouen");
-        app.press(VK_SPACE);
+        open_list(app);
         app.settle();
         let window = window().unwrap();
         let mut size = RECT::default();
@@ -401,14 +400,8 @@ fn the_window_marks_only_the_selected_row() {
 #[test]
 fn the_window_widens_beside_a_candidate_with_a_meaning() {
     run(|app| {
-        let area = || {
-            let mut area = RECT::default();
-            unsafe { GetWindowRect(window().unwrap(), &mut area) }.unwrap();
-            area
-        };
-        app.field.owner.position.set(at(200, 100));
-        app.enter("kouen");
-        app.press(VK_SPACE);
+        let area = || area_of(window().unwrap());
+        open_list(app);
         app.settle();
         let without = area();
         app.press(VK_SPACE);
@@ -426,9 +419,7 @@ fn the_window_widens_beside_a_candidate_with_a_meaning() {
 #[test]
 fn the_window_hides_while_another_app_is_in_front() {
     run(|app| unsafe {
-        app.field.owner.position.set(at(200, 100));
-        app.enter("kouen");
-        app.press(VK_SPACE);
+        open_list(app);
         assert!(visible_at().is_some());
         let focus: ITfThreadFocusSink = app.service.cast().unwrap();
         focus.OnKillThreadFocus().unwrap();
