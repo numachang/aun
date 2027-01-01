@@ -9,6 +9,9 @@ use aun::Rescorer;
 use aun_windows::lessons;
 use aun_windows::model::{Request, pipe_name, serve};
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
+use windows::Win32::System::Threading::{
+    ABOVE_NORMAL_PRIORITY_CLASS, GetCurrentProcess, SetPriorityClass,
+};
 use windows_core::{PCWSTR, w};
 
 const STANDARD: &str = "model-small.gguf";
@@ -54,6 +57,8 @@ fn chosen() -> &'static str {
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
+    // 確定のキーは答えを待つ。裏のアプリがCPUを使い切っていても、先に計算する。
+    let _ = unsafe { SetPriorityClass(GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS) };
     let program = env::current_exe()?;
     let load = |file: &str| -> Result<Rescorer, Box<dyn Error>> {
         Ok(Rescorer::parse(&fs::read(program.with_file_name(file))?)?)

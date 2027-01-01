@@ -20,8 +20,7 @@ fn enter_commits_japanese_and_the_app_does_not_get_it() {
     run(|app| {
         app.enter("kouen");
         assert!(app.press(VK_RETURN));
-        assert_eq!(app.shown(), "公園");
-        assert_eq!(app.field.composing(), None);
+        app.assert_ended("公園");
         assert_eq!(app.field.around_caret(), ("公園".into(), "".into()));
         assert!(!app.press(VK_RETURN));
     });
@@ -33,8 +32,7 @@ fn enter_commits_english_and_the_app_does_not_get_it() {
         app.enter("git status");
         assert_eq!(app.shown(), "<git status>");
         assert!(app.press(VK_RETURN));
-        assert_eq!(app.shown(), "git status");
-        assert_eq!(app.field.composing(), None);
+        app.assert_ended("git status");
         assert!(!app.press(VK_RETURN));
     });
 }
@@ -155,14 +153,12 @@ fn erasing_every_key_leaves_the_text_as_it_was() {
         assert!(app.press(VK_BACK));
         assert_eq!(app.shown(), "前<k>");
         assert!(app.press(VK_BACK));
-        assert_eq!(app.shown(), "前");
-        assert_eq!(app.field.composing(), None);
+        app.assert_ended("前");
         assert!(!app.press(VK_BACK));
 
         app.enter("kouen");
         assert!(app.press(VK_ESCAPE));
-        assert_eq!(app.shown(), "前");
-        assert_eq!(app.field.composing(), None);
+        app.assert_ended("前");
     });
 }
 
@@ -238,8 +234,7 @@ fn the_app_can_end_the_input_at_any_time() {
         app.field.owner.is_transitory.set(true);
         app.enter("kyouju");
         app.field.terminate_composition();
-        assert_eq!(app.shown(), "教授");
-        assert_eq!(app.field.composing(), None);
+        app.assert_ended("教授");
         assert!(!app.press(VK_RETURN));
         app.field.clear();
         app.enter("kouen");
@@ -272,8 +267,7 @@ fn moving_the_caret_away_ends_the_input_and_the_next_one_starts_there() {
         app.press(VK_SPACE);
         app.field.caret_to_start();
         app.settle();
-        assert_eq!(app.shown(), "ABC公園");
-        assert_eq!(app.field.composing(), None);
+        app.assert_ended("ABC公園");
         assert_eq!(app.field.around_caret().0, "");
         app.enter("make");
         assert_eq!(app.shown(), "<負け>ABC公園");
@@ -325,8 +319,7 @@ fn deactivating_keeps_the_text_and_activating_again_works() {
     run(|app| {
         app.enter("kouen");
         app.deactivate();
-        assert_eq!(app.shown(), "公園");
-        assert_eq!(app.field.composing(), None);
+        app.assert_ended("公園");
         assert!(!app.press(VK_A));
         app.deactivate();
 
@@ -346,8 +339,7 @@ fn muhenkan_turns_aun_off_and_henkan_turns_it_on() {
         for _ in 0..2 {
             assert!(app.press(VK_NONCONVERT));
             assert!(!app.is_open());
-            assert_eq!(app.shown(), "公園");
-            assert_eq!(app.field.composing(), None);
+            app.assert_ended("公園");
             assert!(!app.press(VK_A));
         }
         for _ in 0..2 {
@@ -368,8 +360,7 @@ fn the_hankaku_key_turns_aun_off_and_on() {
         app.enter("kouen");
         assert!(app.press(VK_DBE_SBCSCHAR));
         assert!(!app.is_open());
-        assert_eq!(app.shown(), "公園");
-        assert_eq!(app.field.composing(), None);
+        app.assert_ended("公園");
         assert!(!app.press(VK_A));
         assert!(!app.press(VK_RETURN));
 
@@ -385,8 +376,7 @@ fn aun_follows_when_the_app_turns_it_off_and_on() {
     run(|app| {
         app.enter("kouen");
         app.set_open(false);
-        assert_eq!(app.shown(), "公園");
-        assert_eq!(app.field.composing(), None);
+        app.assert_ended("公園");
         assert!(!app.press(VK_A));
         app.set_open(true);
         app.enter("make");
@@ -405,8 +395,7 @@ fn a_field_that_refuses_input_gets_every_key() {
             app.field.set_compartment(&id, 1);
             for key in [VK_A, VK_RETURN, VK_KANJI, VK_NONCONVERT] {
                 assert!(!app.press(key), "{key:?}");
-                assert_eq!(app.shown(), "公園");
-                assert_eq!(app.field.composing(), None);
+                app.assert_ended("公園");
             }
             assert!(app.is_open());
             app.field.set_compartment(&id, 0);
@@ -492,8 +481,7 @@ fn the_input_ends_when_the_field_becomes_a_password_field() {
         app.enter("kyouju");
         app.field.owner.scope.set(ScopeAnswer::Scope(IS_PASSWORD));
         assert!(!app.press(VK_K));
-        assert_eq!(app.field.composing(), None);
-        assert_eq!(app.shown(), "教授");
+        app.assert_ended("教授");
         assert!(!app.press(VK_RETURN));
     });
 }
@@ -569,8 +557,7 @@ fn after_a_panic_the_text_stays_and_every_key_goes_to_the_app() {
         app.break_converter();
         assert!(!app.press(VK_D));
         app.settle();
-        assert_eq!(app.shown(), "公園");
-        assert_eq!(app.field.composing(), None);
+        app.assert_ended("公園");
         app.repair_converter();
         for key in [VK_A, VK_RETURN, VK_KANJI, VK_NONCONVERT] {
             assert!(!app.press(key), "{key:?}");

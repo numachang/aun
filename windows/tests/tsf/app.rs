@@ -66,7 +66,7 @@ fn converter(is_broken: Arc<AtomicBool>) -> &'static Converter {
 }
 
 pub fn run(test: impl FnOnce(&mut App) + Send + 'static) {
-    run_with(|is_broken| Some(converter(is_broken)), None, None, test);
+    run_with(true, None, None, test);
 }
 
 pub fn run_with_lessons(
@@ -74,32 +74,24 @@ pub fn run_with_lessons(
     file: PathBuf,
     test: impl FnOnce(&mut App) + Send + 'static,
 ) {
-    let advisor = Box::leak(Box::new(Advisor::new(model)));
     let lessons = Box::leak(Box::new(LessonFile::new(file)));
-    run_with(
-        |is_broken| Some(converter(is_broken)),
-        Some(advisor),
-        Some(lessons),
-        test,
-    );
+    run_with(true, Some(advisor(model)), Some(lessons), test);
 }
 
 pub fn run_with_model(model: impl Model + 'static, test: impl FnOnce(&mut App) + Send + 'static) {
-    let advisor = Box::leak(Box::new(Advisor::new(model)));
-    run_with(
-        |is_broken| Some(converter(is_broken)),
-        Some(advisor),
-        None,
-        test,
-    );
+    run_with(true, Some(advisor(model)), None, test);
 }
 
 pub fn run_without_dictionary(test: impl FnOnce(&mut App) + Send + 'static) {
-    run_with(|_| None, None, None, test);
+    run_with(false, None, None, test);
+}
+
+fn advisor(model: impl Model + 'static) -> &'static Advisor {
+    Box::leak(Box::new(Advisor::new(model)))
 }
 
 fn run_with(
-    converter: impl FnOnce(Arc<AtomicBool>) -> Option<&'static Converter> + Send + 'static,
+    has_dictionary: bool,
     advisor: Option<&'static Advisor>,
     lessons: Option<&'static LessonFile>,
     test: impl FnOnce(&mut App) + Send + 'static,
@@ -108,12 +100,8 @@ fn run_with(
         enter_desktop();
         unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).unwrap() };
         let is_broken = Arc::new(AtomicBool::new(false));
-        test(&mut App::new(
-            converter(is_broken.clone()),
-            advisor,
-            lessons,
-            is_broken,
-        ));
+        let converter = has_dictionary.then(|| converter(is_broken.clone()));
+        test(&mut App::new(converter, advisor, lessons, is_broken));
     })
     .join();
     if let Err(panic) = result {
@@ -307,16 +295,24 @@ impl App {
         self.shown_in(&self.field)
     }
 
+    /// `text`が下線なしで文書に残り、入力が終わっている。
+    #[track_caller]
+    pub fn assert_ended(&self, text: &str) {
+        assert_eq!(self.shown(), text);
+        assert_eq!(self.field.composing(), None);
+    }
+
     pub fn shown_in(&self, field: &Field) -> String {
         let provider: ITfDisplayAttributeProvider = self.service.cast().unwrap();
         let styles: Vec<_> = field.characters();
         let mut shown = String::new();
         let mut current = None;
-        for (character, attribute) in styles.into_iter().map(Some).chain([None]).map(|next| {
-            next.map_or((None, None), |(character, attribute)| {
-                (Some(character), attribute)
-            })
-        }) {
+        // 最後に何もない1文字を足して、開いた括弧を閉じる。
+        let end = (None, None);
+        let characters = styles
+            .into_iter()
+            .map(|(c, attribute)| (Some(c), attribute));
+        for (character, attribute) in characters.chain([end]) {
             let is_bold = attribute.map(|id| unsafe {
                 let mut attribute = TF_DISPLAYATTRIBUTE::default();
                 (provider.GetDisplayAttributeInfo(&id).unwrap())

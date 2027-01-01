@@ -1,5 +1,7 @@
 use std::collections::HashSet;
 
+use crate::is_hiragana;
+
 pub struct List<'a> {
     /// `読み<Tab>左の品詞<Tab>右の品詞<Tab>コスト<Tab>表記`の行。品詞は、どの行も`0000`。
     pub text: &'a str,
@@ -37,10 +39,6 @@ fn columns(line: &str) -> Option<(&str, u32, &str)> {
     let reading = columns.next()?;
     let cost = columns.nth(2)?.parse().ok()?;
     Some((reading, cost, columns.next()?))
-}
-
-fn is_hiragana(c: char) -> bool {
-    matches!(c, 'ぁ'..='ゖ' | 'ー')
 }
 
 fn is_kanji_or_katakana(c: char) -> bool {

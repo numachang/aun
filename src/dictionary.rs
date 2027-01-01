@@ -406,6 +406,26 @@ impl<'a> English<'a> {
         })
     }
 
+    /// `text`の先頭のうち、大文字のままか小文字にすると、どれかの語の先頭と同じになる、最大のバイト数。
+    pub(crate) fn longest_prefix(&self, text: &str) -> usize {
+        let longest = |text: &str| {
+            let word = |at: usize| Some(format::string_at(self.strings, self.words.get(at)?, 0));
+            let common = |word: &[u8]| text.bytes().zip(word).take_while(|(a, b)| a == *b).count();
+            let after = (self.words).partition_point(|record| {
+                format::string_at(self.strings, record, 0) < text.as_bytes()
+            });
+            // 並べ替えた語の中では、両隣のどちらかと、先頭がいちばん長く同じになる。
+            let neighbors = [after.checked_sub(1).and_then(word), word(after)];
+            neighbors
+                .into_iter()
+                .flatten()
+                .map(common)
+                .max()
+                .unwrap_or(0)
+        };
+        longest(text).max(longest(&text.to_ascii_lowercase()))
+    }
+
     pub(crate) fn level(&self, word: &str) -> Option<u8> {
         let find = |word: &str| format::find(self.words, self.strings, word);
         let at = find(word).or_else(|| find(&word.to_ascii_lowercase()))?;

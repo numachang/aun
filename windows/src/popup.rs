@@ -36,13 +36,6 @@ impl Content {
     pub fn is_list(&self) -> bool {
         matches!(self, Self::List(_))
     }
-
-    fn list(&self) -> Result<&List> {
-        match self {
-            Self::List(list) => Ok(list),
-            Self::Keys(_) => Err(E_UNEXPECTED.into()),
-        }
-    }
 }
 
 /// 打鍵はASCIIだけ。
@@ -913,6 +906,15 @@ impl ITfReadingInformationUIElement_Impl for KeysElement_Impl {
     }
 }
 
+impl CandidateElement_Impl {
+    fn list<R>(&self, read: impl FnOnce(&List) -> Result<R>) -> Result<R> {
+        enter(&self.0, |contents| match &*contents.content.borrow() {
+            Content::List(list) => read(list),
+            Content::Keys(_) => Err(E_UNEXPECTED.into()),
+        })
+    }
+}
+
 impl ITfCandidateListUIElement_Impl for CandidateElement_Impl {
     fn GetUpdatedFlags(&self) -> Result<u32> {
         Ok(TF_CLUIE_DOCUMENTMGR
@@ -930,29 +932,24 @@ impl ITfCandidateListUIElement_Impl for CandidateElement_Impl {
     }
 
     fn GetCount(&self) -> Result<u32> {
-        enter(&self.0, |contents| {
-            Ok(contents.content.borrow().list()?.texts.len() as u32)
-        })
+        self.list(|list| Ok(list.texts.len() as u32))
     }
 
     fn GetSelection(&self) -> Result<u32> {
-        enter(&self.0, |contents| {
-            Ok(contents.content.borrow().list()?.selected as u32)
-        })
+        self.list(|list| Ok(list.selected as u32))
     }
 
     fn GetString(&self, index: u32) -> Result<BSTR> {
-        enter(&self.0, |contents| {
-            let content = contents.content.borrow();
-            let text = content.list()?.texts.get(index as usize);
+        self.list(|list| {
+            let text = list.texts.get(index as usize);
             text.map(|text| BSTR::from(text.as_str()))
                 .ok_or_else(|| E_INVALIDARG.into())
         })
     }
 
     fn GetPageIndex(&self, starts: *mut u32, size: u32, count: *mut u32) -> Result<()> {
-        enter(&self.0, |contents| {
-            let pages = contents.content.borrow().list()?.page_count();
+        self.list(|list| {
+            let pages = list.page_count();
             if !starts.is_null() {
                 for page in 0..pages.min(size as usize) {
                     // SAFETY: nullでなければ、`size`個分の書き込める場所。
@@ -972,9 +969,7 @@ impl ITfCandidateListUIElement_Impl for CandidateElement_Impl {
     }
 
     fn GetCurrentPage(&self) -> Result<u32> {
-        enter(&self.0, |contents| {
-            Ok(contents.content.borrow().list()?.page() as u32)
-        })
+        self.list(|list| Ok(list.page() as u32))
     }
 }
 
@@ -989,14 +984,12 @@ mod tests {
         bottom: 700,
     };
 
+    fn phrase_at(left: i32, top: i32) -> RECT {
+        rect(left, top, left + 50, top + 20)
+    }
+
     fn placed(left: i32, top: i32) -> (i32, i32) {
-        let phrase = RECT {
-            left,
-            top,
-            right: left + 50,
-            bottom: top + 20,
-        };
-        let at = position(phrase, SIZE { cx: 200, cy: 300 }, WORK);
+        let at = position(phrase_at(left, top), SIZE { cx: 200, cy: 300 }, WORK);
         (at.x, at.y)
     }
 
@@ -1021,13 +1014,8 @@ mod tests {
     }
 
     fn laid_out(left: i32, top: i32, meaning: SIZE) -> (RECT, (i32, i32), Option<(i32, i32)>) {
-        let phrase = RECT {
-            left,
-            top,
-            right: left + 50,
-            bottom: top + 20,
-        };
-        let (window, layout) = lay_out(phrase, SIZE { cx: 200, cy: 300 }, WORK, |room| SIZE {
+        let list = SIZE { cx: 200, cy: 300 };
+        let (window, layout) = lay_out(phrase_at(left, top), list, WORK, |room| SIZE {
             cy: meaning.cy.min(room),
             ..meaning
         });

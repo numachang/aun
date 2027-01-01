@@ -1,7 +1,7 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fmt;
 use std::ops::Range;
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use serde::{Deserialize, Serialize};
 
@@ -56,6 +56,7 @@ const DECISIVE_LEARNED_DISCOUNT: i32 = 10000;
 const LEARNED_UNKNOWN_COST: i32 = 7000;
 const SEQUENCE_PENALTY: i32 = 1000;
 const BEAM_WIDTH: usize = 50;
+const MAX_UNSORTED: usize = 4 * BEAM_WIDTH;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -87,6 +88,15 @@ impl Conversion {
     }
 }
 
+/// 語と、その語の打鍵の範囲。
+pub(crate) fn spans(words: &[Segment]) -> impl Iterator<Item = (Range<usize>, &Segment)> {
+    words.iter().scan(0, |end, word| {
+        let start = *end;
+        *end += word.keys.len();
+        Some((start..*end, word))
+    })
+}
+
 /// 打鍵列に、ASCIIの文字と空白以外が入っていた。
 #[derive(Debug, PartialEq, Eq)]
 pub struct UnsupportedKey(pub char);
@@ -103,6 +113,8 @@ pub struct Converter {
     dictionary: Dictionary,
     meanings: Option<Meanings>,
     learned: RwLock<Arc<Learned>>,
+    /// 変換の間だけ借りる。同時に変換したスレッドの数まで増える。
+    recent: Mutex<Vec<Recent>>,
 }
 
 /// 打鍵の範囲。どの経路の語も、この両端をまたがない。
@@ -175,17 +187,6 @@ struct Node<'a> {
     follows_japanese: Option<bool>,
 }
 
-#[derive(Clone, Copy)]
-struct Arrival {
-    cost: i32,
-    last_step: Option<usize>,
-}
-
-struct Step {
-    node: usize,
-    previous: Option<usize>,
-}
-
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct State<T> {
     kind: Kind,
@@ -194,7 +195,45 @@ struct State<T> {
     text: T,
 }
 
-type Arrivals<T> = BTreeMap<State<T>, Arrival>;
+/// 経路の探索で、ある位置に、ある状態で着く、いちばん安い行き方。
+#[derive(Clone, Copy, PartialEq)]
+struct Arrival<T> {
+    state: State<T>,
+    cost: i32,
+    /// [`Column::edges`]の番号と、その語の始まる位置の[`Column::arrivals`]の番号。
+    from: Option<(usize, usize)>,
+}
+
+/// [`Node`]のうち、経路の探索の結果を左右するもの。
+#[derive(Clone, Copy, PartialEq)]
+struct Edge<T> {
+    start: usize,
+    left: PosId,
+    right: PosId,
+    kind: Kind,
+    cost: i32,
+    discount: i32,
+    word: Option<WordId>,
+    after_wall: bool,
+    follows_japanese: Option<bool>,
+    surface: T,
+}
+
+/// 打鍵の1つの位置。
+#[derive(Clone, Default)]
+struct Column<T> {
+    /// ここで終わる語。
+    edges: Vec<Edge<T>>,
+    arrivals: Vec<Arrival<T>>,
+}
+
+/// 前の打鍵での探索。同じ語が並ぶ位置の結果は、次の打鍵でも使い回す。
+#[derive(Default)]
+struct Recent {
+    first: Vec<Column<()>>,
+    second: Vec<Column<()>>,
+    texts: Vec<Column<TextHash>>,
+}
 
 trait Spelled: Copy + Default + Ord {
     fn then(self, surface: &str) -> Self;
@@ -221,18 +260,22 @@ impl Spelled for TextHash {
     }
 }
 
-struct Paths<T> {
-    steps: Vec<Step>,
-    ends: Vec<(T, Arrival)>,
-}
-
 impl Converter {
     pub fn new(dictionary: Dictionary) -> Self {
         Self {
             dictionary,
             meanings: None,
             learned: RwLock::default(),
+            recent: Mutex::default(),
         }
+    }
+
+    fn with_recent<R>(&self, run: impl FnOnce(&mut Recent) -> R) -> R {
+        let pool = || self.recent.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut recent = pool().pop().unwrap_or_default();
+        let result = run(&mut recent);
+        pool().push(recent);
+        result
     }
 
     pub fn set_learned(&self, learned: Learned) {
@@ -283,7 +326,9 @@ impl Converter {
     ) -> Result<Conversion, UnsupportedKey> {
         let learned = self.learned();
         let tables = self.dictionary.tables();
-        Ok(tables.best(context, keys, fixed, &learned)?.1)
+        let best =
+            self.with_recent(|recent| tables.best(context, keys, fixed, &learned, recent))?;
+        Ok(best.1)
     }
 
     /// 表記の違う変換結果を並べる。先頭は[`convert`](Self::convert)の結果で、残りはコストの安い順。
@@ -303,18 +348,20 @@ impl Converter {
     ) -> Result<Vec<Conversion>, UnsupportedKey> {
         let tables = self.dictionary.tables();
         let learned = self.learned();
-        let (nodes, best) = tables.best(context, keys, fixed, &learned)?;
-        let mut seen_texts = BTreeSet::from([best.text()]);
-        let mut paths = tables.paths::<TextHash>(keys, &nodes);
-        paths.ends.sort_by_key(|(_, arrival)| arrival.cost);
-        let mut seen = BTreeSet::new();
-        let others = paths
-            .ends
-            .iter()
-            .filter(|(text, _)| seen.insert(*text))
-            .map(|&(_, end)| trace(context, keys, &nodes, &paths.steps, end))
-            .filter(|other| seen_texts.insert(other.text()));
-        Ok(std::iter::once(best).chain(others).collect())
+        self.with_recent(|recent| {
+            let (nodes, best) = tables.best(context, keys, fixed, &learned, recent)?;
+            let mut seen_texts = BTreeSet::from([best.text()]);
+            let ending = ending(keys, &nodes);
+            let mut ends = tables.search(&ending, &mut recent.texts);
+            ends.sort_by_key(|&(_, cost)| cost);
+            let mut seen = BTreeSet::new();
+            let columns = &recent.texts;
+            let others = (ends.iter())
+                .filter(|(end, _)| seen.insert(columns[keys.len()].arrivals[*end].state.text))
+                .map(|&(end, cost)| trace(context, keys, &ending, columns, end, cost))
+                .filter(|other| seen_texts.insert(other.text()));
+            Ok(std::iter::once(best).chain(others).collect())
+        })
     }
 }
 
@@ -325,15 +372,16 @@ impl<'a> Tables<'a> {
         keys: &'a str,
         fixed: &'a [Fixed],
         learned: &'a Learned,
+        recent: &mut Recent,
     ) -> Result<(Vec<Node<'a>>, Conversion), UnsupportedKey> {
         if let Some(key) = keys.chars().find(|c| !matches!(c, ' '..='~')) {
             return Err(UnsupportedKey(key));
         }
         let mut nodes = self.nodes(keys, &Limits::new(fixed), learned);
-        let first = self.shortest_path(context, keys, &nodes);
+        let first = self.shortest_path(context, keys, &nodes, &mut recent.first);
         let is_replaced = favor_instead_of_words(learned, keys, &first, &mut nodes);
         let best = if self.discount_by_topic(context, keys, &first, &mut nodes) || is_replaced {
-            self.shortest_path(context, keys, &nodes)
+            self.shortest_path(context, keys, &nodes, &mut recent.second)
         } else {
             first
         };
@@ -449,20 +497,28 @@ impl<'a> Tables<'a> {
             .bytes()
             .take_while(u8::is_ascii_alphabetic)
             .count();
+        let listed = self.english.longest_prefix(&keys[start..]);
         let whole_run = (letters > MAX_ENGLISH_LEN).then_some(letters);
         for len in (1..=letters.min(MAX_ENGLISH_LEN)).chain(whole_run) {
             let word = &keys[start..start + len];
-            let mut cost = self.english_cost(word);
+            let is_listed = len <= listed;
+            let mut cost = if is_listed {
+                self.english_cost(word)
+            } else {
+                unknown_english_cost(word)
+            };
             if len < letters && starts_with_one_capital(word) {
-                if splits_syllable(word, &keys[start + len..]) && !self.has_cased_spelling(word) {
+                if splits_syllable(word, &keys[start + len..])
+                    && !(is_listed && self.has_cased_spelling(word))
+                {
                     cost += CAPITALIZED_ENDS_MID_SYLLABLE_COST;
                 }
-                if len <= SHORT_CAPITALIZED_LEN && !self.is_common_english(word) {
+                if len <= SHORT_CAPITALIZED_LEN && !(is_listed && self.is_common_english(word)) {
                     cost += CAPITALIZED_ENDS_SHORT_COST;
                 }
             }
             let noun = Node::noun(start, len, word, Kind::English, cost);
-            if !self.prefers_cased_spelling(keys, start..start + len) {
+            if !(is_listed && self.prefers_cased_spelling(keys, start..start + len)) {
                 push_noun(noun, nodes);
                 continue;
             }
@@ -488,7 +544,11 @@ impl<'a> Tables<'a> {
     }
 
     fn push_names(&self, keys: &'a str, start: usize, nodes: &mut Vec<Node<'a>>) {
-        for len in 1..=(keys.len() - start).min(MAX_ENGLISH_LEN) {
+        for len in 1..=self
+            .english
+            .longest_prefix(&keys[start..])
+            .min(MAX_ENGLISH_LEN)
+        {
             let typed = &keys[start..start + len];
             let Some(name) = self.english.cased(typed) else {
                 continue;
@@ -551,109 +611,112 @@ impl<'a> Tables<'a> {
         Some(Node::noun(start, len, &rest[..len], Kind::English, cost))
     }
 
-    fn shortest_path(&self, context: &str, keys: &str, nodes: &[Node<'_>]) -> Conversion {
-        let paths = self.paths::<()>(keys, nodes);
-        let &(_, end) = paths
-            .ends
-            .iter()
-            .min_by_key(|(_, arrival)| arrival.cost)
+    fn shortest_path(
+        &self,
+        context: &str,
+        keys: &str,
+        nodes: &[Node<'_>],
+        columns: &mut Vec<Column<()>>,
+    ) -> Conversion {
+        let ending = ending(keys, nodes);
+        let ends = self.search(&ending, columns);
+        let &(end, cost) = (ends.iter())
+            .min_by_key(|(_, cost)| *cost)
             .expect("どの打鍵も、記号かかなか英字として必ず経路に入る");
-        trace(context, keys, nodes, &paths.steps, end)
+        trace(context, keys, &ending, columns, end, cost)
     }
 
-    fn paths<T: Spelled>(&self, keys: &str, nodes: &[Node<'_>]) -> Paths<T> {
-        debug_assert!(nodes.is_sorted_by_key(|node| node.start));
-        let mut arrivals: Vec<Arrivals<T>> = vec![BTreeMap::new(); keys.len() + 1];
-        let origin = Arrival {
+    /// 全部の打鍵を読む経路の、最後の位置での[`Column::arrivals`]の番号とコスト。
+    fn search<T: Spelled>(
+        &self,
+        ending: &[Vec<&Node<'_>>],
+        columns: &mut Vec<Column<T>>,
+    ) -> Vec<(usize, i32)> {
+        columns.resize(ending.len(), Column::default());
+        columns[0].arrivals = vec![Arrival {
+            state: State {
+                kind: Kind::Symbol,
+                right: SENTENCE_EDGE,
+                history: History::default(),
+                text: T::default(),
+            },
             cost: 0,
-            last_step: None,
-        };
-        let sentence_start = State {
-            kind: Kind::Symbol,
-            right: SENTENCE_EDGE,
-            history: History::default(),
-            text: T::default(),
-        };
-        arrivals[0].insert(sentence_start, origin);
+            from: None,
+        }];
+        let mut is_same = vec![true];
+        for (end, nodes) in ending.iter().enumerate().skip(1) {
+            let edges: Vec<Edge<T>> = nodes.iter().map(|node| node.edge()).collect();
+            let (before, column) = columns.split_at_mut(end);
+            let column = &mut column[0];
+            if column.edges == edges && edges.iter().all(|edge| is_same[edge.start]) {
+                is_same.push(true);
+                continue;
+            }
+            let arrivals = self.arrive(before, &edges, nodes);
+            is_same.push(arrivals == column.arrivals);
+            *column = Column { edges, arrivals };
+        }
+        (columns[ending.len() - 1].arrivals.iter().enumerate())
+            .filter_map(|(at, arrival)| {
+                let connection = self.connection(&arrival.state, Kind::Symbol, SENTENCE_EDGE)?;
+                Some((at, arrival.cost + connection))
+            })
+            .collect()
+    }
 
-        let mut steps = Vec::new();
-        let mut index = 0;
-        for group in nodes.chunk_by(|a, b| a.start == b.start) {
-            let states = cheapest(std::mem::take(&mut arrivals[group[0].start]));
-            for node in group {
-                for ((history, text), best) in self.cheapest_extensions(&states, node) {
-                    let state = State {
-                        kind: node.kind,
-                        right: node.right,
-                        history,
-                        text,
-                    };
-                    let known = arrivals[node.end].get(&state);
-                    if known.is_none_or(|known| best.cost < known.cost) {
-                        let arrival = Arrival {
-                            cost: best.cost,
-                            last_step: Some(steps.len()),
-                        };
-                        arrivals[node.end].insert(state, arrival);
-                        steps.push(Step {
-                            node: index,
-                            previous: best.last_step,
-                        });
+    /// ある位置で終わる語`edges`のどれかで着く、いちばん安い[`BEAM_WIDTH`]通り。
+    fn arrive<T: Spelled>(
+        &self,
+        before: &[Column<T>],
+        edges: &[Edge<T>],
+        nodes: &[&Node<'_>],
+    ) -> Vec<Arrival<T>> {
+        let mut arrivals: Vec<Arrival<T>> = Vec::new();
+        let mut limit = i32::MAX;
+        for (at, (edge, node)) in edges.iter().zip(nodes).enumerate() {
+            for (previous, arrival) in before[edge.start].arrivals.iter().enumerate() {
+                let Some((cost, history)) = self.step(arrival, edge) else {
+                    continue;
+                };
+                if cost > limit {
+                    continue;
+                }
+                let state = State {
+                    kind: edge.kind,
+                    right: edge.right,
+                    history,
+                    text: arrival.state.text.then(node.surface),
+                };
+                arrivals.push(Arrival {
+                    state,
+                    cost,
+                    from: Some((at, previous)),
+                });
+                if arrivals.len() == MAX_UNSORTED {
+                    keep_cheapest(&mut arrivals);
+                    if let Some(last) = arrivals.get(BEAM_WIDTH - 1) {
+                        limit = last.cost;
                     }
                 }
-                index += 1;
             }
         }
-
-        let ends = cheapest(std::mem::take(&mut arrivals[keys.len()]))
-            .into_iter()
-            .filter_map(|(state, arrival)| {
-                let connection = self.connection(&state, Kind::Symbol, SENTENCE_EDGE)?;
-                let end = Arrival {
-                    cost: arrival.cost + connection,
-                    ..arrival
-                };
-                Some((state.text, end))
-            })
-            .collect();
-        Paths { steps, ends }
+        keep_cheapest(&mut arrivals);
+        arrivals
     }
 
-    fn cheapest_extensions<T: Spelled>(
-        &self,
-        states: &[(State<T>, Arrival)],
-        node: &Node<'_>,
-    ) -> Vec<((History, T), Arrival)> {
-        let mut extended: Vec<((History, T), Arrival)> = Vec::new();
-        for &(state, arrival) in states {
-            let is_japanese = state.kind == Kind::Japanese;
-            if node
-                .follows_japanese
-                .is_some_and(|needed| needed != is_japanese)
-            {
-                continue;
-            }
-            let connection = self.connection(&state, node.kind, node.left);
-            let Some(connection) = connection.or(node.after_wall.then_some(0)) else {
-                continue;
-            };
-            let mut added = node.cost + connection;
-            let (history, sequence) = self.sequences.follow(state.history, node.word);
-            if let Some(sequence) = sequence {
-                added = added.min(sequence + SEQUENCE_PENALTY);
-            }
-            let total = Arrival {
-                cost: arrival.cost + added - node.topic_discount - node.learned_discount,
-                ..arrival
-            };
-            let key = (history, state.text.then(node.surface));
-            match extended.iter_mut().find(|(known, _)| *known == key) {
-                Some((_, known)) if total.cost < known.cost => *known = total,
-                Some(_) => {}
-                None => extended.push((key, total)),
-            }
+    /// 語`edge`を続けたときのコストの合計と、次の語のための履歴。続けられなければ`None`。
+    fn step<T: Spelled>(&self, before: &Arrival<T>, edge: &Edge<T>) -> Option<(i32, History)> {
+        let is_japanese = before.state.kind == Kind::Japanese;
+        if (edge.follows_japanese).is_some_and(|needed| needed != is_japanese) {
+            return None;
         }
-        extended
+        let connection = self.connection(&before.state, edge.kind, edge.left);
+        let mut added = edge.cost + connection.or(edge.after_wall.then_some(0))?;
+        let (history, sequence) = self.sequences.follow(before.state.history, edge.word);
+        if let Some(sequence) = sequence {
+            added = added.min(sequence + SEQUENCE_PENALTY);
+        }
+        Some((before.cost + added - edge.discount, history))
     }
 
     fn connection<T>(&self, previous: &State<T>, kind: Kind, left: PosId) -> Option<i32> {
@@ -803,18 +866,36 @@ fn apply<'a>(limits: &Limits<'a>, nodes: &mut Vec<Node<'a>>) {
     }
 }
 
-fn trace(
+/// 同じ状態では安いものを、同じコストなら先のものを残す。
+fn keep_cheapest<T: Spelled>(arrivals: &mut Vec<Arrival<T>>) {
+    arrivals.sort_by(|a, b| a.state.cmp(&b.state).then(a.cost.cmp(&b.cost)));
+    arrivals.dedup_by(|later, earlier| later.state == earlier.state);
+    arrivals.sort_by_key(|arrival| arrival.cost);
+    arrivals.truncate(BEAM_WIDTH);
+}
+
+fn ending<'n, 'a>(keys: &str, nodes: &'n [Node<'a>]) -> Vec<Vec<&'n Node<'a>>> {
+    let mut ending = vec![Vec::new(); keys.len() + 1];
+    for node in nodes {
+        ending[node.end].push(node);
+    }
+    ending
+}
+
+fn trace<T>(
     context: &str,
     keys: &str,
-    nodes: &[Node<'_>],
-    steps: &[Step],
-    end: Arrival,
+    ending: &[Vec<&Node<'_>>],
+    columns: &[Column<T>],
+    mut arrival: usize,
+    cost: i32,
 ) -> Conversion {
     let mut path = Vec::new();
-    let mut next = end.last_step;
-    while let Some(step) = next {
-        path.push(&nodes[steps[step].node]);
-        next = steps[step].previous;
+    let mut end = keys.len();
+    while let Some((edge, previous)) = columns[end].arrivals[arrival].from {
+        let node = ending[end][edge];
+        path.push(node);
+        (end, arrival) = (node.start, previous);
     }
     let has_japanese = path.iter().any(|node| node.kind == Kind::Japanese);
     let mut segments: Vec<_> = (path.iter().rev())
@@ -831,10 +912,7 @@ fn trace(
         .collect();
     keep_ascii_punctuation(&mut segments);
     choose_widths(context, &mut segments);
-    Conversion {
-        segments,
-        cost: end.cost,
-    }
+    Conversion { segments, cost }
 }
 
 fn keep_ascii_punctuation(segments: &mut [Segment]) {
@@ -935,13 +1013,6 @@ fn last_open_bracket(text: &str, key: char) -> Option<char> {
         }
     }
     open.pop()
-}
-
-fn cheapest<T>(arrivals: Arrivals<T>) -> Vec<(State<T>, Arrival)> {
-    let mut states: Vec<_> = arrivals.into_iter().collect();
-    states.sort_by_key(|(_, arrival)| arrival.cost);
-    states.truncate(BEAM_WIDTH);
-    states
 }
 
 fn unknown_english_cost(word: &str) -> i32 {
@@ -1052,6 +1123,21 @@ fn leading_number(rest: &str) -> &str {
 }
 
 impl<'a> Node<'a> {
+    fn edge<T: Spelled>(&self) -> Edge<T> {
+        Edge {
+            start: self.start,
+            left: self.left,
+            right: self.right,
+            kind: self.kind,
+            cost: self.cost,
+            discount: self.topic_discount + self.learned_discount,
+            word: self.word,
+            after_wall: self.after_wall,
+            follows_japanese: self.follows_japanese,
+            surface: T::default().then(self.surface),
+        }
+    }
+
     fn spells(&self, word: &Segment) -> bool {
         self.surface == word.surface && self.reading == word.reading && self.kind == word.kind
     }
@@ -1159,6 +1245,29 @@ mod tests {
         let text = |keys| converter.convert("", keys).unwrap().text();
         assert_eq!(text("hashidetaberu"), "箸で食べる");
         assert_eq!(text("hashiwowataru"), "橋を渡る");
+    }
+
+    #[test]
+    fn earlier_input_changes_no_later_result() {
+        let vectors = "3 2\n橋 1 0\n渡る 1 0\n箸 0 1";
+        let used = build(HASHI, HASHI_SEQUENCES, vectors);
+        let typed = ["hashidetaberuhashiwowataru", "hashiwo made S3", "hashi"];
+        for keys in typed.into_iter().chain(["hashidewataru"]) {
+            for end in (1..=keys.len()).chain((1..keys.len()).rev()) {
+                let wall = Fixed {
+                    keys: 0..end.min(5),
+                    words: None,
+                };
+                for fixed in [&[][..], std::slice::from_ref(&wall)] {
+                    let fresh = build(HASHI, HASHI_SEQUENCES, vectors);
+                    let results = [&used, &fresh].map(|converter| {
+                        let one = converter.convert_fixed("橋", &keys[..end], fixed);
+                        (one, converter.candidates_fixed("橋", &keys[..end], fixed))
+                    });
+                    assert_eq!(results[0], results[1], "{}", &keys[..end]);
+                }
+            }
+        }
     }
 
     #[test]

@@ -4,9 +4,9 @@ use std::thread;
 
 use serde::{Deserialize, Serialize};
 
-use crate::convert::{Conversion, Segment};
+use crate::convert::{Conversion, Segment, spans};
 use crate::gguf::Gguf;
-use crate::gpt2::Gpt2;
+use crate::gpt2::{Gpt2, Sequence};
 
 /// 1位と英字が違う候補を比べる、コストの差の上限。英字を日本語に変えすぎないように狭くする。
 const MAX_COST_GAP: i32 = 1000;
@@ -22,6 +22,8 @@ const LARGE_MODEL_BLOCKS: usize = 12;
 const COST_PER_LOG_LIKELIHOOD: f64 = 1000.0;
 const CONTEXT_CHARS: usize = 40;
 const MAX_THREADS: usize = 4;
+/// 有望な候補から、この数ずつ読む。
+const READ_AT_ONCE: usize = 2;
 
 // zenzのプロンプトの区切り。
 const CONTEXT: char = '\u{EE02}';
@@ -61,13 +63,13 @@ impl Comparison {
     pub fn new(context: &str, candidates: &[Conversion]) -> Option<(Self, Vec<usize>)> {
         let first = candidates.first()?;
         let first_letters = letters(&first.text());
-        let long_words: Vec<_> = words_with_key_ranges(first)
+        let long_words: Vec<_> = spans(&first.segments)
             .filter(|(_, word)| is_long(word))
             .map(|(keys, _)| keys)
             .collect();
         let split_cost = |candidate: &Conversion| {
             let is_split = |long: &&Range<usize>| {
-                words_with_key_ranges(candidate)
+                spans(&candidate.segments)
                     .any(|(keys, _)| long.start < keys.start && keys.start < long.end)
             };
             COST_PER_SPLIT_LONG_WORD * long_words.iter().filter(is_split).count() as i32
@@ -101,17 +103,6 @@ impl Comparison {
         };
         Some((comparison, close))
     }
-}
-
-fn words_with_key_ranges(
-    conversion: &Conversion,
-) -> impl Iterator<Item = (Range<usize>, &Segment)> {
-    let mut end = 0;
-    conversion.segments.iter().map(move |segment| {
-        let start = end;
-        end += segment.keys.len();
-        (start..end, segment)
-    })
 }
 
 fn is_long(word: &Segment) -> bool {
@@ -156,9 +147,12 @@ impl Rescorer {
     }
 
     fn prepare(&self, context: &str) {
-        let tokens = self.tokenizer.tokens(&opening(context));
+        let mut tokens = self.tokenizer.tokens(&opening(context));
         if tokens.len() <= self.model.context_length() {
-            self.model.prepare(&tokens);
+            tokens.push(END_ID);
+            let length = tokens.len();
+            self.model
+                .read(&mut self.model.start(&tokens), &[&(tokens, length)]);
         }
     }
 
@@ -175,19 +169,32 @@ impl Rescorer {
         let sequences: Vec<_> = (candidates.iter())
             .map(|(_, candidate)| self.sequence(&comparison.context, candidate))
             .collect();
-        let readable =
-            |(tokens, _): &(Vec<u32>, usize)| tokens.len() <= self.model.context_length();
+        let readable = |(tokens, _): &Sequence| tokens.len() <= self.model.context_length();
         if !sequences.iter().all(readable) {
             return None;
         }
-        let scores = self.model.log_likelihoods(&sequences);
-        (candidates.iter())
-            .zip(scores)
-            .min_by_key(|((_, candidate), score)| {
-                let likelihood = (score * COST_PER_LOG_LIKELIHOOD).round() as i64;
-                i64::from(candidate.cost).saturating_sub(likelihood)
-            })
-            .map(|((at, _), _)| *at)
+        let mut read = self.model.start(&sequences[0].0);
+        loop {
+            // まだ読んでいない分は確率1とみなすので、読み進めても、どの候補も今より良くはならない。
+            let mut ranked: Vec<_> = (candidates.iter().zip(&sequences))
+                .map(|((at, candidate), sequence)| {
+                    let (score, is_exact) = read.log_likelihood(sequence);
+                    let likelihood = (score * COST_PER_LOG_LIKELIHOOD).round() as i64;
+                    let cost = i64::from(candidate.cost).saturating_sub(likelihood);
+                    (cost, *at, is_exact, sequence)
+                })
+                .collect();
+            ranked.sort_by_key(|&(cost, at, ..)| (cost, at));
+            if let (_, at, true, _) = ranked[0] {
+                return Some(at);
+            }
+            let open = ranked.iter().filter(|(_, _, is_exact, _)| !is_exact);
+            let open: Vec<_> = open
+                .map(|(.., sequence)| *sequence)
+                .take(READ_AT_ONCE)
+                .collect();
+            self.model.read(&mut read, &open);
+        }
     }
 
     fn comparable<'a>(&self, candidates: &'a [Close]) -> Vec<(usize, &'a Close)> {
@@ -202,7 +209,7 @@ impl Rescorer {
             .collect()
     }
 
-    fn sequence(&self, context: &str, candidate: &Close) -> (Vec<u32>, usize) {
+    fn sequence(&self, context: &str, candidate: &Close) -> Sequence {
         let mut tokens = self.tokenizer.tokens(&prompt(context, &candidate.reading));
         let surface_at = tokens.len();
         tokens.extend(self.tokenizer.tokens(&fullwidth_spaces(&candidate.surface)));
@@ -316,6 +323,7 @@ mod tests {
     use crate::convert::Kind;
     use crate::gguf::build::Builder;
     use crate::gpt2::build::{Shape, model};
+    use crate::kernel::LANES;
 
     const SPECIALS: [&str; 4] = ["[UNK]", "[PAD]", "<s>", "</s>"];
 
@@ -349,7 +357,7 @@ mod tests {
         let tokens = vocabulary(&words);
         let tokens: Vec<&[u8]> = tokens.iter().map(String::as_bytes).collect();
         let shape = Shape {
-            width: 2,
+            width: LANES,
             heads: 1,
             blocks,
             context: 64,
@@ -366,7 +374,7 @@ mod tests {
                 "output_norm.bias" => values[0] = 1.0,
                 "output.weight" => {
                     for (word, &(_, like)) in likes.iter().enumerate() {
-                        values[(SPECIALS.len() + 256 + word) * 2] = like;
+                        values[(SPECIALS.len() + 256 + word) * LANES] = like;
                     }
                 }
                 _ => {}
@@ -433,6 +441,34 @@ mod tests {
         let weak = self::rescorer(&[("橋", 1.0), ("箸", 1.5)]);
         assert_eq!(chosen(&weak, &[("橋", 3000), ("箸", 3400)]), "箸");
         assert_eq!(chosen(&weak, &[("橋", 3000), ("箸", 3600)]), "橋");
+    }
+
+    #[test]
+    fn stopping_early_never_misses_the_best_candidate() {
+        let words = ["橋", "箸", "端", "橋箸", "端端", "箸箸橋", "はし"];
+        let likes = [("橋", 1.0), ("箸", 3.0), ("端", 2.5)];
+        let rescorer = large_rescorer(&likes);
+        for costs in [
+            [0; 7],
+            [0, 200, 100, 3000, 3000, 3000, 3000],
+            [0, 900, 100, 3000, 0, 2500, 1],
+            [3000, 0, 0, 1, 2, 3, 4],
+        ] {
+            let conversions: Vec<_> = (words.iter().zip(costs))
+                .map(|(word, cost)| conversion(word, cost))
+                .collect();
+            let (comparison, close) = Comparison::new("川に", &conversions).unwrap();
+            let total = |candidate: &Close| {
+                let sequence = rescorer.sequence(&comparison.context, candidate);
+                let mut read = rescorer.model.start(&sequence.0);
+                rescorer.model.read(&mut read, &[&sequence]);
+                let (score, is_exact) = read.log_likelihood(&sequence);
+                assert!(is_exact);
+                i64::from(candidate.cost) - (score * COST_PER_LOG_LIKELIHOOD).round() as i64
+            };
+            let best = (0..close.len()).min_by_key(|&at| total(&comparison.candidates[at]));
+            assert_eq!(large_rescorer(&likes).compare(&comparison), best);
+        }
     }
 
     #[test]
