@@ -23,15 +23,17 @@ struct Loaded<M> {
 }
 
 impl<M> Loaded<M> {
-    /// 選んだものが変わっていれば読み替える。読めなければ、選び直すまで前のものを使う。
-    fn follow<E>(&mut self, chosen: &'static str, load: impl FnOnce(&str) -> Result<M, E>) {
-        if self.file == chosen {
-            return;
+    /// 使う人が選んだモデル。選んだものが変わっていれば読み替える。
+    /// 読めなければ、選び直すまで前のものを使う。
+    fn follow<E>(&mut self, load: impl FnOnce(&str) -> Result<M, E>) -> &M {
+        let chosen = chosen();
+        if self.file != chosen {
+            self.file = chosen;
+            if let Ok(model) = load(chosen) {
+                self.model = model;
+            }
         }
-        self.file = chosen;
-        if let Ok(model) = load(chosen) {
-            self.model = model;
-        }
+        &self.model
     }
 }
 
@@ -69,13 +71,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         file: STANDARD,
         model: load(STANDARD)?,
     };
-    loaded.follow(chosen(), load);
+    loaded.follow(load);
     // 計算は、もともと複数のスレッドに分ける。問い合わせは1つずつ処理する。
     let loaded = Mutex::new(loaded);
     let choose = |comparison| {
         let mut loaded = loaded.lock().unwrap_or_else(PoisonError::into_inner);
-        loaded.follow(chosen(), load);
-        loaded.model.compare(&comparison)
+        loaded.follow(load).compare(&comparison)
     };
     serve(&pipe_name()?, choose, keep())?;
     Ok(())
@@ -234,18 +235,19 @@ mod tests {
 
     #[test]
     fn a_new_choice_is_loaded_once_and_a_broken_one_keeps_the_last() {
+        let settings = Settings::replace();
         let mut loaded = Loaded {
             file: STANDARD,
             model: STANDARD.to_owned(),
         };
         let unused = |_: &str| -> Result<String, ()> { panic!("読み直した") };
         let load = |file: &str| Ok::<_, ()>(file.to_owned());
-        loaded.follow(STANDARD, unused);
-        loaded.follow(LIGHT, load);
-        assert_eq!(loaded.model, LIGHT);
-        loaded.follow(LIGHT, unused);
-        loaded.follow(STANDARD, |_| Err(()));
-        assert_eq!(loaded.model, LIGHT);
-        loaded.follow(STANDARD, unused);
+        assert_eq!(loaded.follow(unused), STANDARD);
+        settings.set("Model", "xsmall");
+        assert_eq!(loaded.follow(load), LIGHT);
+        assert_eq!(loaded.follow(unused), LIGHT);
+        settings.set("Model", "small");
+        assert_eq!(loaded.follow(|_| Err(())), LIGHT);
+        assert_eq!(loaded.follow(unused), LIGHT);
     }
 }
