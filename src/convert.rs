@@ -11,7 +11,7 @@ use crate::learned::{Choice, Learned, Lesson, Strength};
 use crate::meanings::Meanings;
 use crate::romaji::{Kana, kana_at};
 use crate::sequences::{History, WordId};
-use crate::topic::{FirstPassWord, Topic};
+use crate::topic::{FirstPassWord, Topic, is_hiragana};
 
 // Mozcの`id.def`の番号。
 const SENTENCE_EDGE: PosId = 0;
@@ -331,7 +331,8 @@ impl<'a> Tables<'a> {
         }
         let mut nodes = self.nodes(keys, &Limits::new(fixed), learned);
         let first = self.shortest_path(context, keys, &nodes);
-        let best = if self.discount_by_topic(context, keys, &first, &mut nodes) {
+        let is_replaced = favor_instead_of_words(learned, keys, &first, &mut nodes);
+        let best = if self.discount_by_topic(context, keys, &first, &mut nodes) || is_replaced {
             self.shortest_path(context, keys, &nodes)
         } else {
             first
@@ -711,6 +712,7 @@ fn favor<'a>(
             let streak = i32::from(streak.min(MAX_LEARNED_STREAK));
             (LEARNED_DISCOUNT_PER_CHOICE * streak, false)
         }
+        Strength::SameSiteInsteadOfWord => return,
     };
     let mut is_known = false;
     for node in &mut nodes[first_at_start..] {
@@ -732,6 +734,40 @@ fn favor<'a>(
             ..Node::noun(keys.start, keys.len(), choice.surface, kind, cost)
         });
     }
+}
+
+/// 「変更｜語」の「語」のように、`first`で漢字などの語になったところだけを、覚えた語に替える。
+/// 読みの短い語を、「しか」や「ごと」の一部に当てないため。
+fn favor_instead_of_words(
+    learned: &Learned,
+    keys: &str,
+    first: &Conversion,
+    nodes: &mut [Node<'_>],
+) -> bool {
+    let mut is_replaced = false;
+    let mut end = 0;
+    for word in &first.segments {
+        let start = end;
+        end += word.keys.len();
+        if word.surface.chars().all(is_hiragana) {
+            continue;
+        }
+        let Some(choice) = learned.choice(word.kind, &word.reading, keys, &(start..end)) else {
+            continue;
+        };
+        if !matches!(choice.strength, Strength::SameSiteInsteadOfWord) {
+            continue;
+        }
+        for node in nodes.iter_mut() {
+            if (node.start, node.end, node.kind) == (start, end, word.kind)
+                && (node.surface, node.reading) == (choice.surface, choice.reading)
+            {
+                node.learned_discount = DECISIVE_LEARNED_DISCOUNT;
+                is_replaced = true;
+            }
+        }
+    }
+    is_replaced
 }
 
 fn push_noun<'a>(noun: Node<'a>, nodes: &mut Vec<Node<'a>>) {

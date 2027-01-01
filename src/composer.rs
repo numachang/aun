@@ -1955,7 +1955,23 @@ mod tests {
     }
 
     #[test]
-    fn numbers_one_kana_and_long_text_are_not_learned() {
+    fn a_word_of_one_kana_is_learned_only_in_the_same_place() {
+        let words = "へんこう 1 1 100 変更\nもじ 1 1 100 文字\nご 1 1 100 語\nご 1 1 2000 後\n\
+                     ごと 1 1 50 ごと\nを 1 1 0 を\nと 1 1 0 と";
+        let session = Session::with(converter_with(words, "", NO_VECTORS)).enter("henkougo");
+        assert_eq!(session.shown(), "変更|語");
+        let session = session.then(&[Key::Left, Key::Space]);
+        let session = session.choose("変更|[後]").learn();
+        let (session, shown) = session.retyped("henkougowo");
+        assert_eq!(shown, "変更|後を");
+        let (session, shown) = session.retyped("henkougoto");
+        assert_eq!(shown, "変更ごと");
+        let (_, shown) = session.retyped("mojigo");
+        assert_eq!(shown, "文字|語");
+    }
+
+    #[test]
+    fn numbers_one_kana_left_as_kana_and_long_text_are_not_learned() {
         let katakana = &[Key::To(Form::Katakana)];
         let long = "kouen".repeat(5);
         for (keys, changes) in [
