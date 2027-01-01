@@ -84,28 +84,25 @@ fn a_pause_lets_the_model_correct_what_is_shown() {
     });
 }
 
-struct Recorder(Sender<String>);
-
-impl Model for Recorder {
-    fn choose(&self, _: &Converter, _: &Question) -> Option<Conversion> {
-        None
-    }
-
-    fn prepare(&self, context: &str) {
-        self.0.send(context.to_owned()).unwrap();
-    }
-}
-
 #[test]
 fn the_model_prepares_once_for_each_input() {
     let (sender, prepared) = channel();
-    run_with_model(Recorder(sender), move |app| {
+    let choose = move |asked| {
+        let asked = serde_json::to_string(&asked).unwrap();
+        if asked.ends_with(r#","candidates":[]}"#) {
+            let _ = sender.send(asked);
+        }
+        None
+    };
+    let pipe = start("prepares", choose, |_| {});
+    let folder = this_folder();
+    run_with_model(InstalledModel { pipe, folder }, move |app| {
         let next = || prepared.recv_timeout(Duration::from_secs(10)).unwrap();
         app.enter("kouen");
-        assert_eq!(next(), "");
+        assert_eq!(next(), r#"{"context":"","candidates":[]}"#);
         app.press(VK_RETURN);
         app.enter("kouen");
-        assert_eq!(next(), "公園");
+        assert_eq!(next(), r#"{"context":"公園","candidates":[]}"#);
         app.press(VK_RETURN);
         assert!(prepared.try_recv().is_err());
     });
