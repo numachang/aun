@@ -90,10 +90,11 @@ impl Conversion {
 
 /// 語と、その語の打鍵の範囲。
 pub(crate) fn spans(words: &[Segment]) -> impl Iterator<Item = (Range<usize>, &Segment)> {
-    words.iter().scan(0, |end, word| {
-        let start = *end;
-        *end += word.keys.len();
-        Some((start..*end, word))
+    let mut end = 0;
+    words.iter().map(move |word| {
+        let start = end;
+        end += word.keys.len();
+        (start..end, word)
     })
 }
 
