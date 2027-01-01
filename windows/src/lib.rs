@@ -15,7 +15,9 @@ pub mod lessons;
 mod mode;
 pub mod model;
 pub mod popup;
+pub mod retyping;
 pub mod service;
+pub mod settings;
 pub mod theme;
 mod trace;
 

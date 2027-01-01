@@ -37,6 +37,8 @@ use windows::Win32::System::Threading::{
 };
 use windows_core::{Error, HSTRING, PCWSTR, PWSTR, Result};
 
+use crate::retyping::Retyped;
+
 /// 同時に受け付ける数。1つが返事を待っている間も、ほかのアプリを受け付ける。
 const LISTENERS: u32 = 8;
 const MAX_MESSAGE: usize = 64 * 1024;
@@ -50,13 +52,14 @@ const HIGH_INTEGRITY: u32 = 0x3000;
 pub enum Request {
     Choose(Comparison),
     Learn(Vec<Lesson>),
+    Record(Retyped),
 }
 
 /// サインインしている人ごとに別のパイプにする。やり取りの形を変えたら、番号も変える。
 pub fn pipe_name() -> Result<String> {
     let mut session = 0;
     unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut session)? };
-    Ok(format!(r"\\.\pipe\aun-model-2-{session}"))
+    Ok(format!(r"\\.\pipe\aun-model-3-{session}"))
 }
 
 /// アプリからの問い合わせに、終わるまで答え続ける。同じ名前で動いているものがあれば、エラーを返す。

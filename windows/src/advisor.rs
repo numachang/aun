@@ -10,6 +10,7 @@ use aun::{Comparison, Conversion, Converter, Lesson, Question};
 
 use crate::guard::catch;
 use crate::model::{Connection, Request};
+use crate::retyping::{self, Retyped};
 
 pub trait Model: Send + Sync {
     /// `None`なら、辞書の変換のままにする。
@@ -20,6 +21,9 @@ pub trait Model: Send + Sync {
 
     /// 使う人が直したことを、ほかのアプリにも伝わるように残す。
     fn learn(&self, _lessons: Vec<Lesson>) {}
+
+    /// 使う人が選んでいれば、打ち直した入力を残す。
+    fn record(&self, _retyped: Retyped) {}
 }
 
 pub struct InstalledModel {
@@ -49,6 +53,14 @@ impl Model for InstalledModel {
             connection.ask(&Request::Learn(lessons));
         }
     }
+
+    fn record(&self, retyped: Retyped) {
+        if retyping::is_on()
+            && let Some(connection) = Connection::open(&self.pipe, &self.folder)
+        {
+            connection.ask(&Request::Record(retyped));
+        }
+    }
 }
 
 pub struct Advisor {
@@ -59,6 +71,7 @@ pub struct Advisor {
 enum Job {
     Prepare(String),
     Learn(Vec<Lesson>),
+    Record(Retyped),
     Answer {
         converter: &'static Converter,
         question: Question,
@@ -109,6 +122,10 @@ impl Advisor {
         self.send(Job::Learn(lessons));
     }
 
+    pub fn record(&self, retyped: Retyped) {
+        self.send(Job::Record(retyped));
+    }
+
     fn send(&self, job: Job) {
         let _ = self.jobs.get_or_init(|| self.start()).send(job);
     }
@@ -122,6 +139,7 @@ impl Advisor {
                 match job {
                     Job::Prepare(context) => catch((), || model.prepare(&context)),
                     Job::Learn(lessons) => catch((), || model.learn(lessons)),
+                    Job::Record(retyped) => catch((), || model.record(retyped)),
                     Job::Answer {
                         converter,
                         question,
