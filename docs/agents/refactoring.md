@@ -46,7 +46,6 @@ aunで、変える候補と変えない候補を見分けるための資料で�
 
 | 候補 | 判断 | 条件 |
 | --- | --- | --- |
-| B. `Node`の既定値を`Node::noun`の1か所にする（`src/convert.rs`） | 採用予定、P2 | 今は項目を足すと、コンパイラーが3か所で知らせる。まとめた後は、辞書の語と記号に別の値が要る項目を見逃す。この検出を失ってよいかを、PRで説明する |
 | A. 打鍵の範囲の手計算を`spans()`に替え、`FirstPassWord`をなくす（`src/`の`convert.rs`、`topic.rs`） | 採用予定、P2 | `in_kana`と`reading_of`はまとめない。半角の`-`の扱いが違い、F7で`--release`の`--`が長音に変わる。語を移して使う`group`も替えない |
 | D. `Input::candidates`を、集める処理と並べる処理に分ける（`src/composer.rs`） | 保留、P2 | [#14](https://github.com/numachang/aun/issues/14)に着手する直前に行う |
 | C. 記号の全角と半角の判断を、`src/convert.rs`から切り出す | 保留、P3 | 記号の仕様を次に変えるときに行う。[#36](https://github.com/numachang/aun/issues/36)が当たる見込みなので、着手のときに確かめる |
