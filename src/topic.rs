@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 use std::ops::Range;
 
+use crate::convert::{Segment, spans};
 use crate::vectors::{Vector, WordVectors};
 
 const MIN_COSINE_PERMILLE: i32 = 300;
@@ -8,11 +9,6 @@ const DISCOUNT_PER_PERMILLE: i32 = 10;
 const MAX_CLUE_DISTANCE: usize = 200;
 const MAX_CONTEXT_CHARS: usize = 200;
 const MAX_CONTEXT_WORD_CHARS: usize = 20;
-
-pub(crate) struct FirstPassWord<'a> {
-    pub keys: Range<usize>,
-    pub surface: &'a str,
-}
 
 struct Clue<'a> {
     vector: Vector<'a>,
@@ -33,27 +29,28 @@ impl<'a> Topic<'a> {
         vectors: WordVectors<'a>,
         context: &'a str,
         keys: &'a str,
-        chosen: &[FirstPassWord<'a>],
+        chosen: &[Segment],
     ) -> Self {
+        let chosen: Vec<_> = spans(chosen).collect();
         let mut clues = context_clues(vectors, context);
-        clues.extend(chosen.iter().flat_map(|word| {
-            word_vectors(vectors, word.surface)
+        clues.extend(chosen.iter().flat_map(|(at, word)| {
+            word_vectors(vectors, &word.surface)
                 .into_iter()
                 .map(|vector| Clue {
                     vector,
-                    keys: Some(word.keys.clone()),
+                    keys: Some(at.clone()),
                 })
         }));
         Self {
             vectors,
             keys,
             clues,
-            starts: chosen.iter().map(|word| word.keys.start).collect(),
-            ends: chosen.iter().map(|word| word.keys.end).collect(),
+            starts: chosen.iter().map(|(at, _)| at.start).collect(),
+            ends: chosen.iter().map(|(at, _)| at.end).collect(),
             hiragana_spans: chosen
                 .iter()
-                .filter(|word| word.surface.chars().all(is_hiragana))
-                .map(|word| (word.keys.start, word.keys.end))
+                .filter(|(_, word)| word.surface.chars().all(is_hiragana))
+                .map(|(at, _)| (at.start, at.end))
                 .collect(),
         }
     }
