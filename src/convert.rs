@@ -823,7 +823,7 @@ fn keep_ascii_punctuation(segments: &mut [Segment]) {
     }
 }
 
-const LINE_BREAKS: [char; 7] = [
+pub(crate) const LINE_BREAKS: [char; 7] = [
     '\n', '\r', '\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}',
 ];
 

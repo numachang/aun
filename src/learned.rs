@@ -9,6 +9,7 @@ use crate::topic::is_hiragana;
 const MIN_READING_CHARS: usize = 2;
 const MAX_READING_CHARS: usize = 16;
 const MAX_SITE_KEYS: usize = 24;
+const SYMBOL_COMES_FIRST_STREAK: u8 = 2;
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 struct Word {
@@ -41,7 +42,13 @@ enum Change {
 pub struct Learned {
     japanese: BTreeMap<String, Choices>,
     english: BTreeMap<String, Choices>,
-    symbols: BTreeMap<String, String>,
+    symbols: BTreeMap<String, ChosenSymbol>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct ChosenSymbol {
+    latest: String,
+    streak: u8,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -142,16 +149,31 @@ impl Learned {
     pub(crate) fn has_symbol(&self, reading: &str, symbol: &str) -> bool {
         self.symbols
             .get(reading)
-            .is_some_and(|chosen| chosen == symbol)
+            .is_some_and(|chosen| chosen.latest == symbol)
+    }
+
+    pub(crate) fn first_symbol(&self, reading: &str) -> Option<&str> {
+        let chosen = self.symbols.get(reading)?;
+        let comes_first = chosen.streak >= SYMBOL_COMES_FIRST_STREAK
+            && reading.chars().count() >= MIN_READING_CHARS;
+        comes_first.then_some(&chosen.latest)
     }
 
     pub fn apply(&mut self, lesson: Lesson) {
         match lesson.0 {
             Change::Symbol(word) => {
-                self.symbols.insert(word.reading, word.surface);
+                let chosen = self.symbols.entry(word.reading).or_default();
+                if chosen.latest != word.surface {
+                    chosen.latest = word.surface;
+                    chosen.streak = 0;
+                }
+                chosen.streak = chosen.streak.saturating_add(1);
             }
             Change::Learn { word, .. } | Change::Forget(word) if !word.is_sound() => {}
             Change::Learn { word, sites } => {
+                if let Some(symbol) = self.symbols.get_mut(&word.reading) {
+                    symbol.streak = 0;
+                }
                 let choices = self.words_mut(word.kind).entry(word.reading).or_default();
                 if choices.latest != word.surface {
                     choices.latest.clone_from(&word.surface);
