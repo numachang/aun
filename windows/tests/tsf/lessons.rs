@@ -18,6 +18,8 @@ const LECTURE: &str =
 fn writer(name: &str) -> (InstalledModel, PathBuf) {
     let file = format!("aun-test-{}-{name}.jsonl", std::process::id());
     let file = std::env::temp_dir().join(file);
+    // 前に失敗したテストが、同じ番号で残していることがある。
+    let _ = fs::remove_file(&file);
     let written = file.clone();
     let receive = move |notice| {
         if let Notice::Learn(lessons) = notice {
