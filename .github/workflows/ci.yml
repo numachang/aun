@@ -101,5 +101,5 @@ jobs:
         # 説明に「出力の差: なし」の行があるPRだけ、差を失敗にする。
         run: |
           same=
-          if tr -d '\r' <<<"$DESCRIPTION" | grep -qx '出力の差: なし'; then same=--same; fi
+          if grep -qEx '出力の差: なし[[:space:]]*' <<<"$DESCRIPTION"; then same=--same; fi
           sh scripts/keystrokes.sh $same before . | tee -a "$GITHUB_STEP_SUMMARY"

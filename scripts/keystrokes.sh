@@ -9,7 +9,8 @@ if [ "$1" = --same ]; then
   must_match=1
   shift
 fi
-before=$(cd "$1" && pwd) after=$(cd "$2" && pwd)
+before=$(cd "$1" && pwd)
+after=$(cd "$2" && pwd)
 program=examples/keystrokes.rs
 results=$(mktemp -d)
 
@@ -23,22 +24,28 @@ restore() {
   if [ "$had_program" ]; then cp "$results/original.rs" "$before/$program"; else rm -f "$before/$program"; fi
 }
 trap 'restore; rm -rf "$results"' EXIT
+trap 'exit 130' INT TERM HUP
 mkdir -p "$before/examples"
 cp "$after/$program" "$before/$program"
 
-build() { (cd "$1" && cargo build --release --locked --quiet --example keystrokes); }
+build() { (cd "$1" && cargo build --release --locked --quiet --target-dir target --example keystrokes); }
+cannot_compare() {
+  echo "$1ので、打鍵ごとの出力は比べられません。"
+  [ ! "$must_match" ] || exit 1
+  exit 0
+}
+
+[ ! "$must_match" ] || echo "差があれば失敗にします。"
 build "$after"
 if ! build "$before"; then
   restore
   # 公開APIの形が変わったときは、変更前の版が持つプログラムを使う。
   if [ ! "$had_program" ] || ! build "$before"; then
-    echo "変更前の版で記録のプログラムをビルドできないので、打鍵ごとの出力は比べられません。"
-    [ ! "$must_match" ]
-    exit
+    cannot_compare "変更前の版で記録のプログラムをビルドできない"
   fi
   echo "公開APIが変わったので、変更前は、変更前の版のプログラムで記録しました。"
-  echo
 fi
+echo
 
 run() { (cd "$1" && shift && ./target/release/examples/keystrokes "$@"); }
 run "$before" record data "$after/eval/public.jsonl" "$results/before" &
@@ -46,4 +53,8 @@ run "$after" record data "$after/eval/public.jsonl" "$results/after"
 wait $!
 status=0
 run "$after" diff "$results/before" "$results/after" || status=$?
-[ "$status" -eq 0 ] || { [ "$status" -eq 1 ] && [ ! "$must_match" ]; }
+case $status in
+  0) ;;
+  1) [ ! "$must_match" ] ;;
+  *) cannot_compare "2つの記録の操作が違う" ;;
+esac

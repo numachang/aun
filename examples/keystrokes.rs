@@ -24,7 +24,7 @@ const USAGE: &str = "使い方:
 const KEYS: &str = "->|--|x->y|a=>b|[a]wo(b)|(a|{x}|<b>|\"a\"|hai!|ok?|a-b|k|ka|kka|nn|xtu|migi|kigou|\
     henkougo|kouen|12|3gatsu12nichi|made|GitHub|githubni|Visual Studio wotukau|kafka-redis|\
     sa-ba-kafka|git commit --amend suru|main.pywohiraku.|src/tanaka/main.rs|tanaka@example.com|\
-    @tanaka desu";
+    @tanaka desu|dhisuku|vu|ltu|a\\b|*a*|Cargo.toml";
 const CONTEXTS: [&str; 5] = ["", "東京で", "abc", "a\n", "("];
 /// 打ち終えた後の操作。
 const ENDINGS: &[&[Key]] = &[
@@ -63,6 +63,16 @@ const EDITS: [Key; 20] = [
     Other,
     Char('1'),
     Char('2'),
+];
+/// 何度も直して覚えさせる語と、その前に打つ綴り。
+const LEARNED_WORDS: [&str; 4] = ["kouen", "kikai", "hashi", "seikaku"];
+const BEFORE_LEARNED_WORD: [&str; 6] = [
+    "ookii",
+    "chiisai",
+    "atarashii",
+    "furui",
+    "internationalizationnado",
+    "ekino",
 ];
 const RANDOM_SESSIONS: u64 = 1500;
 /// 同じ変換器を使い続ける数。スレッドの数が違っても、同じ結果になるように決めておく。
@@ -103,9 +113,9 @@ enum Operation {
 /// 何も覚えていない状態から始める、1つの入力欄での操作。
 struct Session {
     context: Option<String>,
-    /// 先に打っておく打鍵。状態は書き出さない。
-    typed: String,
     operations: Vec<Operation>,
+    /// この番号の操作から、状態を書き出す。
+    recorded_from: usize,
 }
 
 fn key(typed: char) -> Key {
@@ -146,28 +156,52 @@ fn sessions(cases: &str) -> Result<Vec<Session>, Error> {
     inputs.push((Some("長い文章。".repeat(50)), "kouen".to_owned()));
     let mut sessions = Vec::new();
     for (context, keys) in &inputs {
-        for answer in [None, Some(1)] {
-            let typed = keys
-                .chars()
-                .map(|typed| Operation::Press(key(typed), answer));
+        let mut add = |answer, ending: &[Key], recorded_from| {
             sessions.push(Session {
                 context: context.clone(),
-                typed: String::new(),
-                operations: typed.chain([Operation::Press(Key::Enter, None)]).collect(),
+                operations: presses(keys, answer, ending).collect(),
+                recorded_from,
             });
+        };
+        add(None, &[Enter], 0);
+        add(Some(1), &[Enter], 0);
+        for ending in ENDINGS {
+            add(None, ending, keys.len());
         }
-        sessions.extend(ENDINGS.iter().map(|ending| {
-            Session {
-                context: context.clone(),
-                typed: keys.clone(),
-                operations: (ending.iter())
-                    .map(|&key| Operation::Press(key, None))
-                    .collect(),
-            }
-        }));
     }
+    // 確定しないまま打てる長さの境目を超える。
+    sessions.push(Session {
+        context: None,
+        operations: presses(&"1".repeat(310), None, &[Enter]).collect(),
+        recorded_from: 290,
+    });
+    sessions.extend(LEARNED_WORDS.map(learning_session));
     sessions.extend((0..RANDOM_SESSIONS).map(|seed| random_session(seed, &inputs)));
     Ok(sessions)
+}
+
+fn presses(keys: &str, answer: Option<usize>, ending: &[Key]) -> impl Iterator<Item = Operation> {
+    let typed = (keys.chars()).map(move |typed| Operation::Press(key(typed), answer));
+    typed.chain(ending.iter().map(|&key| Operation::Press(key, None)))
+}
+
+/// 違う語の後ろで同じ直し方を繰り返し、そのあと別の候補に直す。最後は、両方の場所に当てはまる。
+fn learning_session(word: &str) -> Session {
+    let mut operations = Vec::new();
+    for before in BEFORE_LEARNED_WORD {
+        let ending = [Left, KATAKANA, Enter];
+        operations.extend(presses(&format!("{before}{word}"), None, &ending));
+    }
+    let ending = [Left, Left, HIRAGANA, Enter];
+    operations.extend(presses(&format!("{word}noeki"), None, &ending));
+    for keys in [format!("ekino{word}noeki"), word.to_owned()] {
+        operations.extend(presses(&keys, None, &[Enter]));
+    }
+    Session {
+        context: None,
+        operations,
+        recorded_from: 0,
+    }
 }
 
 /// 同じ綴りを3回打ち、途中で直す。2回目からは、覚えたことが効く。
@@ -200,8 +234,8 @@ fn random_session(seed: u64, inputs: &[(Option<String>, String)]) -> Session {
     }
     Session {
         context: context.clone().filter(|_| random.below(4) > 0),
-        typed: String::new(),
         operations,
+        recorded_from: 0,
     }
 }
 
@@ -240,12 +274,15 @@ fn run(converter: &Converter, session: &Session) -> Value {
     converter.set_learned(Default::default());
     let mut composer = Composer::default();
     let context = || session.context.clone();
-    for typed in session.typed.chars() {
-        composer.press(converter, context, key(typed));
-    }
     let mut states = Vec::new();
-    for &operation in &session.operations {
-        let operate = || operate(converter, &mut composer, context, operation);
+    for (at, &operation) in session.operations.iter().enumerate() {
+        let operate = || match operation {
+            Operation::Press(key, _) if at < session.recorded_from => {
+                composer.press(converter, context, key);
+                Value::Null
+            }
+            _ => operate(converter, &mut composer, context, operation),
+        };
         let state = panic::catch_unwind(AssertUnwindSafe(operate));
         let is_broken = state.is_err();
         states.push(state.unwrap_or_else(|_| json!({ "パニック": true })));
@@ -263,7 +300,6 @@ fn run(converter: &Converter, session: &Session) -> Value {
     });
     json!({
         "直前の文章": session.context,
-        "先に打つ打鍵": session.typed,
         "操作": operations.collect::<Vec<_>>(),
         "状態": states,
     })
@@ -365,7 +401,7 @@ fn compare(
         }
         changed += 1;
         let (old, new): (Value, Value) = (serde_json::from_str(&old)?, serde_json::from_str(&new)?);
-        if ["直前の文章", "先に打つ打鍵", "操作"]
+        if ["直前の文章", "操作"]
             .iter()
             .any(|&name| old[name] != new[name])
         {
@@ -427,9 +463,8 @@ fn example(old: &Value, new: &Value, name: &str, step: usize) -> String {
     );
     let shown = |part: Option<&Value>| part.map_or("なし".to_owned(), Value::to_string);
     format!(
-        "直前の文章: {}\n先に打つ打鍵: {}\n操作: {}\n場所: {name}{place}\n変更前: {}\n変更後: {}\n",
+        "直前の文章: {}\n操作: {}\n場所: {name}{place}\n変更前: {}\n変更後: {}\n",
         old["直前の文章"],
-        old["先に打つ打鍵"],
         operations.collect::<Vec<_>>().join(" "),
         shown(old_part),
         shown(new_part),
@@ -528,7 +563,12 @@ mod tests {
         for line in before.lines() {
             let line: Value = serde_json::from_str(line).unwrap();
             for state in line["状態"].as_array().unwrap() {
-                names.extend(state.as_object().unwrap().keys().cloned());
+                names.extend(
+                    state
+                        .as_object()
+                        .into_iter()
+                        .flat_map(|s| s.keys().cloned()),
+                );
             }
         }
         assert_eq!(names.len(), 12, "{names:?}");
