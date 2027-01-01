@@ -18,6 +18,7 @@ use crate::guard::{Bound, Guard, catch};
 use crate::keys::{Switch, pressed, switch};
 use crate::lessons::LessonFile;
 use crate::mode::ModeIcon;
+use crate::model::Notice;
 use crate::popup::{Anchor, Content, List, Popup};
 use crate::retyping::Strokes;
 use crate::trace::trace;
@@ -390,7 +391,7 @@ impl Service {
                 None => converter.learn(response.lessons.iter().cloned()),
             }
             if let Some(advisor) = self.advisor {
-                advisor.learn(response.lessons);
+                advisor.notify(Notice::Learn(response.lessons));
             }
         }
         let is_written = self.show(document, response.commit.clone(), attributes);
@@ -408,7 +409,7 @@ impl Service {
         }
         let retyped = commit.and_then(|text| strokes.commit(text));
         if let (Some(advisor), Some(retyped)) = (self.advisor, retyped) {
-            advisor.record(retyped);
+            advisor.notify(Notice::Record(retyped));
         }
         let composer = self.composer.borrow();
         let is_erased = key == Key::Backspace && commit.is_none();

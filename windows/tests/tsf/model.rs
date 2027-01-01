@@ -4,9 +4,9 @@ use std::sync::{Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use aun::{Conversion, Converter, Question};
+use aun::{Comparison, Conversion, Converter, Question};
 use aun_windows::advisor::{InstalledModel, Model};
-use aun_windows::model::{Connection, Request, serve};
+use aun_windows::model::{Connection, Notice, serve};
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Security::Authorization::ConvertStringSidToSidW;
 use windows::Win32::Security::{
@@ -189,11 +189,12 @@ pub fn this_folder() -> std::path::PathBuf {
 
 pub fn start(
     name: &str,
-    choose: impl Fn(Request) -> Option<usize> + Send + Sync + 'static,
+    choose: impl Fn(Comparison) -> Option<usize> + Send + Sync + 'static,
+    receive: impl Fn(Notice) + Send + Sync + 'static,
 ) -> String {
     let name = pipe(name);
     let served = name.clone();
-    let server = thread::spawn(move || serve(&served, choose).unwrap());
+    let server = thread::spawn(move || serve(&served, choose, receive).unwrap());
     while !Path::new(&name).exists() {
         assert!(!server.is_finished());
         thread::sleep(Duration::from_millis(1));
@@ -203,7 +204,7 @@ pub fn start(
 
 #[test]
 fn the_model_answers_through_the_pipe() {
-    let pipe = start("answers", |_| Some(1));
+    let pipe = start("answers", |_| Some(1), |_| {});
     let folder = this_folder();
     run_with_model(InstalledModel { pipe, folder }, |app| {
         app.enter("kouen");
@@ -217,7 +218,7 @@ fn the_model_answers_through_the_pipe() {
 
 #[test]
 fn an_answer_out_of_range_is_ignored() {
-    let pipe = start("range", |_| Some(200));
+    let pipe = start("range", |_| Some(200), |_| {});
     let folder = this_folder();
     run_with_model(InstalledModel { pipe, folder }, |app| {
         app.enter("kouen");
@@ -228,7 +229,7 @@ fn an_answer_out_of_range_is_ignored() {
 
 #[test]
 fn nothing_is_sent_to_a_program_outside_the_folder() {
-    let name = start("stranger", |_| Some(1));
+    let name = start("stranger", |_| Some(1), |_| {});
     let folder = this_folder();
     assert!(Connection::open(&name, &folder).is_some());
     let elsewhere = folder.join("elsewhere");
@@ -245,7 +246,7 @@ const LOW_PIPE: &str = "AUN_TEST_LOW_PIPE";
 fn serve_with_low_integrity() {
     let name = std::env::var(LOW_PIPE).unwrap();
     lower_integrity().unwrap();
-    serve(&name, |_| Some(1)).unwrap();
+    serve(&name, |_| Some(1), |_| {}).unwrap();
 }
 
 fn lower_integrity() -> windows_core::Result<()> {
@@ -286,14 +287,14 @@ fn nothing_is_sent_to_a_program_with_lower_integrity() {
 
 #[test]
 fn only_one_model_runs_under_a_name() {
-    let name = start("single", |_| None);
-    assert!(serve(&name, |_| None).is_err());
+    let name = start("single", |_| None, |_| {});
+    assert!(serve(&name, |_| None, |_| {}).is_err());
 }
 
 #[test]
 fn a_client_that_leaves_or_sends_garbage_does_not_stop_the_model() {
     use std::io::{Read, Write};
-    let name = start("garbage", |_| Some(1));
+    let name = start("garbage", |_| Some(1), |_| {});
     for _ in 0..20 {
         drop(Connection::open(&name, &this_folder()));
         let open = || std::fs::File::options().read(true).write(true).open(&name);

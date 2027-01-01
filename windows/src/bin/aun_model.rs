@@ -2,12 +2,14 @@
 #![windows_subsystem = "windows"]
 
 use std::error::Error;
+use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
 use std::{env, fs};
 
 use aun::Rescorer;
-use aun_windows::model::{Request, pipe_name, serve};
+use aun_windows::model::{Notice, pipe_name, serve};
 use aun_windows::{lessons, retyping, settings};
+use serde::Serialize;
 use windows::Win32::System::Threading::{
     ABOVE_NORMAL_PRIORITY_CLASS, GetCurrentProcess, SetPriorityClass,
 };
@@ -39,6 +41,13 @@ fn chosen() -> &'static str {
     if is_light { LIGHT } else { STANDARD }
 }
 
+fn append(file: &Option<Mutex<PathBuf>>, records: &[impl Serialize]) {
+    if let Some(file) = file {
+        let file = file.lock().unwrap_or_else(PoisonError::into_inner);
+        let _ = lessons::append(&file, records);
+    }
+}
+
 fn main() -> Result<(), Box<dyn Error>> {
     // 確定のキーは答えを待つ。裏のアプリがCPUを使い切っていても、先に計算する。
     let _ = unsafe { SetPriorityClass(GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS) };
@@ -55,31 +64,21 @@ fn main() -> Result<(), Box<dyn Error>> {
     let loaded = Mutex::new(loaded);
     let lesson_file = lessons::path().map(Mutex::new);
     let retyped_file = retyping::path().map(Mutex::new);
-    serve(&pipe_name()?, |request| match request {
-        Request::Choose(comparison) => {
-            let mut loaded = loaded.lock().unwrap_or_else(PoisonError::into_inner);
-            loaded.follow(chosen(), load);
-            loaded.model.compare(&comparison)
-        }
-        Request::Learn(lessons) => {
-            let file = lesson_file.as_ref()?;
-            let file = file.lock().unwrap_or_else(PoisonError::into_inner);
-            let _ = lessons::append(&file, &lessons);
-            None
-        }
-        Request::Record(retyped) => {
-            let file = retyped_file.as_ref()?;
-            let file = file.lock().unwrap_or_else(PoisonError::into_inner);
-            let _ = lessons::append(&file, &[retyped]);
-            None
-        }
+    let choose = |comparison| {
+        let mut loaded = loaded.lock().unwrap_or_else(PoisonError::into_inner);
+        loaded.follow(chosen(), load);
+        loaded.model.compare(&comparison)
+    };
+    serve(&pipe_name()?, choose, |notice| match notice {
+        Notice::Learn(lessons) => append(&lesson_file, &lessons),
+        Notice::Record(retyped) => append(&retyped_file, &[retyped]),
     })?;
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
     use std::process;
     use std::sync::MutexGuard;
     use std::sync::mpsc::channel;
@@ -174,10 +173,8 @@ mod tests {
         let (sender, received) = channel();
         let served = pipe.clone();
         thread::spawn(move || {
-            serve(&served, move |request| {
-                sender.send(request).unwrap();
-                None
-            })
+            let receive = move |notice| sender.send(notice).unwrap();
+            serve(&served, |_| None, receive)
         });
         while !Path::new(&pipe).exists() {
             thread::sleep(Duration::from_millis(1));
@@ -186,11 +183,11 @@ mod tests {
         let model = InstalledModel { pipe, folder };
         // 相手の返事を待つので、戻ったときには届いている。
         let sent = || {
-            model.record(Retyped {
+            model.notify(Notice::Record(Retyped {
                 strokes: Vec::new(),
                 committed: "公園".to_owned(),
                 clean_strokes: 0,
-            });
+            }));
             received.try_iter().count()
         };
         assert_eq!(sent(), 0);
@@ -199,7 +196,7 @@ mod tests {
         settings.set("Record", "retyping");
         assert_eq!(sent(), 1);
         settings.set("Record", "");
-        model.learn(Vec::new());
+        model.notify(Notice::Learn(Vec::new()));
         assert_eq!(received.try_iter().count(), 1);
     }
 

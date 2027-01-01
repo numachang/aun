@@ -48,11 +48,18 @@ const NO_CHOICE: u8 = u8::MAX;
 /// これ以上の整合性レベルは、管理者として動くプロセス。
 const HIGH_INTEGRITY: u32 = 0x3000;
 
+/// 答えの要らない通知。
 #[derive(Debug, Deserialize, Serialize)]
-pub enum Request {
-    Choose(Comparison),
+pub enum Notice {
     Learn(Vec<Lesson>),
     Record(Retyped),
+}
+
+#[derive(Deserialize, Serialize)]
+enum Request {
+    Choose(Comparison),
+    #[serde(untagged)]
+    Notice(Notice),
 }
 
 /// サインインしている人ごとに別のパイプにする。やり取りの形を変えたら、番号も変える。
@@ -63,8 +70,12 @@ pub fn pipe_name() -> Result<String> {
 }
 
 /// アプリからの問い合わせに、終わるまで答え続ける。同じ名前で動いているものがあれば、エラーを返す。
-/// `answer`は、同時に呼ばれることがある。選んだ候補の番号を返す。
-pub fn serve(name: &str, answer: impl Fn(Request) -> Option<usize> + Sync) -> Result<()> {
+/// `choose`と`receive`は、同時に呼ばれることがある。`choose`は、選んだ候補の番号を返す。
+pub fn serve(
+    name: &str,
+    choose: impl Fn(Comparison) -> Option<usize> + Sync,
+    receive: impl Fn(Notice) + Sync,
+) -> Result<()> {
     let security = Security::only_this_user()?;
     let first = listen(name, &security, true)?;
     let others = (1..LISTENERS).map(|_| listen(name, &security, false));
@@ -72,7 +83,7 @@ pub fn serve(name: &str, answer: impl Fn(Request) -> Option<usize> + Sync) -> Re
     let pipes: Vec<File> = pipes.collect::<Result<_>>()?;
     thread::scope(|scope| {
         for pipe in pipes {
-            scope.spawn(|| answer_all(pipe, &answer));
+            scope.spawn(|| answer_all(pipe, &choose, &receive));
         }
     });
     Ok(())
@@ -108,7 +119,11 @@ fn listen(name: &str, security: &Security, is_first: bool) -> Result<File> {
     Ok(unsafe { OwnedHandle::from_raw_handle(pipe.0) }.into())
 }
 
-fn answer_all(mut pipe: File, answer: &impl Fn(Request) -> Option<usize>) {
+fn answer_all(
+    mut pipe: File,
+    choose: &impl Fn(Comparison) -> Option<usize>,
+    receive: &impl Fn(Notice),
+) {
     let handle = HANDLE(pipe.as_raw_handle());
     let mut message = vec![0; MAX_MESSAGE];
     loop {
@@ -118,9 +133,14 @@ fn answer_all(mut pipe: File, answer: &impl Fn(Request) -> Option<usize>) {
             Err(error) => error.code() == ERROR_PIPE_CONNECTED.to_hresult(),
         };
         if is_connected && let Ok(length) = pipe.read(&mut message) {
-            let choice = serde_json::from_slice(&message[..length])
-                .ok()
-                .and_then(answer);
+            let choice = match serde_json::from_slice(&message[..length]) {
+                Ok(Request::Choose(comparison)) => choose(comparison),
+                Ok(Request::Notice(notice)) => {
+                    receive(notice);
+                    None
+                }
+                Err(_) => None,
+            };
             let choice = choice.and_then(|at| u8::try_from(at).ok());
             if pipe.write_all(&[choice.unwrap_or(NO_CHOICE)]).is_ok() {
                 // 読む前に切ると、返事が消える。
@@ -170,7 +190,16 @@ impl Connection {
     }
 
     /// 選んだ候補の、`Comparison`の中での番号。
-    pub fn ask(mut self, request: &Request) -> Option<usize> {
+    pub fn choose(self, comparison: Comparison) -> Option<usize> {
+        self.send(&Request::Choose(comparison))
+    }
+
+    /// 相手が受け取るまで待つ。
+    pub fn notify(self, notice: Notice) {
+        self.send(&Request::Notice(notice));
+    }
+
+    fn send(mut self, request: &Request) -> Option<usize> {
         let message = serde_json::to_vec(request).ok()?;
         if message.len() > MAX_MESSAGE {
             return None;

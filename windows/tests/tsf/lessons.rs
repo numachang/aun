@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use aun_windows::advisor::InstalledModel;
 use aun_windows::lessons::append;
-use aun_windows::model::Request;
+use aun_windows::model::Notice;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::TextServices::IS_PRIVATE;
 
@@ -19,12 +19,12 @@ fn writer(name: &str) -> (InstalledModel, PathBuf) {
     let file = format!("aun-test-{}-{name}.jsonl", std::process::id());
     let file = std::env::temp_dir().join(file);
     let written = file.clone();
-    let pipe = start(name, move |request| {
-        if let Request::Learn(lessons) = request {
+    let receive = move |notice| {
+        if let Notice::Learn(lessons) = notice {
             append(&written, &lessons).unwrap();
         }
-        None
-    });
+    };
+    let pipe = start(name, |_| None, receive);
     let folder = this_folder();
     (InstalledModel { pipe, folder }, file)
 }
