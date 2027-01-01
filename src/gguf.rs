@@ -1,5 +1,7 @@
 use std::collections::HashMap;
 
+use crate::kernel::{LANES, Packed};
+
 const MAGIC: &[u8] = b"GGUF";
 const DEFAULT_ALIGNMENT: u64 = 32;
 const MAX_DIMENSIONS: u32 = 4;
@@ -117,6 +119,33 @@ impl<'a> Gguf<'a> {
 
     /// `shape`はGGUFの順で、先頭が1行の長さ。
     pub fn take(&mut self, name: &str, shape: &[usize]) -> Result<Vec<f32>, String> {
+        match self.claim(name, shape)? {
+            (TENSOR_F32, encoded) => finite(name, floats(encoded), |&value| value),
+            (kind, _) => Err(format!("テンソル{name}の型{kind}には対応していない")),
+        }
+    }
+
+    /// 重みを、圧縮されたまま取り出す。f32のものは8ビットに丸める。
+    pub fn take_packed(&mut self, name: &str, shape: &[usize]) -> Result<Vec<Packed>, String> {
+        let (kind, encoded) = self.claim(name, shape)?;
+        let packed: Vec<Packed> = match kind {
+            TENSOR_Q5_K => encoded.as_chunks().0.iter().flat_map(unpack_q5_k).collect(),
+            TENSOR_Q6_K => encoded.as_chunks().0.iter().flat_map(unpack_q6_k).collect(),
+            _ if shape[0].is_multiple_of(LANES) => finite(name, floats(encoded), |&value| value)?
+                .as_chunks()
+                .0
+                .iter()
+                .map(Packed::rounded)
+                .collect(),
+            _ => return Err(format!("テンソル{name}の行の長さが{LANES}の倍数ではない")),
+        };
+        // 整数の値は±128までなので、これが有限なら、どの重みも有限になる。
+        finite(name, packed, |part| {
+            part.factor.abs() * 128.0 + part.offset.abs()
+        })
+    }
+
+    fn claim(&mut self, name: &str, shape: &[usize]) -> Result<(u32, &'a [u8]), String> {
         let info = self
             .tensors
             .remove(name)
@@ -153,34 +182,35 @@ impl<'a> Gguf<'a> {
             .ok_or_else(truncated)?;
         self.unclaimed = self.unclaimed.checked_sub(length).ok_or_else(truncated)?;
 
-        let mut values = Vec::with_capacity(count);
-        match info.kind {
-            TENSOR_Q5_K => encoded
-                .as_chunks()
-                .0
-                .iter()
-                .for_each(|block| decode_q5_k(block, &mut values)),
-            TENSOR_Q6_K => encoded
-                .as_chunks()
-                .0
-                .iter()
-                .for_each(|block| decode_q6_k(block, &mut values)),
-            _ => values.extend(encoded.as_chunks().0.iter().map(|&b| f32::from_le_bytes(b))),
-        }
-        if values.iter().any(|value| !value.is_finite()) {
-            return Err(format!("テンソル{name}に数値でない値がある"));
-        }
+        Ok((info.kind, encoded))
+    }
+}
+
+fn floats(encoded: &[u8]) -> Vec<f32> {
+    encoded
+        .as_chunks()
+        .0
+        .iter()
+        .map(|&bytes| f32::from_le_bytes(bytes))
+        .collect()
+}
+
+fn finite<T>(name: &str, values: Vec<T>, size: impl Fn(&T) -> f32) -> Result<Vec<T>, String> {
+    if values.iter().all(|value| size(value).is_finite()) {
         Ok(values)
+    } else {
+        Err(format!("テンソル{name}に数値でない値がある"))
     }
 }
 
 /// llama.cppの`block_q5_K`。順に、全体の倍率と下限（f16）、32個ずつの8組の倍率と下限
 /// （6ビットずつ12バイト）、値の5ビット目（32バイト）、値の下位4ビット（128バイト）。
-fn decode_q5_k(block: &[u8; Q5_K_BYTES], out: &mut Vec<f32>) {
+fn unpack_q5_k(block: &[u8; Q5_K_BYTES]) -> [Packed; 16] {
     let scale = f16_to_f32(u16::from_le_bytes([block[0], block[1]]));
     let minimum = f16_to_f32(u16::from_le_bytes([block[2], block[3]]));
     let (packed, high, low) = (&block[4..16], &block[16..48], &block[48..]);
-    for group in 0..8 {
+    std::array::from_fn(|sixteen| {
+        let group = sixteen / 2;
         let (group_scale, group_minimum) = if group < 4 {
             (packed[group] & 63, packed[group + 4] & 63)
         } else {
@@ -189,31 +219,37 @@ fn decode_q5_k(block: &[u8; Q5_K_BYTES], out: &mut Vec<f32>) {
                 (packed[group + 4] >> 4) | (packed[group] >> 6 << 4),
             )
         };
-        let factor = scale * f32::from(group_scale);
-        let offset = minimum * f32::from(group_minimum);
-        for i in 0..32 {
-            // 2組で1バイトを分け合う。
-            let low = (low[group / 2 * 32 + i] >> (group % 2 * 4)) & 15;
-            let value = low | ((high[i] >> group & 1) << 4);
-            out.push(factor * f32::from(value) - offset);
+        Packed {
+            factor: scale * f32::from(group_scale),
+            offset: minimum * f32::from(group_minimum),
+            values: std::array::from_fn(|i| {
+                let i = sixteen % 2 * 16 + i;
+                // 2組で1バイトを分け合う。
+                let low = (low[group / 2 * 32 + i] >> (group % 2 * 4)) & 15;
+                (low | ((high[i] >> group & 1) << 4)) as i8
+            }),
         }
-    }
+    })
 }
 
 /// llama.cppの`block_q6_K`。順に、値の下位4ビット（128バイト）、値の上位2ビット
 /// （64バイト）、16個ずつの16組の倍率（i8）、全体の倍率（f16）。
-fn decode_q6_k(block: &[u8; Q6_K_BYTES], out: &mut Vec<f32>) {
+fn unpack_q6_k(block: &[u8; Q6_K_BYTES]) -> [Packed; 16] {
     let scale = f16_to_f32(u16::from_le_bytes([block[208], block[209]]));
-    for group in 0..8 {
+    std::array::from_fn(|sixteen| {
+        let group = sixteen / 2;
         let (half_block, quarter) = (group / 4, group % 4);
-        for i in 0..32 {
-            let low = block[half_block * 64 + quarter % 2 * 32 + i] >> (quarter / 2 * 4) & 15;
-            let high = block[128 + half_block * 32 + i] >> (quarter * 2) & 3;
-            let value = i32::from(low | (high << 4)) - 32;
-            let group_scale = block[192 + group * 2 + i / 16] as i8;
-            out.push(scale * f32::from(group_scale) * value as f32);
+        Packed {
+            factor: scale * f32::from(block[192 + sixteen] as i8),
+            offset: 0.0,
+            values: std::array::from_fn(|i| {
+                let i = sixteen % 2 * 16 + i;
+                let low = block[half_block * 64 + quarter % 2 * 32 + i] >> (quarter / 2 * 4) & 15;
+                let high = block[128 + half_block * 32 + i] >> (quarter * 2) & 3;
+                (low | (high << 4)) as i8 - 32
+            }),
         }
-    }
+    })
 }
 
 fn f16_to_f32(bits: u16) -> f32 {
@@ -461,6 +497,11 @@ mod tests {
             .tensor("w", &[1], &[f32::INFINITY])
             .bytes();
         assert!(take(&infinite, "w", &[1]).is_err());
+        let mut weights = [1.0; LANES];
+        weights[3] = f32::NAN;
+        let bytes = Builder::default().tensor("w", &[LANES], &weights).bytes();
+        let packed = Gguf::parse(&bytes).unwrap().take_packed("w", &[LANES]);
+        assert!(packed.is_err());
     }
 
     #[test]
@@ -485,7 +526,12 @@ mod tests {
 
     fn decode(kind: u32, block: &[u8]) -> Vec<f32> {
         let bytes = Builder::default().encoded("w", &[256], kind, block).bytes();
-        take(&bytes, "w", &[256]).unwrap()
+        let weights = Gguf::parse(&bytes).unwrap().take_packed("w", &[256]);
+        weights
+            .unwrap()
+            .iter()
+            .flat_map(|part| part.lanes().0)
+            .collect()
     }
 
     #[test]
