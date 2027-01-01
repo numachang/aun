@@ -48,6 +48,16 @@ fn append(file: &Option<Mutex<PathBuf>>, records: &[impl Serialize]) {
     }
 }
 
+/// 通知を、種類ごとに決めたファイルに残す。
+fn keep() -> impl Fn(Notice) + Sync {
+    let lesson_file = lessons::path().map(Mutex::new);
+    let retyped_file = retyping::path().map(Mutex::new);
+    move |notice| match notice {
+        Notice::Learn(lessons) => append(&lesson_file, &lessons),
+        Notice::Record(retyped) => append(&retyped_file, &[retyped]),
+    }
+}
+
 fn main() -> Result<(), Box<dyn Error>> {
     // 確定のキーは答えを待つ。裏のアプリがCPUを使い切っていても、先に計算する。
     let _ = unsafe { SetPriorityClass(GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS) };
@@ -62,17 +72,12 @@ fn main() -> Result<(), Box<dyn Error>> {
     loaded.follow(chosen(), load);
     // 計算は、もともと複数のスレッドに分ける。問い合わせは1つずつ処理する。
     let loaded = Mutex::new(loaded);
-    let lesson_file = lessons::path().map(Mutex::new);
-    let retyped_file = retyping::path().map(Mutex::new);
     let choose = |comparison| {
         let mut loaded = loaded.lock().unwrap_or_else(PoisonError::into_inner);
         loaded.follow(chosen(), load);
         loaded.model.compare(&comparison)
     };
-    serve(&pipe_name()?, choose, |notice| match notice {
-        Notice::Learn(lessons) => append(&lesson_file, &lessons),
-        Notice::Record(retyped) => append(&retyped_file, &[retyped]),
-    })?;
+    serve(&pipe_name()?, choose, keep())?;
     Ok(())
 }
 
@@ -199,6 +204,32 @@ mod tests {
         settings.set("Record", "");
         model.notify(Notice::Learn(Vec::new()));
         assert_eq!(received.try_iter().count(), 1);
+    }
+
+    #[test]
+    fn each_kind_of_notice_is_kept_in_its_own_file() {
+        let folder = env::temp_dir().join(format!("aun-test-{}-kept", process::id()));
+        // 前に失敗したテストが、同じ番号で残していることがある。
+        let _ = fs::remove_dir_all(&folder);
+        // SAFETY: Windowsでは、ほかのスレッドが環境変数を読んでいても変えられる。
+        unsafe { env::set_var("LOCALAPPDATA", &folder) };
+        let lesson = r#"{"learn":{"word":{"kind":"japanese","reading":"きく","surface":"聞く"},"sites":[]}}"#;
+        let retyped = r#"{"strokes":[{"key":"l","after":90},{"key":"Backspace","after":90,"erased":"l"}],"committed":"か","clean_strokes":3}"#;
+        let keep = keep();
+        for sent in [
+            format!(r#"{{"Learn":[{lesson},{lesson}]}}"#),
+            format!(r#"{{"Record":{retyped}}}"#),
+        ] {
+            keep(serde_json::from_str(&sent).unwrap());
+        }
+        for (file, kept) in [
+            ("learned.jsonl", format!("{lesson}\n{lesson}\n")),
+            ("retyped.jsonl", format!("{retyped}\n")),
+        ] {
+            let written = fs::read_to_string(folder.join("aun").join(file)).unwrap();
+            assert_eq!(written, kept, "{file}");
+        }
+        fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]
