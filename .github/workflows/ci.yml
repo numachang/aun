@@ -45,7 +45,7 @@ jobs:
       - run: cargo test --locked
 
   compare:
-    name: 正解数と応答時間
+    name: 変更前との比較
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -80,6 +80,7 @@ jobs:
           path: data
           key: data-${{ hashFiles('scripts/fetch-data.sh') }}
       - name: 辞書を作る
+        id: dictionary
         run: |
           mkdir before/data
           if cmp -s scripts/fetch-data.sh before/scripts/fetch-data.sh; then
@@ -92,3 +93,13 @@ jobs:
       - name: 比べる
         shell: bash
         run: sh scripts/compare.sh before . | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: 打鍵ごとの出力を比べる
+        if: ${{ !cancelled() && steps.dictionary.outcome == 'success' }}
+        shell: bash
+        env:
+          DESCRIPTION: ${{ github.event.pull_request.body }}
+        # 説明に「出力の差: なし」の行があるPRだけ、差を失敗にする。
+        run: |
+          same=
+          if grep -qEx '出力の差: なし[[:space:]]*' <<<"$DESCRIPTION"; then same=--same; fi
+          sh scripts/keystrokes.sh $same before . | tee -a "$GITHUB_STEP_SUMMARY"
