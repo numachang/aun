@@ -3,16 +3,14 @@
 
 use std::error::Error;
 use std::sync::{Mutex, PoisonError};
-use std::{env, fs, ptr};
+use std::{env, fs};
 
 use aun::Rescorer;
-use aun_windows::lessons;
 use aun_windows::model::{Request, pipe_name, serve};
-use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
+use aun_windows::{lessons, retyping, settings};
 use windows::Win32::System::Threading::{
     ABOVE_NORMAL_PRIORITY_CLASS, GetCurrentProcess, SetPriorityClass,
 };
-use windows_core::{PCWSTR, w};
 
 const STANDARD: &str = "model-small.gguf";
 const LIGHT: &str = "model.gguf";
@@ -37,22 +35,7 @@ impl<M> Loaded<M> {
 
 /// `setup.ps1`が書く。決めた2つのファイルから選ぶだけで、ほかの値なら標準にする。
 fn chosen() -> &'static str {
-    let mut name = [0u16; 16];
-    let mut size = size_of_val(&name) as u32;
-    let read = unsafe {
-        RegGetValueW(
-            HKEY_CURRENT_USER,
-            w!("Software\\aun"),
-            w!("Model"),
-            RRF_RT_REG_SZ,
-            None,
-            Some(ptr::from_mut(&mut name).cast()),
-            Some(&mut size),
-        )
-    };
-    // SAFETY: 読めたときは、必ず0で終わる。
-    let is_light =
-        read.is_ok() && unsafe { PCWSTR(name.as_ptr()).as_wide() == w!("xsmall").as_wide() };
+    let is_light = settings::is("Model", "xsmall");
     if is_light { LIGHT } else { STANDARD }
 }
 
@@ -71,6 +54,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     // 計算は、もともと複数のスレッドに分ける。問い合わせは1つずつ処理する。
     let loaded = Mutex::new(loaded);
     let lesson_file = lessons::path().map(Mutex::new);
+    let retyped_file = retyping::path().map(Mutex::new);
     serve(&pipe_name()?, |request| match request {
         Request::Choose(comparison) => {
             let mut loaded = loaded.lock().unwrap_or_else(PoisonError::into_inner);
@@ -83,6 +67,12 @@ fn main() -> Result<(), Box<dyn Error>> {
             let _ = lessons::append(&file, &lessons);
             None
         }
+        Request::Record(retyped) => {
+            let file = retyped_file.as_ref()?;
+            let file = file.lock().unwrap_or_else(PoisonError::into_inner);
+            let _ = lessons::append(&file, &[retyped]);
+            None
+        }
     })?;
     Ok(())
 }
@@ -90,7 +80,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 #[cfg(test)]
 mod tests {
     use windows::Win32::System::Registry::*;
-    use windows_core::HSTRING;
+    use windows_core::{HSTRING, w};
 
     use super::*;
 

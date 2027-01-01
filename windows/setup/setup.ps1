@@ -11,6 +11,10 @@ enable     自分の入力方式の一覧に、aunを加える。registerが使�
 disable    自分の入力方式の一覧から、aunを外す。unregisterが使う。
 use-xsmall 小さくて軽い小型AIモデルを使う。すぐに切り替わる。
 use-small  標準の小型AIモデルに戻す。
+record-retyping
+           Backspaceで打ち直した入力を、自分のフォルダーに残す。次に確定する入力から効く。初めは残さない。
+stop-recording
+           打ち直した入力を残すのをやめる。残したファイルは消さない。
 check      登録とファイルが残っていないか調べる。何も変えない。
 
 registerとunregisterには、管理者の権限が要る。
@@ -18,7 +22,7 @@ registerとunregisterには、管理者の権限が要る。
 [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'High')]
 param(
     [Parameter(Mandatory)]
-    [ValidateSet('register', 'unregister', 'enable', 'disable', 'use-small', 'use-xsmall', 'check')]
+    [ValidateSet('register', 'unregister', 'enable', 'disable', 'use-small', 'use-xsmall', 'record-retyping', 'stop-recording', 'check')]
     [string]$Action
 )
 
@@ -216,14 +220,12 @@ function Stop-Model {
     }
 }
 
-# aun_model.exeが、問い合わせのたびに読む。
-function Set-Model([string]$Name) {
+function Set-Choice([string]$Name, [string]$Value) {
     $key = "Registry::HKEY_USERS\$(Get-SignedInUser)\Software\aun"
     if (-not (Test-Path -LiteralPath $key)) {
         New-Item -Path $key | Out-Null
     }
-    Set-ItemProperty -LiteralPath $key -Name 'Model' -Value $Name
-    "小型AIモデルを$($Name)にしました。"
+    Set-ItemProperty -LiteralPath $key -Name $Name -Value $Value
 }
 
 function Enable-Aun {
@@ -408,8 +410,10 @@ switch ($Action) {
     'check' { }
     'enable' { exit [int](-not (Enable-Aun)) }
     'disable' { exit [int](-not (Disable-Aun)) }
-    'use-small' { Set-Model 'small'; exit }
-    'use-xsmall' { Set-Model 'xsmall'; exit }
+    'use-small' { Set-Choice 'Model' 'small'; '小型AIモデルをsmallにしました。'; exit }
+    'use-xsmall' { Set-Choice 'Model' 'xsmall'; '小型AIモデルをxsmallにしました。'; exit }
+    'record-retyping' { Set-Choice 'Record' 'retyping'; '打ち直した入力を、%LOCALAPPDATA%\aun\retyped.jsonlに残します。'; exit }
+    'stop-recording' { Set-Choice 'Record' 'nothing'; '打ち直した入力を、もう残しません。'; exit }
     default {
         Assert-Administrator
         if (-not $PSCmdlet.ShouldProcess($env:COMPUTERNAME, "aunの$Action")) {

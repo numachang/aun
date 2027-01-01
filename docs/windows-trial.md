@@ -110,6 +110,30 @@ powershell -ExecutionPolicy Bypass -File "C:\Program Files\aun\setup\setup.ps1" 
 
 選んだものは、新しい版に入れ替えても残り、解除すると消えます。
 
+### 打ち直しを記録する
+
+Backspaceで打ち直した入力を、打ち間違いの傾向を調べるために残せます。初めは残しません。残す内容は[打ち直しの記録](windows.md#打ち直しの記録)にあります。aunがネットワークに送ることはありません。登録を解除しても、ファイルは残ります。
+
+**注意**: ターミナルでパスワードを聞かれたときのように、パスワードの欄だとaunに分からない場所では、打ち直したパスワードも残ります。そこでは、aunを切って打ってください。
+
+残し始める。ふつうのPowerShellで実行でき、次に確定する入力から残る:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File "C:\Program Files\aun\setup\setup.ps1" record-retyping
+```
+
+やめる:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File "C:\Program Files\aun\setup\setup.ps1" stop-recording
+```
+
+残したものを消す:
+
+```powershell
+Remove-Item "$env:LOCALAPPDATA\aun\retyped.jsonl"
+```
+
 ### 覚えた語を見る、消す
 
 直した語は、`%LOCALAPPDATA%\aun\learned.jsonl`に、1行に1つずつ残ります。aunがネットワークに送ることはありません。登録を解除しても、このファイルは残ります。

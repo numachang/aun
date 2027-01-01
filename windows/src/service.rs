@@ -19,6 +19,7 @@ use crate::keys::{Switch, pressed, switch};
 use crate::lessons::LessonFile;
 use crate::mode::ModeIcon;
 use crate::popup::{Anchor, Content, List, Popup};
+use crate::retyping::Strokes;
 use crate::trace::trace;
 
 /// 打つ手がこれだけ止まったら、モデルに聞く。
@@ -39,6 +40,7 @@ struct Service {
     timer: RefCell<Option<Timer>>,
     activation: RefCell<Option<Rc<Activation>>>,
     composer: RefCell<Composer>,
+    strokes: RefCell<Strokes>,
     /// 最後に打った欄が、打ったものを覚えない欄だった。
     is_private: Cell<bool>,
     /// 文書に出ている入力。`composer`が空でない間だけある。
@@ -289,6 +291,7 @@ impl Service {
     /// 表示中の文字を、確定したことにする。
     fn terminated(&self) {
         self.composer.borrow_mut().terminated();
+        self.strokes.borrow_mut().discard();
         self.forget_if_private();
     }
 
@@ -390,7 +393,25 @@ impl Service {
                 advisor.learn(response.lessons);
             }
         }
+        self.record(key, response.commit.as_deref(), response.pass_key);
         self.show(document, response.commit, attributes) && !response.pass_key
+    }
+
+    fn record(&self, key: Key, commit: Option<&str>, is_passed: bool) {
+        let mut strokes = self.strokes.borrow_mut();
+        if self.is_private.get() {
+            strokes.discard();
+            return;
+        }
+        let retyped = commit.and_then(|text| strokes.commit(text));
+        if let (Some(advisor), Some(retyped)) = (self.advisor, retyped) {
+            advisor.record(retyped);
+        }
+        let composer = self.composer.borrow();
+        let is_committed = commit.is_some() && composer.is_empty();
+        if !is_committed && !is_passed {
+            strokes.push(key, composer.view().keys);
+        }
     }
 
     /// 文書に書けなければ、入力をやめて`false`を返す。
@@ -403,6 +424,7 @@ impl Service {
         let is_written = self.write(document, commit, attributes).is_ok();
         if !is_written {
             self.composer.take();
+            self.strokes.borrow_mut().discard();
             self.focus.take();
             if let Some(shown) = self.shown.take() {
                 let _ = document.end(&shown.composition);
@@ -627,6 +649,7 @@ impl TextService {
                 timer: RefCell::default(),
                 activation: RefCell::default(),
                 composer: RefCell::default(),
+                strokes: RefCell::default(),
                 is_private: Cell::default(),
                 shown: RefCell::default(),
                 focus: RefCell::default(),

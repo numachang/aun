@@ -7,14 +7,18 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::{env, io};
 
 use aun::{Converter, Learned, Lesson};
+use serde::Serialize;
 
-/// 使う人のフォルダーにある。ストアアプリなどの制限の強いアプリでは、別の場所になり、見つからない。
-pub fn path() -> Option<PathBuf> {
-    let folder = env::var_os("LOCALAPPDATA")?;
-    Some(Path::new(&folder).join("aun").join("learned.jsonl"))
+/// 使う人のフォルダー。ストアアプリなどの制限の強いアプリでは、別の場所を指す。
+pub(crate) fn folder() -> Option<PathBuf> {
+    Some(Path::new(&env::var_os("LOCALAPPDATA")?).join("aun"))
 }
 
-pub fn append(path: &Path, lessons: &[Lesson]) -> io::Result<()> {
+pub fn path() -> Option<PathBuf> {
+    Some(folder()?.join("learned.jsonl"))
+}
+
+pub fn append(path: &Path, records: &[impl Serialize]) -> io::Result<()> {
     if let Some(folder) = path.parent() {
         fs::create_dir_all(folder)?;
     }
@@ -27,8 +31,8 @@ pub fn append(path: &Path, lessons: &[Lesson]) -> io::Result<()> {
     if !ends_with_line_break(&mut file)? {
         lines.push(b'\n');
     }
-    for lesson in lessons {
-        serde_json::to_writer(&mut lines, lesson)?;
+    for record in records {
+        serde_json::to_writer(&mut lines, record)?;
         lines.push(b'\n');
     }
     file.write_all(&lines)
