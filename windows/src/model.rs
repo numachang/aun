@@ -258,3 +258,21 @@ impl Drop for Security {
         let _ = unsafe { LocalFree(Some(HLOCAL(self.0.0))) };
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 入れ替えの間は、アプリとモデルの版が違うことがある。形を変えるなら、パイプの番号も変える。
+    #[test]
+    fn requests_keep_their_form_on_the_pipe() {
+        for sent in [
+            r#"{"Choose":{"context":"話を","candidates":[{"reading":"きく","surface":"聞く","cost":1}]}}"#,
+            r#"{"Learn":[{"learn":{"word":{"kind":"japanese","reading":"きく","surface":"聞く"},"sites":[]}}]}"#,
+            r#"{"Record":{"strokes":[{"key":"k","after":90}],"committed":"聞く","clean_strokes":3}}"#,
+        ] {
+            let request: Request = serde_json::from_str(sent).unwrap();
+            assert_eq!(serde_json::to_string(&request).unwrap(), sent);
+        }
+    }
+}

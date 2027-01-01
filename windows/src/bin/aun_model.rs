@@ -79,39 +79,57 @@ fn main() -> Result<(), Box<dyn Error>> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::{Path, PathBuf};
+    use std::process;
+    use std::sync::MutexGuard;
+    use std::sync::mpsc::channel;
+    use std::thread;
+    use std::time::Duration;
+
+    use aun_windows::advisor::{InstalledModel, Model};
+    use aun_windows::retyping::Retyped;
     use windows::Win32::System::Registry::*;
     use windows_core::{HSTRING, w};
 
     use super::*;
 
     /// PCの設定に触れないように、`HKEY_CURRENT_USER`を一時ファイルのレジストリに替える。
-    #[test]
-    fn only_xsmall_chooses_the_light_model() {
-        let file = env::temp_dir().join(format!("aun-test-{}.hiv", std::process::id()));
-        let mut settings = HKEY::default();
-        let path = HSTRING::from(file.as_path());
-        let access = KEY_ALL_ACCESS.0;
-        unsafe {
-            RegLoadAppKeyW(&path, &mut settings, access, REG_PROCESS_APPKEY, None)
-                .ok()
-                .unwrap();
-            RegOverridePredefKey(HKEY_CURRENT_USER, Some(settings))
-                .ok()
-                .unwrap();
+    /// プロセス全体で替わるので、使うテストは1つずつ動かす。
+    struct Settings {
+        key: HKEY,
+        file: PathBuf,
+        _turn: MutexGuard<'static, ()>,
+    }
+
+    impl Settings {
+        fn replace() -> Self {
+            static TURN: Mutex<()> = Mutex::new(());
+            let turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+            let file = env::temp_dir().join(format!("aun-test-{}.hiv", process::id()));
+            let mut key = HKEY::default();
+            let path = HSTRING::from(file.as_path());
+            unsafe {
+                RegLoadAppKeyW(&path, &mut key, KEY_ALL_ACCESS.0, REG_PROCESS_APPKEY, None)
+                    .ok()
+                    .unwrap();
+                RegOverridePredefKey(HKEY_CURRENT_USER, Some(key))
+                    .ok()
+                    .unwrap();
+            }
+            Self {
+                key,
+                file,
+                _turn: turn,
+            }
         }
-        assert_eq!(chosen(), STANDARD);
-        for (name, expected) in [
-            ("xsmall", LIGHT),
-            ("small", STANDARD),
-            ("", STANDARD),
-            ("xsmall-but-much-longer-than-the-buffer", STANDARD),
-        ] {
-            let value: Vec<u16> = name.encode_utf16().chain([0]).collect();
+
+        fn set(&self, name: &str, value: &str) {
+            let value: Vec<u16> = value.encode_utf16().chain([0]).collect();
             unsafe {
                 RegSetKeyValueW(
-                    settings,
+                    self.key,
                     w!("Software\\aun"),
-                    w!("Model"),
+                    &HSTRING::from(name),
                     REG_SZ.0,
                     Some(value.as_ptr().cast()),
                     size_of_val(&value[..]) as u32,
@@ -119,15 +137,70 @@ mod tests {
                 .ok()
                 .unwrap();
             }
+        }
+    }
+
+    impl Drop for Settings {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = RegOverridePredefKey(HKEY_CURRENT_USER, None);
+                let _ = RegCloseKey(self.key);
+            }
+            for suffix in ["", ".LOG1", ".LOG2"] {
+                let _ = fs::remove_file(format!("{}{suffix}", self.file.display()));
+            }
+        }
+    }
+
+    #[test]
+    fn only_xsmall_chooses_the_light_model() {
+        let settings = Settings::replace();
+        assert_eq!(chosen(), STANDARD);
+        for (name, expected) in [
+            ("xsmall", LIGHT),
+            ("small", STANDARD),
+            ("", STANDARD),
+            ("xsmall-but-much-longer-than-the-buffer", STANDARD),
+        ] {
+            settings.set("Model", name);
             assert_eq!(chosen(), expected, "{name}");
         }
-        unsafe {
-            RegOverridePredefKey(HKEY_CURRENT_USER, None).ok().unwrap();
-            RegCloseKey(settings).ok().unwrap();
+    }
+
+    #[test]
+    fn retyped_input_is_sent_only_when_recording_is_chosen() {
+        let settings = Settings::replace();
+        let pipe = format!(r"\\.\pipe\aun-test-{}-recording", process::id());
+        let (sender, received) = channel();
+        let served = pipe.clone();
+        thread::spawn(move || {
+            serve(&served, move |request| {
+                sender.send(request).unwrap();
+                None
+            })
+        });
+        while !Path::new(&pipe).exists() {
+            thread::sleep(Duration::from_millis(1));
         }
-        for suffix in ["", ".LOG1", ".LOG2"] {
-            let _ = fs::remove_file(format!("{}{suffix}", file.display()));
-        }
+        let folder = env::current_exe().unwrap().parent().unwrap().to_owned();
+        let model = InstalledModel { pipe, folder };
+        // 相手の返事を待つので、戻ったときには届いている。
+        let sent = || {
+            model.record(Retyped {
+                strokes: Vec::new(),
+                committed: "公園".to_owned(),
+                clean_strokes: 0,
+            });
+            received.try_iter().count()
+        };
+        assert_eq!(sent(), 0);
+        settings.set("Record", "");
+        assert_eq!(sent(), 0);
+        settings.set("Record", "retyping");
+        assert_eq!(sent(), 1);
+        settings.set("Record", "");
+        model.learn(Vec::new());
+        assert_eq!(received.try_iter().count(), 1);
     }
 
     #[test]
