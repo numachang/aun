@@ -84,6 +84,34 @@ fn verify(cases: &[Case], engines: [&Converter; 2]) {
     println!("verified {} cases, {count} candidates", cases.len());
 }
 
+/// 入力がないところで打つ記号を、直前の文章があるアプリとないアプリで照合する。
+fn symbols_alone(engines: [&Converter; 2]) {
+    let mut committed = 0;
+    for context in ["", "そうですか", "OK", "明日（金曜", "明日(金曜", "はい\n"] {
+        for shown in [Some(context.to_owned()), None] {
+            for symbol in (' '..='~').filter(char::is_ascii_punctuation) {
+                let mut composers = [Composer::default(), Composer::default()];
+                for k in [
+                    Key::Char('k'),
+                    Key::Char('a'),
+                    Key::Enter,
+                    Key::Char(symbol),
+                ] {
+                    let [a, b] = [0, 1].map(|i| {
+                        let context = || shown.clone();
+                        composers[i].press(engines[i], context, k)
+                    });
+                    assert_eq!(a, b, "{shown:?} {symbol}");
+                    assert_eq!(composers[0].view(), composers[1].view(), "{symbol}");
+                    committed += usize::from(k == Key::Char(symbol) && a.commit.is_some());
+                }
+            }
+        }
+    }
+    assert!(committed > 0 && engines[1].blood_active());
+    println!("verified {committed} symbols committed alone");
+}
+
 /// 書きかけや打ち間違いの英単語を、Tabで選ぶところまで照合する。
 fn complete(engines: [&Converter; 2]) {
     let mut composers = [Composer::default(), Composer::default()];
@@ -406,6 +434,7 @@ fn main() {
     });
     assert!(found.contains(&true), "モデルがない");
     learn(engines);
+    symbols_alone(engines);
     complete(engines);
     choose_last(engines);
 }

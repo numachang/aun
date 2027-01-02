@@ -21,7 +21,7 @@ const USAGE: &str = "使い方:
   keystrokes diff <変更前.jsonl> <変更後.jsonl>   差がなければ0、あれば1、比べられなければ2で終わる";
 
 /// 文例にない、記号、数字、名前、綴りの途中など。`|`で区切る。
-const KEYS: &str = "->|--|x->y|a=>b|[a]wo(b)|(a|{x}|<b>|\"a\"|hai!|ok?|a-b|k|ka|kka|nn|xtu|migi|kigou|\
+const KEYS: &str = "->|--|x->y|a=>b|[a]wo(b)|(a|{x}|<b>|\"a\"|hai!|ok?|?|!|()|a-b|k|ka|kka|nn|xtu|migi|kigou|\
     henkougo|kouen|12|3gatsu12nichi|made|GitHub|githubni|Visual Studio wotukau|kafka-redis|\
     sa-ba-kafka|git commit --amend suru|main.pywohiraku.|src/tanaka/main.rs|tanaka@example.com|\
     @tanaka desu|dhisuku|vu|ltu|a\\b|*a*|Cargo.toml";

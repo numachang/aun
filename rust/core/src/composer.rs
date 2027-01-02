@@ -213,7 +213,8 @@ impl Composer {
     /// [`press`](Self::press)に渡すキーか。状態は変えない。
     /// アプリに渡す括弧も、閉じる側の幅を合わせるために覚えるので、`press`で見る。
     pub fn accepts(&self, key: Key) -> bool {
-        !self.is_empty() || matches!(key, Key::Char(c) if starts_input(c) || is_bracket(c))
+        !self.is_empty()
+            || matches!(key, Key::Char(c) if starts_input(c) || stands_alone(c) || is_bracket(c))
     }
 
     /// `context`は、カーソルの直前にある文章。入力がないところから始めるときにだけ呼ぶ。
@@ -404,11 +405,14 @@ impl Composer {
 }
 
 fn start(converter: &Converter, before: impl FnOnce() -> Before, key: Key) -> (State, Response) {
-    let input = match key {
-        Key::Char(key) if starts_input(key) => first_input(converter, before, key),
-        _ => None,
+    let Key::Char(key) = key else {
+        return (State::Empty, PASSED);
     };
+    let input = (starts_input(key) || stands_alone(key))
+        .then(|| first_input(converter, before, key))
+        .flatten();
     match input {
+        Some(input) if stands_alone(key) => (State::Empty, input.commit(converter, false)),
         Some(input) => (State::Typing(input), USED),
         None => (State::Empty, PASSED),
     }
@@ -544,6 +548,12 @@ fn commit(text: String, lessons: Vec<Lesson>, pass_key: bool) -> Response {
 
 fn starts_input(key: char) -> bool {
     key.is_ascii_alphanumeric() || key == '.' || key == ',' || matches!(key, '[' | ']')
+}
+
+/// 文章の続きに1つだけ打つ記号。全角になるなら、すぐ確定する。
+/// `/`や`:`などは、コマンドやアプリの補完に使うので、いつもアプリに渡す。
+fn stands_alone(key: char) -> bool {
+    matches!(key, '?' | '!' | '(' | ')')
 }
 
 fn recent(mut text: String) -> String {
@@ -1462,6 +1472,48 @@ mod tests {
         let mut quote = session("[");
         assert_eq!(quote.press(Key::Enter), committed("「", false));
         assert_eq!(session("[kouen]").shown(), "「|公園|」");
+    }
+
+    #[test]
+    fn a_symbol_alone_follows_the_committed_text() {
+        for (context, key, text) in [
+            ("そうですか", '?', "？"),
+            ("すごい", '!', "！"),
+            ("すごい！", '?', "？"),
+            ("明日", '(', "（"),
+            ("明日（金曜", ')', "）"),
+        ] {
+            let mut session = Session::new();
+            session.context = Some(context.into());
+            assert!(session.composer.accepts(Key::Char(key)), "{context}{key}");
+            let response = session.press(Key::Char(key));
+            assert_eq!(response, committed(text, false), "{context}{key}");
+            assert!(session.composer.is_empty(), "{context}{key}");
+        }
+        for (context, key) in [
+            ("", '?'),
+            ("そうですか\n", '?'),
+            ("OK", '?'),
+            ("print", '('),
+            ("明日(金曜", ')'),
+            ("はい", '/'),
+            ("はい", ':'),
+            ("はい", '@'),
+        ] {
+            let mut session = Session::new();
+            session.context = Some(context.into());
+            assert_eq!(session.press(Key::Char(key)), PASSED, "{context}{key}");
+        }
+    }
+
+    #[test]
+    fn a_symbol_alone_follows_the_last_commit_when_the_app_shows_no_text() {
+        let mut session = session("kouen");
+        session.context = None;
+        session.press(Key::Enter);
+        for (key, text) in [('(', "（"), (')', "）"), ('?', "？")] {
+            assert_eq!(session.press(Key::Char(key)), committed(text, false));
+        }
     }
 
     #[test]

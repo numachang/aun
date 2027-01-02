@@ -56,6 +56,27 @@ fn a_square_bracket_becomes_a_japanese_quote_unless_it_follows_ascii() {
 }
 
 #[test]
+fn a_symbol_alone_is_committed_wide_after_japanese_and_left_to_the_app_after_ascii() {
+    run(|app| {
+        app.enter("kouen");
+        app.press(VK_RETURN);
+        assert!(app.press_character('?'));
+        app.assert_ended("公園？");
+        assert_eq!(app.field.around_caret(), ("公園？".into(), String::new()));
+    });
+    run(|app| {
+        app.field.write("OK");
+        assert!(!app.press_character('?'));
+        app.assert_ended("OK");
+    });
+    run(|app| {
+        app.field.write("公園");
+        assert!(!app.press_character('/'));
+        app.assert_ended("公園");
+    });
+}
+
+#[test]
 fn a_parenthesis_left_to_an_unreadable_app_still_decides_its_closing_one() {
     run(|app| {
         app.field.owner.is_transitory.set(true);
