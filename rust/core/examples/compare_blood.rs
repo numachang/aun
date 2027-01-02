@@ -107,6 +107,8 @@ fn complete(engines: [&Converter; 2]) {
         "statusde",
         "cd docum",
         "kyouha",
+        "tanaka@example.com",
+        "kyousrc/tanaka/main.rs",
     ] {
         for ending in [
             &[Key::Tab, Key::Enter, Key::Enter][..],

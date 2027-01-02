@@ -3,6 +3,8 @@ namespace aun
 @derive(Copy, Eq)
 priv struct Path { cost: i32, right: u64, kind: u8, prev: u64, node: u64, last: u64 = NONE, pair: u64 = EMPTY_PAIR, hash: u64 = 14695981039346656037 }
 priv fn connection(d: [u8], dict: Dict, a: Path, kind: u8, left: u64) -> i32 {
+    // Language detection restarts after a space that follows a leading path.
+    if a.kind == 'B' && a.right == 0 && kind != 'B' { return link(d, dict, 0, left) }
     if a.kind == 'B' { return if kind == 'J' { 4000 } else { 0 } }
     if kind == 'B' { return if a.kind == 'E' { 0 } else { 30000 } }
     let extra: i32 = if a.kind == 'J' && a.right == 2600 && kind == 'E' { 500 } else { 0 }

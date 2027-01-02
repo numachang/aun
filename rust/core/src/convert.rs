@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::dictionary::{Dictionary, PosId, Prefix, Tables};
 use crate::form::wide;
 use crate::learned::{Choice, Learned, Lesson, Strength};
+use crate::literal;
 use crate::meanings::Meanings;
 use crate::romaji::{Kana, kana_at};
 use crate::sequences::{History, WordId};
@@ -42,7 +43,7 @@ const MAX_ENGLISH_LEN: usize = 40;
 const JAPANESE_AFTER_SPACE_COST: i32 = 4000;
 const OPTION_BASE_COST: i32 = 1500;
 const OPTION_COST_PER_KEY: i32 = 900;
-const FILE_EXTENSIONS: &[&str] = &[
+pub(crate) const FILE_EXTENSIONS: &[&str] = &[
     "bat", "c", "cfg", "conf", "cpp", "cs", "css", "csv", "dll", "docx", "env", "exe", "gif",
     "git", "go", "h", "html", "ini", "java", "jpg", "js", "json", "jsonl", "jsx", "kt", "lock",
     "log", "md", "pdf", "php", "png", "pptx", "ps1", "py", "rb", "rs", "sh", "sql", "svg", "swift",
@@ -134,10 +135,13 @@ pub(crate) struct Fixed {
 struct Limits<'a> {
     walls: BTreeSet<usize>,
     words: Vec<(Range<usize>, &'a Segment)>,
+    /// 打ったまま1語にする範囲。
+    literals: Vec<Range<usize>>,
 }
 
 impl<'a> Limits<'a> {
-    fn new(fixed: &'a [Fixed]) -> Self {
+    /// `literals`のうち、`fixed`と重なるものは使わない。直した結果を優先するため。
+    fn new(fixed: &'a [Fixed], mut literals: Vec<Range<usize>>) -> Self {
         let mut walls = BTreeSet::new();
         let mut words = Vec::new();
         for range in fixed {
@@ -148,7 +152,16 @@ impl<'a> Limits<'a> {
                 words.push((start + at.start..start + at.end, word));
             }
         }
-        Self { walls, words }
+        literals.retain(|literal| {
+            let mut others = fixed.iter().map(|fixed| &fixed.keys);
+            !others.any(|keys| keys.start < literal.end && literal.start < keys.end)
+        });
+        walls.extend(literals.iter().flat_map(|keys| [keys.start, keys.end]));
+        Self {
+            walls,
+            words,
+            literals,
+        }
     }
 
     fn wall_after(&self, at: usize) -> Option<usize> {
@@ -406,7 +419,8 @@ impl<'a> Tables<'a> {
         if let Some(key) = keys.chars().find(|c| !matches!(c, ' '..='~')) {
             return Err(UnsupportedKey(key));
         }
-        let mut nodes = self.nodes(keys, &Limits::new(fixed), learned);
+        let literals = literal::ranges(context, keys, |word| self.english.level(word).is_some());
+        let mut nodes = self.nodes(keys, &Limits::new(fixed, literals), learned);
         let first = self.shortest_path(context, keys, &nodes, &mut recent.first);
         let is_replaced = favor_instead_of_words(learned, keys, &first, &mut nodes);
         let best = if self.discount_by_topic(context, keys, &first, &mut nodes) || is_replaced {
@@ -446,6 +460,13 @@ impl<'a> Tables<'a> {
             .collect();
         let mut nodes = Vec::new();
         for start in 0..keys.len() {
+            if let Some(literal) = limits.literals.iter().find(|keys| keys.contains(&start)) {
+                if start == literal.start {
+                    let word = &keys[literal.clone()];
+                    nodes.push(Node::noun(start, word.len(), word, Kind::English, 0));
+                }
+                continue;
+            }
             let first_at_start = nodes.len();
             self.push_japanese(&kana, start, start, &self.japanese.all(), &mut nodes);
             for &Kana { text, key_count } in &kana[start] {
@@ -463,7 +484,15 @@ impl<'a> Tables<'a> {
             self.push_names(within, start, &mut nodes);
             nodes.extend(option(within, start));
             nodes.extend(self.file_name(within, start));
-            nodes.extend(non_letter(within, start));
+            nodes.extend(non_letter(within, start).map(|node| {
+                // 始めに打ったパスなどの後ろでは、文の初めと同じように、日本語か英語かを決める。
+                // `cat ./a.txt make`のように、コマンドの途中なら変えない。
+                let restarts = node.kind == Kind::Space
+                    && limits.literals.iter().any(|keys| keys.end == start)
+                    && !keys[..start].contains(' ');
+                let right = if restarts { SENTENCE_EDGE } else { node.right };
+                Node { right, ..node }
+            }));
             for (end, kind, choice) in learned_words(learned, &kana, keys, start) {
                 favor(&mut nodes, first_at_start, start..end, kind, &choice);
             }
@@ -729,6 +758,9 @@ impl<'a> Tables<'a> {
     fn connection<T>(&self, previous: &State<T>, kind: Kind, left: PosId) -> Option<i32> {
         match (previous.kind, kind) {
             (Kind::English, Kind::English) => None,
+            (Kind::Space, _) if previous.right == SENTENCE_EDGE && kind != Kind::Space => {
+                Some(self.connections.cost(SENTENCE_EDGE, left))
+            }
             (Kind::Space, Kind::Japanese) => Some(JAPANESE_AFTER_SPACE_COST),
             (Kind::English, Kind::Space) | (Kind::Space, _) => Some(0),
             (_, Kind::Space) => Some(STRAY_SPACE_COST),
@@ -1414,6 +1446,35 @@ mod tests {
     }
 
     #[test]
+    fn paths_and_addresses_survive_every_candidate() {
+        let converter =
+            converter("たなか 1 1 0 田中\nまけ 1 1 0 負け\nを 1 1 0 を\nです 1 1 0 です");
+        for keys in ["/make", "$tanaka", "tanaka@make.com", "tanaka/make.rs"] {
+            assert_eq!(candidate_texts(&converter, "", keys), [keys]);
+            for text in candidate_texts(&converter, "", &format!("{keys} desu.")) {
+                assert!(text.starts_with(keys), "{text}");
+            }
+        }
+        for (context, keys, expected) in [
+            ("", "tanaka@make", "田中@負け"),
+            ("", "@tanaka", "@田中"),
+            ("", "tanaka/make.rswo", "tanaka/make.rsを"),
+            ("/", "make", "make"),
+            ("", "make", "負け"),
+        ] {
+            assert_eq!(text(&converter, context, keys), expected);
+        }
+    }
+
+    #[test]
+    fn a_space_after_a_leading_path_restarts_language_detection() {
+        let words = "です 1 1 9000 です";
+        assert_eq!(convert(words, "go desu"), "go desu");
+        assert_eq!(convert(words, "/go desu"), "/go です");
+        assert_eq!(convert(words, "cat ./go desu"), "cat ./go desu");
+    }
+
+    #[test]
     fn prefers_english_after_a_space() {
         let words = "で 1 1 0 デ\nの 1 1 0 の";
         assert_eq!(convert(words, "go dev"), "go dev");
@@ -1551,7 +1612,7 @@ mod tests {
             converter
                 .dictionary
                 .tables()
-                .nodes(&keys, &Limits::new(&[]), &Learned::default())
+                .nodes(&keys, &Limits::new(&[], Vec::new()), &Learned::default())
                 .len()
         };
         assert!(count(2000) < count(1000) * 3);
