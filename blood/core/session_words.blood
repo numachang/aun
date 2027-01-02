@@ -218,7 +218,7 @@ priv fn session_erase(d: [u8], mut s: Session, prefs: Vec<Preference>) {
     let last = words.len()-1
     // A shorter path or address may no longer be one, so convert it again.
     let corrected = !s.fixed.is_empty() && s.fixed[s.fixed.len()-1].end == s.keys.len()
-    let mapped = (corrected || !marked(words[last])) && erase_last(mut words[last])
+    let mapped = (corrected || !ends_in_literal(d, s.context, s.keys)) && erase_last(mut words[last])
     if mapped && words[last].keys.is_empty() {
         words.truncate(last)
         if last > 0 && words[last-1].kind == "japanese" {

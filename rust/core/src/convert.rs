@@ -359,6 +359,12 @@ impl Converter {
         self.candidates_fixed(context, keys, &[])
     }
 
+    /// 最後の語が、打ったまま残すパスなどか。
+    pub(crate) fn ends_in_literal(&self, context: &str, keys: &str) -> bool {
+        let literals = self.dictionary.tables().literals(context, keys);
+        literals.last().is_some_and(|last| last.end == keys.len())
+    }
+
     pub(crate) fn is_english_word(&self, word: &str) -> bool {
         self.dictionary.tables().english.level(word).is_some()
     }
@@ -408,6 +414,10 @@ impl Converter {
 }
 
 impl<'a> Tables<'a> {
+    fn literals(&self, context: &str, keys: &str) -> Vec<Range<usize>> {
+        literal::ranges(context, keys, |word| self.english.level(word).is_some())
+    }
+
     fn best(
         &self,
         context: &str,
@@ -419,7 +429,7 @@ impl<'a> Tables<'a> {
         if let Some(key) = keys.chars().find(|c| !matches!(c, ' '..='~')) {
             return Err(UnsupportedKey(key));
         }
-        let literals = literal::ranges(context, keys, |word| self.english.level(word).is_some());
+        let literals = self.literals(context, keys);
         let mut nodes = self.nodes(keys, &Limits::new(fixed, literals), learned);
         let first = self.shortest_path(context, keys, &nodes, &mut recent.first);
         let is_replaced = favor_instead_of_words(learned, keys, &first, &mut nodes);

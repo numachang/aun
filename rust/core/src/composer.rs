@@ -7,7 +7,6 @@ use crate::convert::{
 };
 use crate::form::{Form, cases, numerals};
 use crate::learned::{Lesson, is_respelled};
-use crate::literal;
 use crate::romaji::{kana_ends, keep_last_tsu, read, without_last_kana};
 use crate::spelling;
 use crate::topic::is_hiragana;
@@ -841,9 +840,9 @@ impl Input {
         let mut words: Vec<_> = self.words().cloned().collect();
         // 打ったまま残したパスなどは、短くなると残す条件から外れることがあるので、変換し直す。
         let is_corrected = (self.fixed.last()).is_some_and(|f| f.keys.end == self.keys.len());
-        let last = words
-            .pop()
-            .filter(|last| is_corrected || !literal::is_marked(last));
+        let is_literal =
+            !is_corrected && converter.ends_in_literal(&self.before.context, &self.keys);
+        let last = words.pop().filter(|_| !is_literal);
         let Some(shorter) = last.and_then(|last| without_last(&last)) else {
             let keys = self.keys[..self.keys.len() - 1].to_owned();
             self.replace_keys(keys);
@@ -1427,6 +1426,13 @@ mod tests {
         assert_eq!(session.shown(), "負け|@|負け|。|co");
         let mut session = session.then(&[Key::Backspace; 4]);
         assert_eq!(session.press(Key::Enter), committed("負け@ま", false));
+
+        let mut session = Session::new();
+        session.context = Some("tanaka@".to_owned());
+        let session = session.enter("make.com");
+        assert_eq!(session.shown(), "make.com");
+        let session = session.then(&[Key::Backspace]);
+        assert_eq!(session.shown(), "負け|。|co");
     }
 
     #[test]

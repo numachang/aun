@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use crate::convert::{FILE_EXTENSIONS, Kind, Segment};
+use crate::convert::FILE_EXTENSIONS;
 
 const SEPARATORS: [char; 2] = ['/', '\\'];
 const MARKERS: [char; 4] = ['/', '\\', '$', '@'];
@@ -17,11 +17,6 @@ fn is_boundary(c: char) -> bool {
 
 fn is_name_key(c: char) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, '-' | '_')
-}
-
-/// 記号も含めて打ったまま残した語か。
-pub(crate) fn is_marked(word: &Segment) -> bool {
-    word.kind == Kind::English && word.keys.contains(MARKERS)
 }
 
 /// `keys`の中で、打ったまま残す範囲。`context`が`/`などで終わっていれば、そこから続く綴りとみなす。

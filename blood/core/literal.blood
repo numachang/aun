@@ -22,12 +22,6 @@ priv fn ends_in_consonant(name: [u8]) -> bool {
     name.len() > 0 && letter(name[name.len()-1]) && !has("aiueonAIUEON",name[name.len()-1])
 }
 
-priv fn marked(word: Segment) -> bool {
-    if word.kind != "english" { return false }
-    for i in 0..word.keys.len() { if has("/\\@$$",word.keys.byte(i)) { return true } }
-    false
-}
-
 // The beginning of a particle typed right after a path, without a space.
 priv fn starts_with_particle(rest: [u8]) -> bool {
     for particle in ["wo","ni","no","de","ha","ga","to","mo","ka","he"] {
@@ -162,6 +156,11 @@ priv fn literals(d: [u8], dict: Dict, context: str, keys: str) -> Vec<Span> {
         start = end+1
     }
     found
+}
+
+priv fn ends_in_literal(d: [u8], context: str, keys: str) -> bool {
+    let found = literals(d,header(d),context,keys)
+    !found.is_empty() && found[found.len()-1].end == keys.len()
 }
 
 test "paths, URLs and addresses are kept as typed" {
