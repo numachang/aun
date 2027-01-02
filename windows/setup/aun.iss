@@ -2,12 +2,12 @@
 ; 登録と解除は、setup.ps1が行う。ここでは、それを呼ぶだけにする。
 
 [Setup]
-AppId={{8A0D5B0E-6A2B-4C55-9F0C-5B7E1D0C6A31}
-AppName=aun
+AppId={#ProductId}
+AppName={#ProductName}
 AppVersion={#Version}
 AppPublisher=numachang
 AppPublisherURL=https://github.com/numachang/aun
-DefaultDirName={commonpf64}\aun\setup
+DefaultDirName={commonpf64}\{#Product}\setup
 DisableDirPage=yes
 UsePreviousAppDir=no
 DisableProgramGroupPage=yes
@@ -28,7 +28,7 @@ LZMAUseSeparateProcess=yes
 LZMANumBlockThreads=4
 SolidCompression=yes
 OutputDir={#Output}
-OutputBaseFilename=aun-{#Version}-setup
+OutputBaseFilename={#Product}-{#Version}-setup
 
 [Languages]
 Name: "ja"; MessagesFile: "compiler:Languages\Japanese.isl"
@@ -40,6 +40,7 @@ ja.WelcomeFontName=Yu Gothic UI
 
 [Files]
 Source: "{#Package}\setup.ps1"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#Package}\edition.psd1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\entry\src\aun.ico"; DestDir: "{app}"; Flags: ignoreversion
 ; 一時フォルダーに置くと、登録する前にDLLを差し替えられるおそれがある。ここは、管理者だけが書ける。
 Source: "{#Package}\aun\*"; DestDir: "{app}\aun"; Flags: recursesubdirs ignoreversion deleteafterinstall
@@ -47,7 +48,7 @@ Source: "{#Package}\aun\*"; DestDir: "{app}\aun"; Flags: recursesubdirs ignoreve
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}\aun"
 Type: dirifempty; Name: "{app}"
-Type: dirifempty; Name: "{commonpf64}\aun"
+Type: dirifempty; Name: "{commonpf64}\{#Product}"
 
 [Code]
 var
@@ -83,8 +84,8 @@ end;
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   Result := '';
-  if CompareText(ExpandConstant('{app}'), ExpandConstant('{commonpf64}\aun\setup')) <> 0 then
-    Result := 'aunを入れる場所は変えられません。';
+  if CompareText(ExpandConstant('{app}'), ExpandConstant('{commonpf64}\{#Product}\setup')) <> 0 then
+    Result := '{#ProductName}を入れる場所は変えられません。';
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
@@ -107,11 +108,11 @@ begin
     Exit;
   if IsFailed then
   begin
-    WizardForm.FinishedHeadingLabel.Caption := 'aunは使えません';
-    WizardForm.FinishedLabel.Caption := 'Windowsに登録できませんでした。設定の「インストールされているアプリ」から、aunをアンインストールしてください。';
+    WizardForm.FinishedHeadingLabel.Caption := '{#ProductName}は使えません';
+    WizardForm.FinishedLabel.Caption := 'Windowsに登録できませんでした。設定の「インストールされているアプリ」から、{#ProductName}をアンインストールしてください。';
   end
   else
-    WizardForm.FinishedLabel.Caption := 'Windowsキーを押しながらスペースキーを押すと、aunに切り替わります。' + #13#10#13#10 +
+    WizardForm.FinishedLabel.Caption := 'Windowsキーを押しながらスペースキーを押すと、{#ProductName}に切り替わります。' + #13#10#13#10 +
       '開いていたアプリでは、開き直すと使えます。';
 end;
 

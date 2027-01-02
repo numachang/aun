@@ -1,0 +1,235 @@
+namespace aun
+
+// GDI colors use COLORREF (BGR), not RGB.
+priv struct PopupTheme {
+    bg:u32, border:u32, text:u32, faint:u32, selected:u32, selected_text:u32, selected_faint:u32, accent:u32
+}
+priv fn popup_contrast() -> bool needs {WinTsf} {
+    let info=[16u32,0,0,0]
+    WinTsf.popup_system(66,16,mut info,0) != 0 && (info[1]&1) != 0
+}
+priv fn popup_dark(taskbar:bool) -> bool needs {WinTsf,std.Unsafe} {
+    if taskbar && popup_contrast() {
+        let c=WinTsf.popup_color(5)
+        return (c&255)+((c>>8)&255)+((c>>16)&255) < 382
+    }
+    let setting=if taskbar {"SystemUsesLightTheme"} else {"AppsUseLightTheme"}
+    let size:u32=4
+    let light:u32=1
+    WinTsf.popup_value(0xffffffff80000001,std.sys.utf8_to_utf16_nul("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
+        std.sys.utf8_to_utf16_nul(setting),16,0,mut light,mut size) == 0 && light == 0
+}
+priv fn popup_theme() -> PopupTheme needs {WinTsf,std.Unsafe} {
+    if popup_contrast() {
+        let text=WinTsf.popup_color(8)
+        let selected_text=WinTsf.popup_color(14)
+        return PopupTheme {bg:WinTsf.popup_color(5),border:text,text,faint:text,selected:WinTsf.popup_color(13),
+            selected_text,selected_faint:selected_text,accent:selected_text}
+    }
+    if popup_dark(false) {
+        return PopupTheme {bg:0x2b2b2b,border:0x474747,text:0xffffff,faint:0xa8a8a8,selected:0x3d3d3d,
+            selected_text:0xffffff,selected_faint:0xc0c0c0,accent:0xf0b860}
+    }
+    PopupTheme {bg:0xfbfbfb,border:0xd0d0d0,text:0x1b1b1b,faint:0x6a6a6a,selected:0xebebeb,
+        selected_text:0x1b1b1b,selected_faint:0x5f5f5f,accent:0xc06700}
+}
+
+priv fn popup_min(a:i32,b:i32) -> i32 {if a < b {a} else {b}}
+priv fn popup_max(a:i32,b:i32) -> i32 {if a > b {a} else {b}}
+priv fn popup_scale(n:i32,dpi:i32) -> i32 {n*dpi/96}
+priv fn popup_keys(d:Display) -> str {
+    let keys = if d.candidates.is_empty() { d.keys } else { d.focus_keys }
+    if keys.len() > 60 {std.text.from_utf8_lossy(keys[keys.floor_char_boundary(keys.len()-60)..])} else {keys.clone()}
+}
+
+priv struct PopupBounds {x:i32, y:i32, width:i32, height:i32, list_x:i32, list_y:i32, meaning_x:i32}
+
+// Position the list first. Only the meaning column may switch sides.
+priv fn popup_bounds(phrase:[i32],area:[i32],w:i32,h:i32,side:i32,senses:i32) -> PopupBounds {
+    let width=popup_min(w,area[2]-area[0])
+    let height=popup_min(h,area[3]-area[1])
+    let x=popup_max(area[0],popup_min(phrase[0],area[2]-width))
+    let above=phrase[3]+height>area[3] && phrase[1]-height>=area[1]
+    let y=if above {phrase[1]-height} else {popup_max(area[1],popup_min(phrase[3],area[3]-height))}
+    let right=x+width+side <= area[2]
+    if senses == 0 || (!right && x-side<area[0]) {
+        return PopupBounds {x,y,width,height,list_x:0,list_y:0,meaning_x:-1}
+    }
+    let extra=popup_max(0,popup_min(senses-height,if above {y-area[1]} else {area[3]-y-height}))
+    let dx=if right {0} else {side}
+    let dy=if above {extra} else {0}
+    PopupBounds {x:x-dx,y:y-dy,width:width+side,height:height+extra,list_x:dx,list_y:dy,meaning_x:if right {width} else {0}}
+}
+test "a meaning beside the list never shifts the list or overflows the work area" {
+    let area=[0i32,0,800,600]
+    let r=popup_bounds([100,10,110,30],area,200,260,280,120)
+    assert r.x == 100 && r.y == 30 && r.width == 480 && r.meaning_x == 200
+    let l=popup_bounds([720,550,750,575],area,200,260,280,340)
+    assert l.x+l.list_x == 600 && l.y+l.list_y == 290 && l.meaning_x == 0 && l.height == 340
+    let n=popup_bounds([40,30,50,40],[0,0,320,600],200,260,280,140)
+    assert n.width == 200 && n.meaning_x == -1
+}
+
+priv fn popup_delete(obj:u64) needs {WinTsf} {
+    if obj != 0 {let _=WinTsf.popup_delete(obj)}
+}
+priv fn popup_fill(dc:u64,x:i32,y:i32,width:i32,height:i32,color:u32) needs {WinTsf} {
+    let brush=WinTsf.popup_brush(color)
+    if brush == 0 {return}
+    let _=WinTsf.popup_fill(dc,[x,y,x+width,y+height],brush)
+    popup_delete(brush)
+}
+priv fn popup_width(dc:u64,text:str) -> i32 needs {WinTsf} {
+    let width=[0i32,0]
+    let units=tsf_units(text)
+    let _=WinTsf.popup_size(dc,units,units.len().to_i32(),mut width)
+    width[0]
+}
+priv fn popup_text(dc:u64,text:str,x:i32,y:i32,width:i32,height:i32,color:u32) needs {WinTsf} {
+    let units=tsf_units(text)
+    let _=WinTsf.popup_text_color(dc,color)
+    let rect=[x,y,x+width,y+height]
+    // DT_NOPREFIX | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS
+    let _=WinTsf.popup_draw(dc,units,units.len().to_i32(),mut rect,0x8824)
+}
+priv fn popup_senses(dc:u64,senses:[str],x:i32,width:i32,pad:i32,height:i32,paint:bool) -> i32 needs {WinTsf} {
+    let y:i32=0
+    for i in 0..senses.len() {
+        if i == 3 {break}
+        let line=""
+        std.text.push_scalar(mut line,0x2460+i.to_u32())
+        line.push("  ")
+        let n:u64=0
+        for c in senses[i].chars() {
+            if n == 60 {break}
+            std.text.push_scalar(mut line,c)
+            n=n+1
+        }
+        let units=tsf_units(line)
+        y=y+pad
+        let rect=[x+pad,y,x+width-pad,height-pad]
+        // DT_WORDBREAK | DT_NOPREFIX | DT_EDITCONTROL
+        let flags:u32=if paint {0x2810} else {0x2c10}
+        let size=WinTsf.popup_draw(dc,units,units.len().to_i32(),mut rect,flags)
+        if size <= 0 {break}
+        y=y+size
+        if y >= height-pad {break}
+    }
+    if y == 0 {0} else {y+pad}
+}
+
+priv fn popup_release_dc(dc:u64) needs {WinTsf} {let _=WinTsf.popup_release(0,dc)}
+priv fn popup_destroy_dc(dc:u64) needs {WinTsf} {let _=WinTsf.popup_delete_dc(dc)}
+priv fn popup_draw(p:u64,hwnd:u64,tmp:u64,d:Display) -> bool needs {WinTsf,std.Unsafe} {
+    let owner=WinTsf.popup_parent(hwnd)
+    let dpi=WinTsf.popup_dpi(if owner == 0 {hwnd} else {owner}).to_i32()
+    if dpi < 48 || dpi > 960 {return false}
+    let screen=WinTsf.popup_screen(0)
+    if screen == 0 {return false}
+    defer popup_release_dc(screen)
+    // NONCLIENTMETRICSW on x64 has lfMessageFont at offset 408.
+    let metrics=WinTsf.alloc(WinTsf.heap(),8,504)
+    if metrics == 0 {return false}
+    defer tsf_free(metrics)
+    tsf_store(metrics,504)
+    if WinTsf.popup_metrics(41,504,metrics,0,dpi.to_u32()) == 0 {return false}
+    let small=WinTsf.popup_font(metrics+408)
+    defer popup_delete(small)
+    let font_height=tsf_coord(metrics+408)
+    if font_height < -1024 || font_height > 1024 {return false}
+    std.ffi.MutPtr.from_raw<i32>(metrics+408).write(font_height*5/4)
+    let normal=WinTsf.popup_font(metrics+408)
+    defer popup_delete(normal)
+    let dc=WinTsf.popup_dc(screen)
+    if dc == 0 {return false}
+    defer popup_destroy_dc(dc)
+    let _=WinTsf.popup_transparent(dc,1)
+    let _=WinTsf.popup_select(dc,small)
+    let pad=popup_scale(12,dpi)
+    let gap=popup_scale(4,dpi)
+    let row=popup_max(popup_scale(32,dpi),-font_height*5/4)
+    let header=popup_max(popup_scale(26,dpi),-font_height)
+    let first=(d.selected/9)*9
+    let n=d.candidates.len()
+    let end=if n < first+9 {n} else {first+9}
+    let keys=popup_keys(d)
+    let indent=popup_scale(26,dpi)+popup_width(dc,"0")
+    let width=popup_width(dc,keys)+2*pad
+    let height=header+popup_scale(2,dpi)
+    let side=popup_scale(284,dpi)
+    let side_height:i32=0
+    let info=tmp+24
+    tsf_store(info,40)
+    let monitor=WinTsf.monitor(tmp,2)
+    if monitor == 0 || WinTsf.info(monitor,info) == 0 {return false}
+    let work=[tsf_coord(info+20),tsf_coord(info+24),tsf_coord(info+28),tsf_coord(info+32)]
+    if n > 0 {
+        if n>9 {height=header*2} else {height=header}
+        height=height+row*(end-first).to_i32()+2*gap
+        width=popup_max(width,popup_scale(160,dpi))
+        side_height=popup_senses(dc,d.meaning,0,side,pad,work[3]-work[1],false)
+        let _=WinTsf.popup_select(dc,normal)
+        for i in first..end {
+            width=popup_max(width,indent+popup_width(dc,d.candidates[i])+pad)
+        }
+        width=width+2*gap
+    }
+    let top=tsf_coord(tmp+4)
+    let bottom=tsf_coord(tmp+12)
+    let phrase=[tsf_coord(tmp),top-gap,tsf_coord(tmp+8),if top == bottom {top+header} else {bottom+gap}]
+    let b=popup_bounds(phrase,work,width,height,side,side_height)
+    if b.width < 2 || b.height < 2 {return false}
+    let bitmap=WinTsf.popup_bitmap(screen,b.width,b.height)
+    if bitmap == 0 {return false}
+    let old=WinTsf.popup_select(dc,bitmap)
+    let t=popup_theme()
+    popup_fill(dc,0,0,b.width,b.height,t.border)
+    popup_fill(dc,1,1,b.width-2,b.height-2,t.bg)
+    let _=WinTsf.popup_select(dc,small)
+    let x=b.list_x+if n == 0 {0} else {gap}
+    let y=b.list_y+if n == 0 {1} else {gap}
+    let w=if b.meaning_x < 0 {b.width} else {b.width-side}
+    popup_text(dc,keys,x+pad,y,w-2*pad,header,t.faint)
+    y=y+header
+    for i in first..end {
+        let selected=i == d.selected
+        if selected {
+            popup_fill(dc,x,y,w-2*gap,row,t.selected)
+            popup_fill(dc,x,y+row/4,popup_max(1,popup_scale(3,dpi)),row/2,t.accent)
+        }
+        let number=""
+        std.text.push_scalar(mut number,(49+i-first).to_u32())
+        let _=WinTsf.popup_select(dc,small)
+        popup_text(dc,number,x+pad,y,indent-pad,row,if selected {t.selected_faint} else {t.faint})
+        let _=WinTsf.popup_select(dc,normal)
+        popup_text(dc,d.candidates[i],x+indent,y,w-indent-pad,row,if selected {t.selected_text} else {t.text})
+        y=y+row
+    }
+    let _=WinTsf.popup_select(dc,small)
+    if n > 9 {
+        let page=std.bytes.Bytes.new()
+        page.push_i64((first/9+1).to_i64())
+        page.push_str(" / ")
+        page.push_i64(((n+8)/9).to_i64())
+        let label=std.text.from_utf8_lossy(page)
+        let size=popup_width(dc,label)
+        popup_text(dc,label,b.list_x+w-pad-size,y,size,header,t.faint)
+    }
+    if b.meaning_x >= 0 {
+        popup_fill(dc,popup_max(b.meaning_x,b.list_x),pad,1,b.height-2*pad,t.border)
+        let _=WinTsf.popup_text_color(dc,t.text)
+        let _=popup_senses(dc,d.meaning,b.meaning_x,side,pad,b.height,true)
+    }
+    let _=WinTsf.popup_select(dc,old)
+    // STM_SETIMAGE may retain a copy when the bitmap contains an alpha channel.
+    let _=WinTsf.popup_msg(hwnd,0x172,0,bitmap)
+    popup_delete(tsf_load(p+TSF_BITMAP))
+    let shown=WinTsf.popup_msg(hwnd,0x173,0,0)
+    tsf_store(p+TSF_BITMAP,shown)
+    if shown != bitmap {popup_delete(bitmap)}
+    if shown == 0 {return false}
+    let visible=WinTsf.popup_visible(hwnd) != 0
+    if WinTsf.place(hwnd,std.u64.MAX,b.x,b.y,b.width,b.height,0x250) == 0 {return false}
+    WinTsf.popup_notify(if visible {32809} else {32807},hwnd,0,0)
+    true
+}

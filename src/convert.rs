@@ -68,6 +68,7 @@ pub enum Kind {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "blood", derive(Serialize, Deserialize))]
 pub struct Segment {
     pub keys: String,
     /// かなで打った語は読み。英単語は打鍵と同じ。記号は表記と同じ。
@@ -77,6 +78,7 @@ pub struct Segment {
 }
 
 #[derive(Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "blood", derive(Deserialize))]
 pub struct Conversion {
     pub segments: Vec<Segment>,
     pub cost: i32,
@@ -111,6 +113,8 @@ impl fmt::Display for UnsupportedKey {
 impl std::error::Error for UnsupportedKey {}
 
 pub struct Converter {
+    #[cfg(feature = "blood")]
+    pub(crate) blood: Option<crate::blood::Engine>,
     dictionary: Dictionary,
     meanings: Option<Meanings>,
     learned: RwLock<Arc<Learned>>,
@@ -262,6 +266,8 @@ impl Spelled for TextHash {
 impl Converter {
     pub fn new(dictionary: Dictionary) -> Self {
         Self {
+            #[cfg(feature = "blood")]
+            blood: None,
             dictionary,
             meanings: None,
             learned: RwLock::default(),
@@ -323,6 +329,10 @@ impl Converter {
         keys: &str,
         fixed: &[Fixed],
     ) -> Result<Conversion, UnsupportedKey> {
+        #[cfg(feature = "blood")]
+        if let Some(mut results) = self.blood_convert(context, keys, fixed, false) {
+            return Ok(results.swap_remove(0));
+        }
         let learned = self.learned();
         let tables = self.dictionary.tables();
         let best =
@@ -345,6 +355,10 @@ impl Converter {
         keys: &str,
         fixed: &[Fixed],
     ) -> Result<Vec<Conversion>, UnsupportedKey> {
+        #[cfg(feature = "blood")]
+        if let Some(results) = self.blood_convert(context, keys, fixed, true) {
+            return Ok(results);
+        }
         let tables = self.dictionary.tables();
         let learned = self.learned();
         self.with_recent(|recent| {

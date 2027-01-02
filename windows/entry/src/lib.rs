@@ -9,6 +9,7 @@
 #[path = "../../src/guard.rs"]
 #[allow(dead_code, reason = "本体と同じファイルを使い、ここでは一部だけが要る")]
 mod guard;
+mod identity;
 mod installed;
 mod register;
 mod service;
@@ -22,8 +23,8 @@ use windows::Win32::System::Com::{IClassFactory, IClassFactory_Impl};
 use windows_core::{BOOL, GUID, HRESULT, IUnknown, Interface, Ref, Result, implement};
 
 use guard::catch;
+use identity::TEXT_SERVICE;
 use installed::Installed;
-use register::TEXT_SERVICE;
 use service::Entry;
 
 #[cfg(not(target_feature = "crt-static"))]

@@ -1,0 +1,206 @@
+namespace aun
+
+priv const TSF_MODE:u64=472
+priv const MODE_ITEM:TsfId=TsfId {lo:0x4ee9edeb73540d69,hi:0x1659b230aa23c996}
+priv const MODE_BUTTON:TsfId=TsfId {lo:0x11d2de2528c7f1d0,hi:0xb599275a1000ddaf}
+priv const MODE_MANAGER:TsfId=TsfId {lo:0x4fb19956ba468c55,hi:0xaac67cdda7529da5}
+priv const MODE_EVENT:TsfId=TsfId {lo:0x48dff26d743abd5f,hi:0x649b41928423c58c}
+priv const MODE_SINK:TsfId=TsfId {lo:0x11d2de2557dbe1a0,hi:0xb599275a1000ddaf}
+priv const MODE_INPUT:TsfId=TsfId {lo:0x417841cc2c77a81e,hi:0xe66875988a5fa7a3}
+
+extern service WinMode {
+    fn metric(id:i32) -> i32 = "GetSystemMetrics"
+    fn image(module:u64,name:u64,kind:u32,w:i32,h:i32,flags:u32) -> u64 = "LoadImageW"
+}
+
+// The language bar can retain a button after RemoveItem. Disconnect its
+// TIP pointer before removing it so old clicks cannot change a new session.
+priv const MODE_ITEMS:u64=48
+priv const MODE_TASKBAR:u64=56
+priv fn mode_attach(tip:u64,mgr:u64) needs {WinTsf,std.Unsafe} {
+    let comp=tsf_load(tip+TSF_COMPARTMENT)
+    if comp == 0 {return}
+    let h:u64=0
+    if WinTsf.module(6,tsf_anchor,mut h) == 0 {return}
+    // The button's 12 slots need 96 bytes, so it goes last.
+    let p=WinTsf.alloc(WinTsf.heap(),8,512+160+96)
+    if p == 0 {return}
+    let noop=WinTsf.symbol(h,c"tsf_notify")
+    if !tsf_table(p,0,h,[WinTsf.symbol(h,c"tsf_mode_change")])
+        || !tsf_table(p,1,h,[WinTsf.symbol(h,c"tsf_mode_advise"),WinTsf.symbol(h,c"tsf_mode_unadvise")])
+        || !tsf_table(p,2,h,[WinTsf.symbol(h,c"tsf_mode_info"),WinTsf.symbol(h,c"tsf_mode_status"),
+            noop,WinTsf.symbol(h,c"tsf_mode_tooltip"),WinTsf.symbol(h,c"tsf_mode_click"),
+            noop,noop,WinTsf.symbol(h,c"tsf_mode_icon"),WinTsf.symbol(h,c"tsf_mode_text")]) {
+        tsf_free(p)
+        return
+    }
+    tsf_store(p+TSF_KIND,7)
+    tsf_store(p+TSF_REFS,1)
+    tsf_store(p+TSF_THREAD,WinTsf.thread().to_u64())
+    tsf_store(p+TSF_PARENT,tip)
+    let events=tsf_get(comp,TSF_SOURCE)
+    if events != 0 {
+        let cookie:u32=0
+        if WinTsf.advise(tsf_slot(events,3),events,MODE_EVENT,p,mut cookie) >= 0 {
+            tsf_store(p+TSF_EVENTS,events)
+            tsf_store(p+TSF_COOKIE,cookie.to_u64())
+        } else {tsf_release(events)}
+    }
+    let items=tsf_get(mgr,MODE_MANAGER)
+    if items != 0 {
+        if WinTsf.one(tsf_slot(items,5),items,p+32) >= 0 {
+            tsf_store(p+MODE_ITEMS,items)
+        } else {tsf_release(items)}
+    }
+    // AddItem can call back into the TIP. Keep the initial reference
+    // local until both subscriptions have returned.
+    if tsf_load(tip+TSF_KEY_HANDLE) == 0 || tsf_load(tip+TSF_MODE) != 0 {
+        mode_remove(p)
+    } else {tsf_store(tip+TSF_MODE,p)}
+}
+priv fn mode_detach(tip:u64) needs {WinTsf,std.Unsafe} {
+    let p=tsf_load(tip+TSF_MODE)
+    if p == 0 {return}
+    tsf_store(tip+TSF_MODE,0)
+    mode_remove(p)
+}
+priv fn mode_remove(p:u64) needs {WinTsf,std.Unsafe} {
+    tsf_store(p+TSF_PARENT,0)
+    let events=tsf_load(p+TSF_EVENTS)
+    if events != 0 {
+        let _=WinTsf.one(tsf_slot(events,4),events,tsf_load(p+TSF_COOKIE))
+        tsf_release(events)
+    }
+    let items=tsf_load(p+MODE_ITEMS)
+    if items != 0 {
+        let _=WinTsf.one(tsf_slot(items,6),items,p+32)
+        tsf_release(items)
+    }
+    let sink=tsf_load(p+MODE_TASKBAR)
+    tsf_store(p+MODE_TASKBAR,0)
+    tsf_release(sink)
+    tsf_release(p)
+}
+
+priv fn mode_owner(p:u64) -> u64 needs {WinTsf,std.Unsafe} {
+    if tsf_load(p+TSF_THREAD) != WinTsf.thread().to_u64() {return 0}
+    let tip=tsf_load(p+TSF_PARENT)
+    if tip != 0 {let _=tsf_add(tip)}
+    tip
+}
+
+@export("tsf_mode_change") pub fn tsf_mode_change(p:u64,id:u64) -> i32 {
+    provide {WinTsf,WinHost,std.Unsafe,std.os.Libc} {
+        let tip=mode_owner(p)
+        if tip == 0 {return 0}
+        defer tsf_release(tip)
+        let _=tsf_add(p)
+        defer tsf_release(p)
+        if !tsf_enabled(tip,"") {tsf_reset(tip)}
+        let sink=tsf_load(p+MODE_TASKBAR)
+        if sink != 0 {
+            let _=WinTsf.call(tsf_slot(sink,1),sink)
+            let _=WinTsf.one(tsf_slot(sink,3),sink,7)
+            tsf_release(sink)
+        }
+        0
+    }
+}
+@export("tsf_mode_advise") pub fn tsf_mode_advise(obj:u64,id:u64,target:u64,cookie:u64) -> i32 {
+    provide {WinTsf,std.Unsafe} {
+        if cookie == 0 {return TSF_INVALID}
+        if !tsf_is(id,MODE_SINK) {return -2147220990}
+        let p=tsf_load(obj+8)
+        if tsf_load(p+TSF_THREAD) != WinTsf.thread().to_u64() {return TSF_FAIL}
+        let sink=tsf_get(target,MODE_SINK)
+        if sink == 0 {return -2147220990}
+        if tsf_load(p+MODE_TASKBAR) != 0 || tsf_load(p+TSF_PARENT) == 0 {
+            tsf_release(sink)
+            return -2147220991
+        }
+        tsf_store(p+MODE_TASKBAR,sink)
+        std.ffi.MutPtr.from_raw<u32>(cookie).write(1)
+        0
+    }
+}
+@export("tsf_mode_unadvise") pub fn tsf_mode_unadvise(obj:u64,cookie:u32) -> i32 {
+    provide {WinTsf,std.Unsafe} {
+        let p=tsf_load(obj+8)
+        if tsf_load(p+TSF_THREAD) != WinTsf.thread().to_u64() {return TSF_FAIL}
+        let sink=tsf_load(p+MODE_TASKBAR)
+        if cookie != 1 || sink == 0 {return -2147220992}
+        tsf_store(p+MODE_TASKBAR,0)
+        tsf_release(sink)
+        0
+    }
+}
+@export("tsf_mode_click") pub fn tsf_mode_click(obj:u64,click:u32,point:u64,rect:u64) -> i32 {
+    provide {WinTsf,WinHost,std.Unsafe,std.os.Libc} {
+        if click != 2 {return 0}
+        let tip=mode_owner(tsf_load(obj+8))
+        if tip == 0 {return TSF_FAIL}
+        defer tsf_release(tip)
+        if !tsf_enabled(tip,"Toggle") && tsf_load(tip+TSF_ACTIVE) != 0 {tsf_reset(tip)}
+        0
+    }
+}
+@export("tsf_mode_info") pub fn tsf_mode_info(obj:u64,info:u64) -> i32 {
+    provide {std.Unsafe} {
+        if info == 0 {return TSF_INVALID}
+        let ids=[TSF_SELF.lo,TSF_SELF.hi,MODE_INPUT.lo,MODE_INPUT.hi,65538u64]
+        for i in 0..ids.len() {
+            std.ffi.MutPtr.from_raw<u32>(info+8*i).write((ids[i]&4294967295).to_u32())
+            std.ffi.MutPtr.from_raw<u32>(info+8*i+4).write((ids[i]>>32).to_u32())
+        }
+        let name=tsf_units("入力モード")
+        for i in 0..32 {
+            std.ffi.MutPtr.from_raw<u16>(info+40+2*i).write(if i < name.len() {name[i]} else {0})
+        }
+        0
+    }
+}
+@export("tsf_mode_status") pub fn tsf_mode_status(obj:u64,status:u64) -> i32 {
+    provide {std.Unsafe} {
+        if status == 0 {return TSF_INVALID}
+        std.ffi.MutPtr.from_raw<u32>(status).write(0)
+        0
+    }
+}
+priv fn mode_label(obj:u64,dst:u64,tooltip:bool) -> i32 needs {WinTsf,std.Unsafe} {
+    if dst == 0 {return TSF_INVALID}
+    tsf_store(dst,0)
+    let tip=mode_owner(tsf_load(obj+8))
+    if tip == 0 {return TSF_FAIL}
+    defer tsf_release(tip)
+    let open=tsf_enabled(tip,"")
+    let text=if tooltip {
+        if open {"aun Blood: 日本語入力"} else {"aun Blood: 直接入力"}
+    } else if open {"あ"} else {"A"}
+    let value=WinTsf.bstr(std.sys.utf8_to_utf16_nul(text))
+    if value == 0 {return -2147024882}
+    tsf_store(dst,value)
+    0
+}
+@export("tsf_mode_tooltip") pub fn tsf_mode_tooltip(obj:u64,dst:u64) -> i32 {
+    provide {WinTsf,std.Unsafe} {mode_label(obj,dst,true)}
+}
+@export("tsf_mode_text") pub fn tsf_mode_text(obj:u64,dst:u64) -> i32 {
+    provide {WinTsf,std.Unsafe} {mode_label(obj,dst,false)}
+}
+@export("tsf_mode_icon") pub fn tsf_mode_icon(obj:u64,dst:u64) -> i32 {
+    provide {WinTsf,std.Unsafe,WinMode} {
+        if dst == 0 {return TSF_INVALID}
+        tsf_store(dst,0)
+        let tip=mode_owner(tsf_load(obj+8))
+        if tip == 0 {return TSF_FAIL}
+        defer tsf_release(tip)
+        let h:u64=0
+        if WinTsf.module(6,tsf_anchor,mut h) == 0 {return TSF_FAIL}
+        let id:u64=if tsf_enabled(tip,"") {2} else {4}
+        if popup_dark(true) {id=id+1}
+        let icon=WinMode.image(h,id,1,WinMode.metric(49),WinMode.metric(50),0)
+        if icon == 0 {return TSF_FAIL}
+        tsf_store(dst,icon)
+        0
+    }
+}

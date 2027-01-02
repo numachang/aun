@@ -46,20 +46,22 @@ fn pixels(item: &ITfLangBarItemButton) -> (i32, Vec<u8>) {
 
 #[test]
 fn the_mode_icon_shows_whether_aun_is_on() {
-    run(|app| {
-        let item = mode_icon(app).unwrap();
-        let text = || unsafe { item.GetText() }.unwrap();
-        assert_eq!(text(), "あ");
-        let (width, on) = pixels(&item);
-        assert_eq!(width, unsafe { GetSystemMetrics(SM_CXSMICON) });
-        assert!(on.iter().any(|byte| *byte != 0));
-        app.set_open(false);
-        assert_eq!(text(), "A");
-        assert_ne!(pixels(&item).1, on);
-        app.set_open(true);
-        assert_eq!(text(), "あ");
-        assert_eq!(pixels(&item).1, on);
-    });
+    run(check_mode_icon);
+}
+
+pub(crate) fn check_mode_icon(app: &mut App) {
+    let item = mode_icon(app).unwrap();
+    let text = || unsafe { item.GetText() }.unwrap();
+    assert_eq!(text(), "あ");
+    let (width, on) = pixels(&item);
+    assert_eq!(width, unsafe { GetSystemMetrics(SM_CXSMICON) });
+    assert!(on.iter().any(|byte| *byte != 0));
+    app.set_open(false);
+    assert_eq!(text(), "A");
+    assert_ne!(pixels(&item).1, on);
+    app.set_open(true);
+    assert_eq!(text(), "あ");
+    assert_eq!(pixels(&item).1, on);
 }
 
 #[implement(ITfLangBarItemSink)]
@@ -74,42 +76,48 @@ impl ITfLangBarItemSink_Impl for Taskbar_Impl {
 
 #[test]
 fn the_taskbar_is_told_when_aun_turns_off_or_on() {
-    run(|app| {
-        let items: ITfLangBarItemMgr = app.manager.cast().unwrap();
-        let updates = Arc::new(AtomicUsize::new(0));
-        let taskbar: ITfLangBarItemSink = Taskbar(updates.clone()).into();
-        let mut cookie = 0;
-        unsafe { items.AdviseItemSink(&taskbar, &mut cookie, &GUID_LBI_INPUTMODE) }.unwrap();
-        for (is_open, expected) in [(false, 1), (true, 2)] {
-            app.set_open(is_open);
-            app.settle();
-            assert_eq!(updates.load(Ordering::Relaxed), expected);
-        }
-        unsafe { items.UnadviseItemSink(cookie) }.unwrap();
-    });
+    run(check_taskbar_updates);
+}
+
+pub(crate) fn check_taskbar_updates(app: &mut App) {
+    let items: ITfLangBarItemMgr = app.manager.cast().unwrap();
+    let updates = Arc::new(AtomicUsize::new(0));
+    let taskbar: ITfLangBarItemSink = Taskbar(updates.clone()).into();
+    let mut cookie = 0;
+    unsafe { items.AdviseItemSink(&taskbar, &mut cookie, &GUID_LBI_INPUTMODE) }.unwrap();
+    for (is_open, expected) in [(false, 1), (true, 2)] {
+        app.set_open(is_open);
+        app.settle();
+        assert_eq!(updates.load(Ordering::Relaxed), expected);
+    }
+    unsafe { items.UnadviseItemSink(cookie) }.unwrap();
 }
 
 #[test]
 fn a_left_click_on_the_mode_icon_turns_aun_off_and_on() {
-    run(|app| {
-        let item = mode_icon(app).unwrap();
-        app.enter("kouen");
-        click(&item, TF_LBI_CLK_RIGHT);
-        assert!(app.is_open());
-        click(&item, TF_LBI_CLK_LEFT);
-        assert!(!app.is_open());
-        app.assert_ended("公園");
-        click(&item, TF_LBI_CLK_LEFT);
-        assert!(app.is_open());
-    });
+    run(check_mode_click);
+}
+
+pub(crate) fn check_mode_click(app: &mut App) {
+    let item = mode_icon(app).unwrap();
+    app.enter("kouen");
+    click(&item, TF_LBI_CLK_RIGHT);
+    assert!(app.is_open());
+    click(&item, TF_LBI_CLK_LEFT);
+    assert!(!app.is_open());
+    app.assert_ended("公園");
+    click(&item, TF_LBI_CLK_LEFT);
+    assert!(app.is_open());
 }
 
 #[test]
 fn the_mode_icon_goes_away_with_aun() {
-    run(|app| {
-        app.deactivate();
-        assert!(mode_icon(app).is_none());
-        app.activate();
-        assert!(mode_icon(app).is_some());
-    });
+    run(check_mode_removal);
+}
+
+pub(crate) fn check_mode_removal(app: &mut App) {
+    app.deactivate();
+    assert!(mode_icon(app).is_none());
+    app.activate();
+    assert!(mode_icon(app).is_some());
 }

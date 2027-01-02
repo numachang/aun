@@ -1,0 +1,242 @@
+namespace model
+
+priv struct Norm { gain: Vec<f32>, bias: Vec<f32> }
+priv struct Block {
+    attention_norm: Norm, qkv: Linear, attention_out: Linear,
+    ff_norm: Norm, expand: Linear, contract: Linear
+}
+priv struct Model {
+    width: u64, heads: u64, context: u64, epsilon: f32,
+    ids: Map<str,u64>, ranks: Map<str,u64>,
+    token: Vec<Packed>, position: Vec<f32>, blocks: Vec<Block>,
+    final_norm: Norm, head: Linear
+}
+
+priv fn norm(d: [u8], mut h: Header, name: str, width: u64) -> Norm fails { std.Malformed } {
+    let gain = floats(d,mut h,"$name.weight",width,1)?
+    let bias = floats(d,mut h,"$name.bias",width,1)?
+    Norm { gain, bias }
+}
+
+priv fn load(d: [u8]) -> Model fails { std.Malformed } {
+    let h = header(d)?
+    let w = h.width
+    let ff = h.ff
+    let ctx = h.context
+    let vocabulary = h.ids.len()
+    let token = packed(d,mut h,"token_embd.weight",w,vocabulary)?
+    let position = floats(d,mut h,"position_embd.weight",w,ctx)?
+    let blocks = Vec.new<Block>()
+    for i in 0..h.blocks {
+        let attention_norm = norm(d,mut h,"blk.$i.attn_norm",w)?
+        let qkv = linear(d,mut h,"blk.$i.attn_qkv",w,3*w)?
+        let attention_out = linear(d,mut h,"blk.$i.attn_output",w,w)?
+        let ff_norm = norm(d,mut h,"blk.$i.ffn_norm",w)?
+        let expand = linear(d,mut h,"blk.$i.ffn_up",w,ff)?
+        let contract = linear(d,mut h,"blk.$i.ffn_down",ff,w)?
+        blocks.push(Block { attention_norm, qkv, attention_out, ff_norm, expand, contract })
+    }
+    let final_norm = norm(d,mut h,"output_norm",w)?
+    let head = linear(d,mut h,"output",w,vocabulary)?
+    Model {
+        width: w, heads: h.heads, context: ctx, epsilon: h.epsilon,
+        ids: move h.ids, ranks: move h.ranks, token, position, blocks, final_norm, head
+    }
+}
+
+priv fn normalize(x: [f32], n: Norm, epsilon: f32) -> Vec<f32> {
+    let width = x.len().to_f32()
+    let lo = std.simd.f32x8.splat(0.0)
+    let hi = std.simd.f32x8.splat(0.0)
+    for i in 0..x.len()/16 {
+        lo = lo+std.simd.f32x8.load_slice(x,16*i)
+        hi = hi+std.simd.f32x8.load_slice(x,16*i+8)
+    }
+    let mean = std.simd.f32x8.splat(sum16(lo,hi)/width)
+    lo = std.simd.f32x8.splat(0.0)
+    hi = std.simd.f32x8.splat(0.0)
+    for i in 0..x.len()/16 {
+        let a = std.simd.f32x8.load_slice(x,16*i)-mean
+        let b = std.simd.f32x8.load_slice(x,16*i+8)-mean
+        lo = lo+a*a
+        hi = hi+b*b
+    }
+    let scale = std.simd.f32x8.splat(1.0/(sum16(lo,hi)/width+epsilon).sqrt())
+    let out = Vec.filled<f32>(x.len(),0.0)
+    let dst = out.view_of_mut()
+    for i in 0..x.len()/8 {
+        let gain = std.simd.f32x8.load_slice(n.gain.view_of(),8*i)
+        let bias = std.simd.f32x8.load_slice(n.bias.view_of(),8*i)
+        let value = (std.simd.f32x8.load_slice(x,8*i)-mean)*scale*gain+bias
+        std.simd.f32x8.store_slice(value,mut dst,8*i)
+    }
+    out
+}
+
+priv fn residual(mut x: [f32], y: [f32]) {
+    for i in 0..x.len()/8 {
+        let value = std.simd.f32x8.load_slice(x,8*i)+std.simd.f32x8.load_slice(y,8*i)
+        std.simd.f32x8.store_slice(value,mut x,8*i)
+    }
+}
+
+priv const ROOT: u64 = 0xffffffffffffffff
+
+// One node for each unique prefix. KV stores alternating key/value rows per layer.
+priv struct Node {
+    token: u64, parent: u64, kv: Vec<f32>, state: Vec<f32>, next: Vec<f32>
+}
+
+priv fn attend(qkv: [f32], layer: u64, heads: u64, visible: Vec<u64>, nodes: Vec<Node>) -> Vec<f32> {
+    let w = qkv.len()/3
+    let width = w/heads
+    let scale: f32 = 1.0/width.to_f32().sqrt()
+    let weights = Vec.with_capacity<f32>(visible.len())
+    let out = Vec.filled<f32>(w,0.0)
+    for head in 0..heads {
+        let start = head*width
+        let key = layer*2*w+start
+        let peak = std.f32.MIN
+        weights.clear()
+        for node in visible {
+            let kv = nodes[node].kv.view_of()
+            let lo = std.simd.f32x8.splat(0.0)
+            let hi = std.simd.f32x8.splat(0.0)
+            for i in 0..width/16 {
+                let a = std.simd.f32x8.load_slice(qkv,start+16*i)
+                let b = std.simd.f32x8.load_slice(qkv,start+16*i+8)
+                lo = lo+a*std.simd.f32x8.load_slice(kv,key+16*i)
+                hi = hi+b*std.simd.f32x8.load_slice(kv,key+16*i+8)
+            }
+            let weight = sum16(lo,hi)*scale
+            peak = std.f32.max(peak,weight)
+            weights.push(weight)
+        }
+        let sum: f32 = 0.0
+        for j in 0..weights.len() {
+            let v = exp(weights[j]-peak)
+            weights[j] = v
+            sum = sum+v
+        }
+        for j in 0..visible.len() {
+            let kv = nodes[visible[j]].kv.view_of()
+            let share = std.simd.f32x8.splat(weights[j]/sum)
+            let dst = out.view_of_mut()
+            for i in 0..width/8 {
+                let value = std.simd.f32x8.load_slice(kv,key+w+8*i)
+                let acc = std.simd.f32x8.load_slice(dst,start+8*i)
+                std.simd.f32x8.store_slice(acc+share*value,mut dst,start+8*i)
+            }
+        }
+    }
+    out
+}
+
+priv fn forward(m: Model, mut nodes: Vec<Node>, known: u64) needs { std.tasks.Tasks } {
+    let w = m.width
+    let x = Vec.new<Vec<f32>>()
+    let visible = Vec.new<Vec<u64>>()
+    for at in known..nodes.len() {
+        let path = Vec.new<u64>()
+        let parent = at
+        while parent != ROOT {
+            path.push(parent)
+            parent = nodes[parent].parent
+        }
+        let position = path.len()-1
+        visible.push(move path)
+        let token = nodes[at].token
+        let row = Vec.with_capacity<f32>(w)
+        for i in 0..w/16 {
+            let p = m.token[token*(w/16)+i]
+            for j in 0..16u64 {
+                row.push(p.factor*p.values[j].to_f32()-p.offset+m.position[position*w+i*16+j])
+            }
+        }
+        x.push(move row)
+    }
+    for layer in 0..m.blocks.len() {
+        let b = m.blocks[layer]
+        let normalized = Vec.new<Vec<f32>>()
+        for row in x { normalized.push(normalize(row.view_of(),b.attention_norm,m.epsilon)) }
+        let qkv = apply(b.qkv,normalized)
+        for r in 0..x.len() {
+            let kv = nodes[known+r].kv.view_of_mut()
+            let src = qkv[r].view_of()
+            for i in 0..2*w/8 {
+                let value = std.simd.f32x8.load_slice(src,w+8*i)
+                std.simd.f32x8.store_slice(value,mut kv,layer*2*w+8*i)
+            }
+        }
+        let attended = Vec.filled<Vec<f32>>(x.len(),Vec.new<f32>())
+        let chunk = (x.len()+15)/16
+        std.tasks.par_for_chunks_mut(mut attended.view_of_mut(),chunk) { i, mut part =>
+            for j in 0..part.len() {
+                let r = i*chunk+j
+                part[j] = attend(qkv[r].view_of(),layer,m.heads,visible[r],nodes)
+            }
+        }
+        let attention = apply(b.attention_out,attended)
+        let before_ff = Vec.new<Vec<f32>>()
+        for r in 0..x.len() {
+            residual(mut x[r].view_of_mut(),attention[r].view_of())
+            before_ff.push(normalize(x[r].view_of(),b.ff_norm,m.epsilon))
+        }
+        let contracted = feed_forward(b.expand,b.contract,before_ff)
+        for r in 0..x.len() {
+            residual(mut x[r].view_of_mut(),contracted[r].view_of())
+        }
+    }
+    for r in 0..x.len() {
+        nodes[known+r].state = normalize(x[r].view_of(),m.final_norm,m.epsilon)
+    }
+}
+
+
+priv fn keep(mut nodes: Vec<Node>, ids: Vec<u64>) {
+    let n: u64 = 0
+    let parent = ROOT
+    while n < nodes.len() && n < ids.len() && nodes[n].parent == parent && nodes[n].token == ids[n] {
+        parent = n
+        n = n+1
+    }
+    nodes.truncate(n)
+}
+
+priv fn child(nodes: Vec<Node>, parent: u64, token: u64) -> u64 {
+    let start = if parent == ROOT { 0u64 } else { parent+1 }
+    for i in start..nodes.len() {
+        if nodes[i].parent == parent && nodes[i].token == token { return i }
+    }
+    ROOT
+}
+
+priv fn insert(m: Model, mut nodes: Vec<Node>, ids: Vec<u64>, from: u64, mut wanted: Vec<u64>) {
+    let parent = ROOT
+    for i in 0..ids.len()-1 {
+        let at = child(nodes,parent,ids[i])
+        if at == ROOT {
+            at = nodes.len()
+            nodes.push(Node { token: ids[i], parent, kv: Vec.filled<f32>(2*m.width*m.blocks.len(),0.0), state: Vec.new<f32>(), next: Vec.new<f32>() })
+        }
+        if i+1 >= from && nodes[at].next.len() == 0 {
+            let present = for j in wanted { if j == at { break true } } else { false }
+            if !present { wanted.push(at) }
+        }
+        parent = at
+    }
+}
+
+priv fn read(m: Model, mut nodes: Vec<Node>, known: u64, wanted: Vec<u64>) needs { std.tasks.Tasks } {
+    if known < nodes.len() { forward(m,mut nodes,known) }
+    if wanted.len() == 0 { return }
+    let states = Vec.new<Vec<f32>>()
+    for at in wanted { states.push(nodes[at].state.clone()) }
+    let predictions = apply(m.head,states)
+    let row: u64 = 0
+    for logits in move predictions {
+        log_softmax(mut logits.view_of_mut())
+        nodes[wanted[row]].next = move logits
+        row = row+1
+    }
+}

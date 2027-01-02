@@ -1,0 +1,138 @@
+namespace model
+
+@derive(Copy)
+priv struct Tensor {
+    cols: u64, rows: u64, kind: u32, offset: u64
+}
+
+priv struct Header {
+    width: u64 = 0, ff: u64 = 0, blocks: u64 = 0, heads: u64 = 0,
+    context: u64 = 0, epsilon: f32 = 0.0, alignment: u64 = 32,
+    base: u64 = 0, available: u64 = 0,
+    ids: Map<str, u64>, ranks: Map<str, u64>, tensors: Map<str, Tensor>
+}
+
+priv fn take(d: [u8], mut p: u64, n: u64) -> u64 fails { std.Malformed } {
+    let at = p
+    if n > d.len()-at { fail std.Malformed { at } }
+    p = at+n
+    at
+}
+
+priv fn read32(d: [u8], mut p: u64) -> u32 fails { std.Malformed } {
+    std.bytes.load_u32_le(d, take(d, mut p, 4)?)
+}
+
+priv fn read64(d: [u8], mut p: u64) -> u64 fails { std.Malformed } {
+    std.bytes.load_u64_le(d, take(d, mut p, 8)?)
+}
+
+priv fn word(d: [u8], mut p: u64) -> str fails { std.Malformed } {
+    let length = read64(d, mut p)?
+    let start = take(d, mut p, length)?
+    std.text.from_utf8_slice(d[start..p])?
+}
+
+priv fn value_size(kind: u32) -> u64 fails { std.Malformed } {
+    match kind {
+        0 | 1 | 7 => 1,
+        2 | 3 => 2,
+        4 | 5 | 6 => 4,
+        10 | 11 | 12 => 8,
+        _ => { fail std.Malformed { at: 0 } }
+    }
+}
+
+priv fn header(d: [u8]) -> Header fails { std.Malformed } {
+    let p: u64 = 4
+    if !std.bytes.starts_with(d, "GGUF") { fail std.Malformed { at: 0 } }
+    let version = read32(d, mut p)?
+    if version != 2 && version != 3 { fail std.Malformed { at: 4 } }
+    let count = read64(d, mut p)?
+    let entries = read64(d, mut p)?
+    let h = Header { ids: Map.new<str,u64>(), ranks: Map.new<str,u64>(), tensors: Map.new<str,Tensor>() }
+    let vocabulary: u64 = 0
+    let merges = false
+    for _ in 0..entries {
+        let key = word(d, mut p)?
+        let kind = read32(d, mut p)?
+        if key == "general.alignment" && kind != 4 { fail std.Malformed { at: p } }
+        if kind == 4 {
+            let n = read32(d, mut p)?.to_u64()
+            if key == "gpt2.embedding_length" { h.width = n }
+            if key == "gpt2.feed_forward_length" { h.ff = n }
+            if key == "gpt2.block_count" { h.blocks = n }
+            if key == "gpt2.attention.head_count" { h.heads = n }
+            if key == "gpt2.context_length" { h.context = n }
+            if key == "general.alignment" { h.alignment = n }
+        } else if kind == 6 {
+            let x = std.f32.from_bits(read32(d, mut p)?)
+            if key == "gpt2.attention.layer_norm_epsilon" { h.epsilon = x }
+        } else if kind == 8 {
+            let _ = word(d, mut p)?
+        } else if kind == 9 {
+            let ty = read32(d, mut p)?
+            let n = read64(d, mut p)?
+            if ty == 8 {
+                if key == "tokenizer.ggml.tokens" { vocabulary = n }
+                if key == "tokenizer.ggml.merges" { merges = true }
+                for i in 0..n {
+                    let text = word(d, mut p)?
+                    if key == "tokenizer.ggml.tokens" { h.ids.insert(move text, i) }
+                    else if key == "tokenizer.ggml.merges" { h.ranks.insert(move text, i) }
+                }
+            } else {
+                let size = value_size(ty)?
+                if n > d.len()/size { fail std.Malformed { at: p } }
+                let _ = take(d, mut p, n*size)?
+            }
+        } else {
+            let _ = take(d, mut p, value_size(kind)?)?
+        }
+    }
+    if h.width == 0 || h.width > 4096 || h.ff == 0 || h.ff > 16384 ||
+       h.heads == 0 || h.heads > h.width || h.width%(16*h.heads) != 0 || h.ff%16 != 0 ||
+       h.blocks == 0 || h.blocks > 64 || h.context == 0 || h.context > 8192 ||
+       h.alignment == 0 || !h.epsilon.is_finite() || h.epsilon <= 0.0 ||
+       vocabulary != h.ids.len() || !merges || (h.ids.get_cloned("</s>") ?? 0) != 3 { fail std.Malformed { at: p } }
+    for _ in 0..count {
+        let key = word(d, mut p)?
+        let ndim = read32(d, mut p)?
+        if ndim < 1 || ndim > 2 { fail std.Malformed { at: p } }
+        let cols = read64(d, mut p)?
+        let rows = if ndim == 2 { read64(d, mut p)? } else { 1u64 }
+        let kind = read32(d, mut p)?
+        let offset = read64(d, mut p)?
+        h.tensors.insert(move key, Tensor { cols, rows, kind, offset })
+    }
+    h.base = (p+h.alignment-1)/h.alignment*h.alignment
+    if h.base > d.len() { fail std.Malformed { at: p } }
+    h.available = d.len()-h.base
+    h
+}
+
+priv fn claim(mut h: Header, key: str, cols: u64, rows: u64, length: u64) -> Tensor fails { std.Malformed } {
+    let .Some(t) = h.tensors.remove(key) else { fail std.Malformed { at: h.base } }
+    if t.cols != cols || t.rows != rows || t.offset > length-h.base {
+        fail std.Malformed { at: h.base }
+    }
+    let size = if t.kind == 0 { cols*rows*4 }
+               else if t.kind == 13 && cols%256 == 0 { cols*rows/256*176 }
+               else if t.kind == 14 && cols%256 == 0 { cols*rows/256*210 }
+               else { fail std.Malformed { at: h.base } }
+    if size > h.available || size > length-h.base-t.offset { fail std.Malformed { at: h.base } }
+    h.available = h.available-size
+    Tensor { offset: h.base+t.offset, ..t }
+}
+
+priv fn floats(d: [u8], mut h: Header, key: str, cols: u64, rows: u64) -> Vec<f32> fails { std.Malformed } {
+    let t = claim(mut h, key, cols, rows, d.len())?
+    if t.kind != 0 { fail std.Malformed { at: t.offset } }
+    let values = Vec.with_capacity<f32>(cols*rows)
+    for i in 0..cols*rows {
+        let x = std.f32.from_bits(std.bytes.load_u32_le(d, t.offset+i*4))
+        if !x.is_finite() { fail std.Malformed { at: t.offset } }
+        values.push(x)
+    }
+    values
+}

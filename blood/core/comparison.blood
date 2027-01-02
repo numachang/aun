@@ -1,0 +1,85 @@
+namespace aun
+
+@derive(std.Json)
+priv struct Close { reading: str, surface: str, cost: i32 }
+
+@derive(std.Json)
+priv struct Comparison { context: str, candidates: Vec<Close> }
+
+@derive(std.Json)
+priv struct Results {
+    items: Vec<Conversion>
+    comparison: Option<Comparison> = .None
+    close: Vec<u64> = []
+}
+
+priv fn only_letters(text: [u8]) -> str {
+    let out = std.bytes.Bytes.new()
+    for c in text { if letter(c) { out.push_byte(c) } }
+    std.text.ascii_lower_str(std.text.from_utf8_lossy(out))
+}
+
+priv fn split_penalty(first: Conversion, candidate: Conversion) -> i32 {
+    let start: u64 = 0
+    let penalty: i32 = 0
+    for word in first.segments {
+        let end = start+word.keys.len()
+        if std.text.char_count(word.reading) >= 5 {
+            let kanji = for c in word.surface.chars() {
+                if (c >= 0x4e00 && c <= 0x9fff) || c == 0x3005 { break true }
+            } else { false }
+            if kanji {
+                let at: u64 = 0
+                for w in candidate.segments {
+                    if at >= end { break }
+                    if at > start { penalty = penalty+6000; break }
+                    at = at+w.keys.len()
+                }
+            }
+        }
+        start = end
+    }
+    penalty
+}
+
+// Keep the original indexes. The model replies with a position in the shorter list.
+priv fn prepare(context: str, mut results: Results) {
+    if results.items.len() < 2 { return }
+    let letters = only_letters(conversion_text(results.items[0]))
+    let seen = Set.new<str>()
+    let close = Vec.new<Close>()
+    for i in 0..results.items.len() {
+        let item = results.items[i]
+        let gap = item.cost.to_i64()-results.items[0].cost.to_i64()
+        if gap > 4000 { continue }
+        let surface = conversion_text(item)
+        if gap > 1000 && only_letters(surface) != letters { continue }
+        let spelling = ""
+        for part in surface.split(" ") { spelling.push(part) }
+        if !seen.insert(std.text.ascii_lower_str(spelling)) { continue }
+        let reading = ""
+        for w in item.segments { reading.push(w.reading) }
+        let cost = item.cost + split_penalty(results.items[0],item)
+        close.push(Close {reading, surface, cost})
+        results.close.push(i)
+        if close.len() == 20 { break }
+    }
+    if close.len() < 2 { results.close.clear(); return }
+    let at = context.len()
+    for _ in 0..40 {
+        if at == 0 { break }
+        at = context.floor_char_boundary(at-1)
+    }
+    results.comparison = .Some(Comparison {context:context[at..].clone(),candidates:close})
+}
+
+test "collapse English variants before ranking" {
+    let r = Results {items: [
+        Conversion {segments:[session_english("abc","ABC")], cost:0},
+        Conversion {segments:[session_english("abc","a bc")], cost:200},
+        Conversion {segments:[session_english("abc","xyz")], cost:1000},
+        Conversion {segments:[session_english("abc","def")], cost:1001}
+    ]}
+    prepare("",mut r)
+    assert r.close == [0u64,2u64]
+}

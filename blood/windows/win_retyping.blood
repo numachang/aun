@@ -1,0 +1,72 @@
+namespace aun
+
+priv fn records_corrections() -> bool needs {WinHost} {
+    let value = Vec.filled<u16>(16,0)
+    let size:u32 = 32
+    let key = std.sys.utf8_to_utf16_nul("Software\\aun-blood")
+    let name = std.sys.utf8_to_utf16_nul("Record")
+    if WinHost.setting(0xffffffff80000001,key,name,2,0,mut value,mut size) != 0 || size != 18 { return false }
+    let text = std.sys.utf16_slice_to_utf8(value[..8]) ?? ""
+    text == "retyping"
+}
+
+@derive(std.Json)
+priv struct Stroke {
+    key:str
+    after:u32
+    @std.Json(omit_empty) erased:str = ""
+}
+
+@derive(std.Json)
+priv struct Retyped { strokes:Vec<Stroke>, committed:str, clean_strokes:u64 }
+
+priv struct Strokes {
+    enabled:bool = false
+    items:Vec<Stroke> = []
+    keys:str = ""
+    last:u64 = 0
+    clean:u64 = 0
+}
+
+priv fn record_key(mut s:Strokes, key:str, keys:str, committed:str, now:u64) -> Option<Retyped> {
+    let result:Option<Retyped> = .None
+    if !committed.is_empty() {
+        let changed = for item in s.items {
+            if !item.erased.is_empty() { break true }
+        } else { false }
+        if changed {
+            result = .Some(Retyped {strokes:s.items.clone(), committed:committed.clone(), clean_strokes:s.clean})
+            s.clean = 0
+        } else { s.clean = s.clean+s.items.len() }
+        s.items.clear()
+        s.keys = ""
+    }
+    let erased = ""
+    if key == "Backspace" && committed.is_empty() {
+        let i:u64 = 0
+        while i < s.keys.len() && i < keys.len() && s.keys.byte(i) == keys.byte(i) { i = i+1 }
+        erased = s.keys[i..].clone()
+    } else if keys.is_empty() {
+        s.keys = ""
+        s.items.clear()
+        return result
+    }
+    let delay = if s.items.is_empty() {0} else {now-s.last}
+    let after:u32 = if delay > 4294967295 {4294967295} else {delay.to_u32()}
+    s.items.push(Stroke {key:key.clone(),after,erased})
+    s.keys = keys.clone()
+    s.last = now
+    result
+}
+
+test "record only corrections and carry clean counts across commits" {
+    let s = Strokes {}
+    let _ = record_key(mut s,"a","a","",1)
+    assert record_key(mut s,"Enter","","あ",2).is_none()
+    let _ = record_key(mut s,"k","k","",10)
+    let _ = record_key(mut s,"Backspace","","",20)
+    let _ = record_key(mut s,"i","i","",50)
+    let .Some(r) = record_key(mut s,"Enter","","い",60) else { assert false; return }
+    assert r.strokes.len() == 3 && r.clean_strokes == 1 && r.committed == "い"
+    assert r.strokes[1].erased == "k" && r.strokes[2].after == 30
+}

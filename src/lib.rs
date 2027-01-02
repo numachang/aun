@@ -1,3 +1,5 @@
+#[cfg(feature = "blood")]
+pub mod blood;
 mod composer;
 mod convert;
 mod dictionary;

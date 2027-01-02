@@ -1,0 +1,229 @@
+namespace model
+
+// Preserve the 16-lane reduction order used in aun on all CPUs.
+priv fn sum16(lo: simd<f32,8>, hi: simd<f32,8>) -> f32 {
+    let a = std.simd.f32x8.to_array(lo+hi)
+    for j in 0..4u64 { a[j] = a[j]+a[j+4] }
+    (a[0]+a[2])+(a[1]+a[3])
+}
+
+priv fn exp(x: f32) -> f32 {
+    let z = x.clamp(-87.0,88.0)
+    let k = (z*1.4426950408889634).round_ties_even()
+    let r = z-k*0.6933594-k*(-0.00021219444)
+    let series: f32 = 1.0+r*(1.0+r*(0.5+r*(1.0/6.0+r*(1.0/24.0+r*(1.0/120.0+r/720.0)))))
+    series*std.f32.from_bits((k.to_i32()+127).to_u32() << 23)
+}
+
+priv fn ln(x: f32) -> f32 {
+    let bits = x.to_bits()
+    let e = (bits >> 23).to_i32()-127
+    let m = std.f32.from_bits((bits & 0x007fffff) | 0x3f800000)
+    if m > 1.41421356237 { m = m*0.5; e = e+1 }
+    let t = (m-1.0)/(m+1.0)
+    let z = t*t
+    let series: f32 = 1.0+z*(1.0/3.0+z*(0.2+z*(1.0/7.0+z*(1.0/9.0))))
+    e.to_f32()*0.69314718056+2.0*t*series
+}
+
+@inline(always)
+priv fn splat(x: f32) -> simd<f32,8> { std.simd.f32x8.splat(x) }
+
+@inline(always)
+priv fn exp8(x: simd<f32,8>) -> simd<f32,8> {
+    let z = std.simd.f32x8.max(splat(-87.0),std.simd.f32x8.min(x,splat(88.0)))
+    let n = rounded(z*splat(1.4426950408889634))
+    let k = std.simd.i32x8.to_f32(n)
+    let r = z-k*splat(0.6933594)-k*splat(-0.00021219444)
+    let p = splat(1.0/24.0)+r*(splat(1.0/120.0)+r/splat(720.0))
+    let series = splat(1.0)+r*(splat(1.0)+r*(splat(0.5)+r*(splat(1.0/6.0)+r*p)))
+    let powers = std.simd.i32x8.to_array(n)
+    for i in 0..8u64 { powers[i] = (powers[i]+127) << 23 }
+    let bits = std.simd.i32x8.to_u8_bits(std.simd.i32x8.from_array(powers))
+    series*std.simd.f32x8.from_u8_bits(bits)
+}
+
+priv fn gelu(x: simd<f32,8>) -> simd<f32,8> {
+    let y = splat(0.7978846)*(x+splat(0.044715)*x*x*x)
+    let e = exp8(splat(2.0)*y)
+    splat(0.5)*x*(splat(1.0)+(e-splat(1.0))/(e+splat(1.0)))
+}
+
+priv fn log_softmax(mut logits: [f32]) {
+    let max = splat(std.f32.MIN)
+    for i in 0..logits.len()/8 {
+        max = std.simd.f32x8.max(max,std.simd.f32x8.load_slice(logits,8*i))
+    }
+    let peak = std.simd.f32x8.reduce_max(max)
+    for i in logits.len()/8*8..logits.len() { peak = std.f32.max(peak,logits[i]) }
+    let lo = splat(0.0)
+    let hi = splat(0.0)
+    for i in 0..logits.len()/16 {
+        lo = lo+exp8(std.simd.f32x8.load_slice(logits,16*i)-splat(peak))
+        hi = hi+exp8(std.simd.f32x8.load_slice(logits,16*i+8)-splat(peak))
+    }
+    let rest: f32 = 0.0
+    for i in logits.len()/16*16..logits.len() { rest = rest+exp(logits[i]-peak) }
+    let total = peak+ln(sum16(lo,hi)+rest)
+    for i in 0..logits.len() { logits[i] = logits[i]-total }
+}
+
+priv struct Linear {
+    cols: u64, rows: u64, tiles: Vec<Tile>, bias: Vec<f32>
+}
+
+priv fn linear(d: [u8], mut h: Header, name: str, cols: u64, rows: u64) -> Linear fails { std.Malformed } {
+    let weights = packed(d,mut h,"$name.weight",cols,rows)?
+    let bands = (rows+LANES-1)/LANES
+    // Only the vocabulary may end in an incomplete output band.
+    let bias = if name == "output" { Vec.filled<f32>(bands*LANES,0.0) }
+               else { floats(d,mut h,"$name.bias",rows,1)? }
+    let tiles = Vec.with_capacity<Tile>(bands*(cols/16))
+    for band in 0..bands {
+        for part in 0..cols/16 {
+            let t = Tile {}
+            for lane in 0..LANES {
+                if band*LANES+lane >= rows { break }
+                let w = weights[(band*LANES+lane)*(cols/16)+part]
+                pack_weight(mut t,lane,w)
+            }
+            tiles.push(move t)
+        }
+    }
+    Linear { cols, rows, tiles, bias }
+}
+
+@derive(Copy)
+priv struct Inputs { words: [i32;8], scale: f32, sum: f32 }
+
+// The scaled values fit in signed 16 bits. Around 1.5 * 2^23, adjacent
+// floats differ by one, so this addition rounds ties to even in every lane.
+@inline(always)
+priv fn rounded(x: simd<f32,8>) -> simd<i32,8> {
+    let biased = x+std.simd.f32x8.splat(12582912.0)
+    let bits = std.simd.i32x8.from_u8_bits(std.simd.f32x8.to_u8_bits(biased))
+    std.simd.i32x8.wrapping_sub(bits,std.simd.i32x8.splat(0x4b400000))
+}
+
+@overflow(wrap)
+priv fn quantize(row: [f32]) -> Inputs {
+    let lo = std.simd.f32x8.load_slice(row,0)
+    let hi = std.simd.f32x8.load_slice(row,8)
+    // Reduce eight maxima in three stages.
+    let v = std.simd.f32x8.to_array(std.simd.f32x8.max(std.simd.f32x8.abs(lo),std.simd.f32x8.abs(hi)))
+    let ab = std.simd.f32x4.max(std.simd.f32x4.load_slice(v,0),std.simd.f32x4.load_slice(v,4))
+    let halves = std.simd.f32x4.to_array(ab)
+    let xy = std.simd.f32x2.max(std.simd.f32x2.load_slice(halves,0),std.simd.f32x2.load_slice(halves,2))
+    let max = std.simd.f32x2.reduce_max(xy)
+    let up = std.simd.f32x8.splat(if max > 0.0 { 32767.0/max } else { 0.0 })
+    let low = rounded(lo*up)
+    let high = rounded(hi*up)
+    let a = std.simd.i32x8.to_array(low)
+    let b = std.simd.i32x8.to_array(high)
+    pack_inputs(a,b,max/32767.0)
+}
+
+@overflow(wrap)
+priv fn multiply(tiles: [Tile], x: [Inputs], width: u64, count: u64, first: u64, mut out: [Band]) {
+    for band in 0..out.len()/count {
+        let tile = (first+band)*width
+        let row: u64 = 0
+        while row+4 <= count {
+            let totals = [Band {};4]
+            for i in 0..width {
+                let t = tiles[tile+i]
+                for r in 0..4u64 {
+                    let v = product(t,x[i*count+row+r])
+                    for lane in 0..LANES {
+                        totals[r].values[lane] = totals[r].values[lane]+v.values[lane]
+                    }
+                }
+            }
+            for r in 0..4u64 { out[band*count+row+r] = totals[r] }
+            row = row+4
+        }
+        while row < count {
+            let total = Band {}
+            for i in 0..width {
+                let v = product(tiles[tile+i],x[i*count+row])
+                for lane in 0..LANES { total.values[lane] = total.values[lane]+v.values[lane] }
+            }
+            out[band*count+row] = total
+            row = row+1
+        }
+    }
+}
+
+// Keep all rows of a 16-column block adjacent for the four-row product.
+priv fn prepare_inputs(x: Vec<Vec<f32>>, width: u64) -> Vec<Inputs> {
+    let count = x.len()
+    let q = Vec.filled<Inputs>(width*count,Inputs {words:[0;8], scale:0.0, sum:0.0})
+    for r in 0..count {
+        let data = x[r].view_of()
+        for i in 0..width { q[i*count+r] = quantize(data[16*i..16*i+16]) }
+    }
+    q
+}
+
+priv fn project(l: Linear, q: Vec<Inputs>, count: u64, activate: bool) -> Vec<Band> needs { std.tasks.Tasks } {
+    let width = l.cols/16
+    let bands = (l.rows+LANES-1)/LANES
+    let chunk = (bands+15)/16
+    let parts = Vec.filled<Band>(bands*count,Band {})
+    std.tasks.par_for_chunks_mut(mut parts.view_of_mut(),chunk*count) { i, mut part =>
+        multiply(l.tiles.view_of(),q.view_of(),width,count,i*chunk,mut part)
+        for band in 0..part.len()/count {
+            for half in 0..LANES/8 {
+                let bias = std.simd.f32x8.load_slice(l.bias.view_of(),(i*chunk+band)*LANES+half*8)
+                for row in 0..count {
+                    let pos = band*count+row
+                    let value = std.simd.f32x8.load_slice(part[pos].values,half*8)+bias
+                    if activate { value = gelu(value) }
+                    std.simd.f32x8.store_slice(value,mut part[pos].values,half*8)
+                }
+            }
+        }
+    }
+    parts
+}
+
+priv fn output_rows(l: Linear, q: Vec<Inputs>, count: u64) -> Vec<Vec<f32>> needs { std.tasks.Tasks } {
+    let parts = project(l,q,count,false)
+    let bands = (l.rows+LANES-1)/LANES
+    let out = Vec.with_capacity<Vec<f32>>(count)
+    for row in 0..count {
+        let y = Vec.filled<f32>(bands*LANES,0.0)
+        let dst = y.view_of_mut()
+        for band in 0..bands {
+            for half in 0..LANES/8 {
+                let value = std.simd.f32x8.load_slice(parts[band*count+row].values,half*8)
+                std.simd.f32x8.store_slice(value,mut dst,band*LANES+half*8)
+            }
+        }
+        y.truncate(l.rows)
+        out.push(move y)
+    }
+    out
+}
+
+priv fn apply(l: Linear, x: Vec<Vec<f32>>) -> Vec<Vec<f32>> needs { std.tasks.Tasks } {
+    output_rows(l,prepare_inputs(x,l.cols/16),x.len())
+}
+
+priv fn feed_forward(expand: Linear, contract: Linear, x: Vec<Vec<f32>>) -> Vec<Vec<f32>> needs { std.tasks.Tasks } {
+    let count = x.len()
+    let parts = project(expand,prepare_inputs(x,expand.cols/16),count,true)
+    // Quantize the expanded bands directly. Each block has one VNNI band or two AVX2 bands.
+    let width = contract.cols/16
+    let q = Vec.with_capacity<Inputs>(width*count)
+    for i in 0..width {
+        for row in 0..count {
+            let values: [f32;16] = [0.0;16]
+            for j in 0..16/LANES {
+                for k in 0..LANES { values[j*LANES+k] = parts[(i*(16/LANES)+j)*count+row].values[k] }
+            }
+            q.push(quantize(values))
+        }
+    }
+    output_rows(contract,q,count)
+}

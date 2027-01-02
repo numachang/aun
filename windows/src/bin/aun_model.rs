@@ -1,11 +1,14 @@
 //! 小型AIモデルを読み込み、開いているすべてのアプリのaunに答える。サインインしたときに起動する。
 #![windows_subsystem = "windows"]
 
+use std::env;
 use std::error::Error;
+#[cfg(any(not(feature = "blood"), test))]
+use std::fs;
 use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
-use std::{env, fs};
 
+#[cfg(not(feature = "blood"))]
 use aun::Rescorer;
 use aun_windows::model::{Notice, pipe_name, serve};
 use aun_windows::{lessons, retyping, settings};
@@ -64,6 +67,14 @@ fn main() -> Result<(), Box<dyn Error>> {
     // 確定のキーは答えを待つ。裏のアプリがCPUを使い切っていても、先に計算する。
     let _ = unsafe { SetPriorityClass(GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS) };
     let program = env::current_exe()?;
+    #[cfg(feature = "blood")]
+    let load = |file: &str| {
+        aun::blood::Model::open(
+            &program.with_file_name("aun_score.exe"),
+            &program.with_file_name(file),
+        )
+    };
+    #[cfg(not(feature = "blood"))]
     let load = |file: &str| -> Result<Rescorer, Box<dyn Error>> {
         Ok(Rescorer::parse(&fs::read(program.with_file_name(file))?)?)
     };
@@ -76,7 +87,14 @@ fn main() -> Result<(), Box<dyn Error>> {
     let loaded = Mutex::new(loaded);
     let choose = |comparison| {
         let mut loaded = loaded.lock().unwrap_or_else(PoisonError::into_inner);
-        loaded.follow(load).compare(&comparison)
+        let answer = loaded.follow(load).compare(&comparison);
+        #[cfg(feature = "blood")]
+        let answer = answer.unwrap_or_else(|_| {
+            // 子プロセスを失った。次の問い合わせで読み直す。
+            loaded.file = "";
+            None
+        });
+        answer
     };
     serve(&pipe_name()?, choose, keep())?;
     Ok(())
@@ -94,7 +112,7 @@ mod tests {
     use aun_windows::advisor::{InstalledModel, Model};
     use aun_windows::retyping::Retyped;
     use windows::Win32::System::Registry::*;
-    use windows_core::{HSTRING, w};
+    use windows_core::HSTRING;
 
     use super::*;
 
@@ -133,7 +151,7 @@ mod tests {
             unsafe {
                 RegSetKeyValueW(
                     self.key,
-                    w!("Software\\aun"),
+                    settings::KEY,
                     &HSTRING::from(name),
                     REG_SZ.0,
                     Some(value.as_ptr().cast()),
@@ -227,7 +245,7 @@ mod tests {
             ("learned.jsonl", format!("{lesson}\n{lesson}\n")),
             ("retyped.jsonl", format!("{retyped}\n")),
         ] {
-            let written = fs::read_to_string(folder.join("aun").join(file)).unwrap();
+            let written = fs::read_to_string(folder.join(settings::FOLDER).join(file)).unwrap();
             assert_eq!(written, kept, "{file}");
         }
         fs::remove_dir_all(folder).unwrap();

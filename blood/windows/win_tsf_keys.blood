@@ -1,0 +1,196 @@
+namespace aun
+
+priv const TSF_PRIVACY:u64=336
+
+priv fn tsf_key(vk:u64,lp:u64) -> str needs {WinTsf} {
+    if (vk >= 16 && vk <= 18) || vk == 20 || vk == 91 || vk == 92
+        || vk == 144 || vk == 145 || (vk >= 160 && vk <= 165) {return ""}
+    if vk == 25 || vk == 243 || vk == 244 {return "Toggle"}
+    let state:[u8;256]=[0;256]
+    if WinTsf.keyboard(mut state) == 0 {return "Other"}
+    if (state[17]|state[18]|state[91]|state[92])&128 != 0 {return "Other"}
+    let shift=state[16]&128 != 0
+    if vk == 28 && !shift {return "On"}
+    if vk == 29 && !shift {return "Off"}
+    if vk == 32 {if shift {return "ShiftSpace"}; return "Space"}
+    if vk == 37 {if shift {return "ShiftLeft"}; return "Left"}
+    if vk == 39 {if shift {return "ShiftRight"}; return "Right"}
+    if vk == 38 {return "Up"}
+    if vk == 40 {return "Down"}
+    if vk == 13 {return "Enter"}
+    if vk == 27 {return "Escape"}
+    if vk == 8 {return "Backspace"}
+    if vk == 46 {return "Delete"}
+    if vk == 117 {return "Hiragana"}
+    if vk == 118 {return "Katakana"}
+    if vk == 119 {return "HalfKatakana"}
+    if vk == 120 {return "WideLetters"}
+    if vk == 121 {return "Letters"}
+    let buf:[u16;8]=[0;8]
+    let n=WinTsf.translate((vk&65535).to_u32(),((lp>>16)&255).to_u32(),state,mut buf,8,4,WinTsf.layout(0))
+    if n == 1 && buf[0] >= 32 && buf[0] < 127 {return std.text.from_scalar(buf[0].to_u32())}
+    "Other"
+}
+priv fn tsf_set(cm:u64,id:TsfId,v:u64) -> bool needs {WinTsf,std.Unsafe} {
+    let comp:u64=0
+    if WinTsf.query(tsf_slot(cm,3),cm,id,mut comp) < 0 || comp == 0 {return false}
+    defer tsf_release(comp)
+    tsf_store(v,0)
+    tsf_store(v+8,0)
+    tsf_store(v+16,0)
+    if WinTsf.one(tsf_slot(comp,4),comp,v) < 0 {return false}
+    defer tsf_clear_variant(v)
+    tsf_load(v)&65535 == 3 && tsf_load(v+8) != 0
+}
+priv fn tsf_disabled(p:u64,ctx:u64) -> bool needs {WinTsf,std.Unsafe} {
+    let cm=tsf_get(ctx,TSF_CMGR)
+    if cm == 0 {return false}
+    defer tsf_release(cm)
+    tsf_set(cm,TSF_DISABLED,p+280) || tsf_set(cm,TSF_EMPTY,p+280)
+}
+priv fn tsf_enabled(p:u64,change:str) -> bool needs {WinTsf,std.Unsafe} {
+    let open=tsf_load(p+TSF_CLOSED) == 0
+    let compartment=tsf_load(p+TSF_COMPARTMENT)
+    let v=p+256
+    tsf_store(v,0)
+    tsf_store(v+8,0)
+    tsf_store(v+16,0)
+    if compartment != 0 && WinTsf.one(tsf_slot(compartment,4),compartment,v) >= 0 {
+        if tsf_load(v)&65535 == 3 {open=tsf_load(v+8) != 0}
+        tsf_clear_variant(v)
+    }
+    if change != "" {
+        open = change == "On" || (change == "Toggle" && !open)
+        tsf_store(p+TSF_CLOSED,if open {0} else {1})
+        if compartment != 0 {
+            tsf_store(v,3)
+            tsf_store(v+8,if open {1} else {0})
+            let _ = WinTsf.two(tsf_slot(compartment,3),compartment,tsf_load(p+TSF_CLIENT),v)
+        }
+    }
+    open
+}
+priv fn tsf_open(p:u64,mgr:u64) needs {WinTsf,std.Unsafe} {
+    let cm=tsf_get(mgr,TSF_CMGR)
+    let compartment:u64=0
+    if cm != 0 {
+        if WinTsf.query(tsf_slot(cm,3),cm,TSF_OPEN,mut compartment) >= 0 {
+            tsf_store(p+TSF_COMPARTMENT,compartment)
+        }
+        tsf_release(cm)
+    }
+    let _ = tsf_enabled(p,"On")
+}
+
+// A synchronous edit owns this context only until RequestEditSession returns.
+// Reentrant requests must leave the outer request's data untouched.
+priv fn tsf_request(p:u64,ctx:u64,kind:u64,vk:u64,lp:u64) -> bool needs {WinTsf,std.Unsafe} {
+    if ctx == 0 || tsf_load(p+TSF_CONTEXT) != 0 {return false}
+    let _ = WinTsf.call(tsf_slot(ctx,1),ctx)
+    defer tsf_release(ctx)
+    tsf_store(p+TSF_CONTEXT,ctx)
+    tsf_store(p+TSF_TEST,kind)
+    tsf_store(p+TSF_VK,vk)
+    tsf_store(p+TSF_LP,lp)
+    tsf_store(p+TSF_EATEN,0)
+    tsf_store(p+TSF_HRESULT,0)
+    let flags:u64=if kind == 1 || kind == 4 {3} else {7}
+    let hr=WinTsf.four(tsf_slot(ctx,3),ctx,tsf_load(p+TSF_CLIENT),p+32,flags,p+TSF_HRESULT)
+    tsf_store(p+TSF_CONTEXT,0)
+    hr >= 0 && tsf_load(p+TSF_HRESULT) == 0 && tsf_load(p+TSF_EATEN) != 0
+}
+priv fn tsf_reset(p:u64) needs {std.Unsafe,WinTsf,WinHost,std.os.Libc} {
+    if tsf_load(p+TSF_THREAD) != WinTsf.thread().to_u64() || tsf_load(p+TSF_CONTEXT) != 0 {return}
+    let host=tsf_load(p+TSF_HOST)
+    if host == 0 {return}
+    if tsf_load(p+TSF_ACTIVE) != 0 {
+        let _ = tsf_request(p,tsf_load(p+TSF_DOCUMENT),2,0,0)
+        tsf_end(p,0,false)
+    }
+    let _ = win_press(host,"Reset","\0",true)
+}
+priv fn tsf_pressed(obj:u64,ctx:u64,vk:u64,lp:u64,eaten:u64,testing:bool) -> i32 needs {std.Unsafe,WinTsf,WinHost,std.os.Libc} {
+    tsf_bool(eaten,false)
+    let p=tsf_load(obj+8)
+    if tsf_load(p+TSF_THREAD) != WinTsf.thread().to_u64() || tsf_load(p+TSF_KEY_HANDLE) == 0 || tsf_load(p+TSF_CONTEXT) != 0 {return 0}
+    let key=tsf_key(vk,lp)
+    if key == "" {return 0}
+    if tsf_disabled(p,ctx) {tsf_reset(p); return 0}
+    if key == "On" || key == "Off" || key == "Toggle" {
+        if !tsf_request(p,ctx,1,vk,lp) {return 0}
+        if !testing && !tsf_enabled(p,key) {tsf_reset(p)}
+        tsf_bool(eaten,true)
+        return 0
+    }
+    if !tsf_enabled(p,"") {tsf_reset(p); return 0}
+    let doc=tsf_load(p+TSF_DOCUMENT)
+    if doc != 0 && doc != ctx {tsf_reset(p)}
+    if tsf_load(p+TSF_ACTIVE) == 0 {
+        if key.len() != 1 {return 0}
+        let c=key.byte(0)
+        if !(letter(c) || digit(c) || has(".,[](){}<>",c)) {return 0}
+    }
+    let result=tsf_request(p,ctx,if testing {1} else {0},vk,lp)
+    tsf_bool(eaten,result)
+    0
+}
+@export("tsf_test") pub fn tsf_cb_test(obj:u64,ctx:u64,vk:u64,lp:u64,eaten:u64) -> i32 {
+    provide {std.Unsafe,WinTsf,WinHost,std.os.Libc} {tsf_pressed(obj,ctx,vk,lp,eaten,true)}
+}
+@export("tsf_down") pub fn tsf_cb_down(obj:u64,ctx:u64,vk:u64,lp:u64,eaten:u64) -> i32 {
+    provide {std.Unsafe,WinTsf,WinHost,std.os.Libc} {tsf_pressed(obj,ctx,vk,lp,eaten,false)}
+}
+@export("tsf_terminated") pub fn tsf_cb_terminated(obj:u64,ec:u32,comp:u64) -> i32 {
+    provide {std.Unsafe,WinTsf,WinHost,std.os.Libc} {
+        let p=tsf_load(obj+8)
+        if comp != 0 && tsf_load(p+TSF_THREAD) == WinTsf.thread().to_u64() && tsf_load(p+TSF_ACTIVE) == comp {
+            tsf_end(p,0,false)
+            let _ = win_press(tsf_load(p+TSF_HOST),"Terminated","\0",true)
+        }
+        0
+    }
+}
+priv fn tsf_execute(p:u64,ec:u64) -> i32 needs {std.Unsafe,WinTsf,WinHost,std.os.Libc} {
+    let ctx=tsf_load(p+TSF_CONTEXT)
+    let host=tsf_load(p+TSF_HOST)
+    if ctx == 0 || host == 0 || tsf_load(p+TSF_THREAD) != WinTsf.thread().to_u64() {return TSF_FAIL}
+    let kind=tsf_load(p+TSF_TEST)
+    if kind == 2 {tsf_end(p,ec,true); return 0}
+    let tmp=WinTsf.alloc(WinTsf.heap(),8,160)
+    if tmp == 0 {return TSF_FAIL}
+    defer tsf_free(tmp)
+    if kind == 4 {popup_refresh(p,ctx,ec,tmp);return 0}
+    if WinTsf.five(tsf_slot(ctx,5),ctx,ec,4294967295,1,tmp,tmp+16) < 0 || tsf_load(tmp+16) != 1 {return TSF_FAIL}
+    let range=tsf_load(tmp)
+    if range == 0 {return TSF_FAIL}
+    defer tsf_release(range)
+    let scope=tsf_scope(ctx,ec,range,tmp+24)
+    if scope == 2 {
+        if kind != 1 {tsf_end(p,ec,true); let _ = win_press(host,"Reset","\0",true)}
+        return 0
+    }
+    if kind == 1 {tsf_store(p+TSF_EATEN,1); return 0}
+    let comp=tsf_load(p+TSF_ACTIVE)
+    if comp != 0 && (scope != tsf_load(p+TSF_PRIVACY) || !tsf_inside(comp,range,ec,tmp+72)) {
+        tsf_end(p,ec,true)
+        let _ = win_press(host,"Reset","\0",true)
+    }
+    if kind == 3 && (scope != 0 || tsf_load(p+TSF_ACTIVE) == 0) {return 0}
+    tsf_store(p+TSF_PRIVACY,scope)
+    let before = if tsf_load(p+TSF_ACTIVE) == 0 && scope == 0 {tsf_before(ctx,ec,range,tmp+64)} else {"\0"}
+    let key=if kind == 3 {"Consult"} else {tsf_key(tsf_load(p+TSF_VK),tsf_load(p+TSF_LP))}
+    let output=win_press(host,key,before,scope != 0)
+    if kind == 3 && (output.keys == "" || tsf_load(p+TSF_ACTIVE) == 0) {return 0}
+    if kind == 3 && output.typing {tsf_again(p); return 0}
+    if !tsf_render(p,ctx,ec,tmp+72,output) {
+        let _ = win_press(host,"Reset","\0",true)
+        return TSF_FAIL
+    }
+    if tsf_load(p+TSF_ACTIVE) != 0 {tsf_present(p,ctx,ec,tmp,output,scope == 0)}
+    if scope != 0 {let _ = win_press(host,"Forget","\0",true)}
+    if !output.pass_key {tsf_store(p+TSF_EATEN,1)}
+    0
+}
+@export("tsf_edit") pub fn tsf_cb_edit(obj:u64,cookie:u32) -> i32 {
+    provide {std.Unsafe,WinTsf,WinHost,std.os.Libc} {tsf_execute(tsf_load(obj+8),cookie.to_u64())}
+}

@@ -1,0 +1,6 @@
+Package {
+    name: "aun"
+    version: "0.1.0"
+    entry: "aun.main"
+    ffi: Ffi {}
+}

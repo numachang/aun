@@ -51,8 +51,30 @@ use service::TextService;
 #[cfg(not(target_feature = "crt-static"))]
 compile_error!("Visual C++のランタイムがないPCでも読み込めるように、crt-staticを付けてビルドする");
 
-/// 入口のDLL（`aun_entry.dll`）が、同じ値で本体を探す。
-pub const TEXT_SERVICE: GUID = GUID::from_u128(0x3e3c8ae6_dd5d_4203_8d95_453a4c290ea2);
+// 呼ぶときだけシステムDLLを開く。各呼び出し元がアドレスを一度だけ取得し、
+// 本体と同じくプロセスが終わるまでDLLを読み込んだままにする。
+fn system_proc(
+    library: &'static str,
+    name: &'static std::ffi::CStr,
+) -> windows::Win32::Foundation::FARPROC {
+    use windows::Win32::System::LibraryLoader::{
+        GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+    };
+    // SAFETY: DLL名と関数名はともにNUL終端で、呼び出し中は有効。
+    unsafe {
+        let module = LoadLibraryExW(
+            &windows_core::HSTRING::from(library),
+            None,
+            LOAD_LIBRARY_SEARCH_SYSTEM32,
+        )
+        .ok()?;
+        GetProcAddress(module, windows_core::PCSTR(name.as_ptr().cast()))
+    }
+}
+
+#[path = "../entry/src/identity.rs"]
+mod identity;
+pub use identity::TEXT_SERVICE;
 const DICTIONARY_FILE: &str = "aun.dict";
 const MEANINGS_FILE: &str = "meanings.tsv";
 const MAX_PATH_UNITS: usize = 32_768;
@@ -127,6 +149,8 @@ fn installed_converter() -> Option<&'static Converter> {
     CONVERTER
         .get_or_init(|| {
             let converter = Converter::new(Dictionary::open(installed(DICTIONARY_FILE)?).ok()?);
+            #[cfg(feature = "blood")]
+            let converter = converter.with_blood(module_path().ok()?.parent()?);
             Some(match installed(MEANINGS_FILE) {
                 Some(bytes) => converter.with_meanings(Meanings::open(bytes)),
                 None => converter,

@@ -1,0 +1,112 @@
+namespace aun
+
+priv fn lesson_file() -> str needs {WinHost} {
+    let path = Vec.filled<u16>(512,0)
+    let n = WinHost.env(std.sys.utf8_to_utf16_nul("LOCALAPPDATA"),mut path,512).to_u64()
+    if n >= path.len() {
+        path = Vec.filled<u16>(32768,0)
+        n = WinHost.env(std.sys.utf8_to_utf16_nul("LOCALAPPDATA"),mut path,32768).to_u64()
+    }
+    if n == 0 || n >= path.len() { return "" }
+    let file = std.sys.utf16_slice_to_utf8(path[..n]) catch { std.sys.Utf16Invalid { .. } => { return "" } }
+    file.push("\\aun-blood\\learned.jsonl")
+    file
+}
+
+priv fn remember(mut prefs:Vec<Preference>, word:LessonWord, site:str, before:str, after:str) {
+    let kind = if site == "symbol" { "symbol" } else { word.kind }
+    let name = if site == "symbol" { "" } else { site }
+    let step:i32 = if kind == "symbol" {1} else if name == "" {1000} else {10000}
+    let discount = step
+    for i in 0..prefs.len() {
+        let p = prefs[i]
+        if p.kind == kind && p.reading == word.reading && p.site == name && p.before == before && p.after == after {
+            if p.surface == word.surface && name == "" {
+                discount = p.discount
+                if (kind == "symbol" && discount < 255) || (kind != "symbol" && discount < 4000) { discount = discount+step }
+            }
+            let _ = prefs.remove(i) catch { std.NotFound { .. } => { return } }
+            break
+        }
+    }
+    prefs.push(Preference {kind:kind.clone(),reading:word.reading.clone(),surface:word.surface.clone(),discount,site:name.clone(),before:before.clone(),after:after.clone()})
+}
+
+priv fn apply_lesson(mut prefs:Vec<Preference>, lesson:Lesson) {
+    if lesson.symbol is .Some(w) { remember(mut prefs,w,"symbol","","") }
+    if lesson.forget is .Some(w) {
+        if !learnable(w) { return }
+        let i = prefs.len()
+        while i > 0 {
+            i = i-1
+            let p = prefs[i]
+            if p.kind == w.kind && p.reading == w.reading && p.surface == w.surface { let _ = prefs.remove(i) catch { std.NotFound { .. } => { return } } }
+        }
+    }
+    if lesson.learn is .Some(change) {
+        let w = change.word
+        if !learnable(w) { return }
+        for i in 0..prefs.len() {
+            if prefs[i].kind == "symbol" && prefs[i].reading == w.reading { prefs[i].discount = 0 }
+        }
+        if std.text.char_count(w.reading) > 1 { remember(mut prefs,w,"","","") }
+        for site in change.sites {
+            if !site.after.is_empty() { remember(mut prefs,w,"after",site.after,"") }
+            else if !site.before.is_empty() { remember(mut prefs,w,"before","",site.before) }
+            else if site.between.len() == 2 { remember(mut prefs,w,"between",site.between[0],site.between[1]) }
+        }
+    }
+}
+
+// A local correction takes effect before the daemon appends it. Match each
+// echoed record once, then reapply corrections that have not been saved yet.
+priv struct LessonLog {
+    offset:u64 = 0
+    saved:Vec<Preference> = []
+    waiting:Vec<Lesson> = []
+    prefs:Vec<Preference> = []
+}
+
+priv fn replay(mut log:LessonLog, data:[u8]) {
+    if data.len() == log.offset { return }
+    if data.len() < log.offset { log = LessonLog {} }
+    while log.offset < data.len() {
+        let end = std.bytes.find_byte(data,log.offset,data.len(),10)
+        if end == data.len() { break }
+        let lesson = std.json.decode_bytes<Lesson>(data[log.offset..end]) ?? Lesson {}
+        log.offset = end+1
+        for i in 0..log.waiting.len() {
+            if std.json.encode(log.waiting[i]) == std.json.encode(lesson) {
+                let _ = log.waiting.remove(i) ?? Lesson {}
+                break
+            }
+        }
+        apply_lesson(mut log.saved,lesson)
+    }
+    log.prefs = log.saved.clone()
+    for lesson in log.waiting { apply_lesson(mut log.prefs,lesson) }
+}
+
+priv fn refresh_lessons(file:str, mut log:LessonLog) needs {std.os.Libc} {
+    if file.is_empty() { return }
+    let map = std.os.mmap_ro(file) catch { std.os.Errno { .. } => std.ReadMap.empty() }
+    replay(mut log,map.view_of())
+    unmap(move map)
+}
+
+test "replaying lessons retains sites and caps the global spelling discount" {
+    let prefs = Vec.new<Preference>()
+    let line = r#"{"learn":{"word":{"kind":"japanese","reading":"こうえん","surface":"講演"},"sites":[{"after":"kyoujuno"}]}}"#
+    let lesson = std.json.decode_bytes<Lesson>(line)?
+    for _ in 0..6 { apply_lesson(mut prefs,lesson) }
+    assert prefs.len() == 2 && prefs[0].discount == 4000 && prefs[1].before == "kyoujuno"
+    if lesson.learn is .Some(change) { apply_lesson(mut prefs,Lesson {forget:.Some(change.word.clone())}) }
+    assert prefs.is_empty()
+    let log = LessonLog {waiting:[lesson.clone()]}
+    let record = line.clone()
+    record.push("\n")
+    replay(mut log,record)
+    assert log.waiting.is_empty() && log.prefs[0].discount == 1000
+    replay(mut log,"")
+    assert log.prefs.is_empty()
+}

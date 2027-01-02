@@ -1,0 +1,235 @@
+namespace aun
+
+priv struct Session {
+    recent: Recent = Recent {}
+    remembered: str = ""
+    context: str = ""
+    line_start: bool = false
+    keys: str = ""
+    fixed: Vec<Fixed> = []
+    advice: Vec<Fixed> = []
+    answered: bool = false
+    phrases: Vec<Fixed> = []
+    choosing: bool = false
+    restore: Vec<Fixed> = []
+    focus: u64 = 0
+    choices: Vec<Candidate> = []
+    selected: u64 = 0
+}
+
+priv struct Candidate { text: str, words: Vec<Segment> }
+
+@derive(std.Json)
+pub struct PhraseView { text: str, focused: bool }
+
+@derive(std.Json)
+pub struct Display {
+    keys: str = ""
+    phrases: Vec<PhraseView> = []
+    candidates: Vec<str> = []
+    selected: u64 = 0
+    focus_keys: str = ""
+    commit: str = ""
+    pass_key: bool = false
+    lessons: Vec<Lesson> = []
+    fixed: Vec<Fixed> = []
+    meaning_words: Vec<Segment> = []
+    meaning: Vec<str> = []
+    wait_space: bool = false
+    typing: bool = false
+    context: str = ""
+}
+
+priv fn session_surface(words: Vec<Segment>) -> str {
+    let out = ""
+    for word in words { out.push(word.surface) }
+    out
+}
+
+priv fn session_keys(words: Vec<Segment>) -> str {
+    let out = ""
+    for word in words { out.push(word.keys) }
+    out
+}
+
+priv fn session_flatten(phrases: Vec<Fixed>) -> Vec<Segment> {
+    let words = Vec.new<Segment>()
+    for p in phrases { for w in p.words { words.push(w.clone()) } }
+    words
+}
+
+priv fn same_word(a: Segment, b: Segment) -> bool {
+    a.kind == b.kind && a.keys == b.keys && a.reading == b.reading && a.surface == b.surface
+}
+
+priv fn same_words(a: Vec<Segment>, b: Vec<Segment>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if !same_word(a[i], b[i]) { return false } }
+    true
+}
+
+priv fn grouped(move words: Vec<Segment>, fixed: Vec<Fixed>) -> Vec<Fixed> {
+    let phrases = Vec.new<Fixed>()
+    let start: u64 = 0
+    for word in move words {
+        let end = start + word.keys.len()
+        let n = phrases.len()
+        let join = n > 0 && word.kind == "japanese" && hiragana(word.surface) && phrases[n-1].words[0].kind == "japanese"
+        for f in fixed {
+            if f.start <= start && start < f.end { join = start > f.start; break }
+            if start == f.end { join = false }
+        }
+        if join {
+            phrases[n-1].end = end
+            phrases[n-1].words.push(move word)
+        } else {
+            phrases.push(Fixed {start, end, words: [move word]})
+        }
+        start = end
+    }
+    phrases
+}
+
+priv fn session_within(words: Vec<Segment>, start: u64, end: u64) -> Vec<Segment> {
+    let selected = Vec.new<Segment>()
+    let at: u64 = 0
+    for w in words {
+        if at >= end { break }
+        if at >= start { selected.push(w.clone()) }
+        at = at+w.keys.len()
+    }
+    selected
+}
+
+// Retain only differences between the model and dictionary, split at common boundaries.
+priv fn differences(old: Vec<Segment>, answer: Vec<Segment>) -> Vec<Fixed> {
+    let changed = Vec.new<Fixed>()
+    let start: u64 = 0
+    let end: u64 = 0
+    let boundary: u64 = 0
+    let i: u64 = 0
+    for word in answer {
+        end = end+word.keys.len()
+        while boundary < end && i < old.len() {
+            boundary = boundary+old[i].keys.len()
+            i = i+1
+        }
+        if boundary != end { continue }
+        let words = session_within(answer, start, end)
+        if !same_words(words, session_within(old, start, end)) {
+            changed.push(Fixed {start, end, words})
+        }
+        start = end
+    }
+    changed
+}
+
+priv fn apply_advice(move words: Vec<Segment>, advice: Vec<Fixed>, fixed: Vec<Fixed>) -> Vec<Segment> {
+    if advice.is_empty() { return move words }
+    let result = Vec.new<Segment>()
+    let i: u64 = 0
+    let pos: u64 = 0
+    for change in advice {
+        let locked = for f in fixed {
+            if f.start < change.end && change.start < f.end { break true }
+        } else { false }
+        if locked { continue }
+        while i < words.len() && pos < change.start {
+            result.push(words[i].clone())
+            pos = pos+words[i].keys.len()
+            i = i+1
+        }
+        if pos != change.start { continue }
+        let j = i
+        let end = pos
+        while j < words.len() && end < change.end {
+            end = end+words[j].keys.len()
+            j = j+1
+        }
+        if end == change.end {
+            for w in change.words { result.push(w.clone()) }
+            i = j
+            pos = end
+        }
+    }
+    for k in i..words.len() { result.push(words[k].clone()) }
+    result
+}
+
+priv fn session_base(d: [u8], mut s: Session, prefs: Vec<Preference>, original: bool) -> Vec<Segment> {
+    let options = if original { conversions_cached(d, s.keys, s.context, [], prefs, false, mut s.recent) }
+        else { conversions_cached(d, s.keys, s.context, s.fixed, prefs, false, mut s.recent) }
+    if options.is_empty() { return [session_english(s.keys, s.keys)] }
+    options[0].segments.clone()
+}
+
+priv fn session_english(keys: str, text: str) -> Segment {
+    Segment {kind: "english", keys: keys.clone(), reading: keys.clone(), surface: text.clone()}
+}
+
+priv fn session_words(d: [u8], mut s: Session, prefs: Vec<Preference>, original: bool) -> Vec<Segment> {
+    if (original || s.fixed.is_empty()) && s.line_start {
+        for p in prefs {
+            if p.kind == "symbol" && p.discount >= 2 && std.text.char_count(p.reading) > 1 &&
+                p.reading == session_read(s.keys) && symbols(d, p.reading).contains(p.surface) {
+                return [Segment {kind: "japanese", keys: s.keys.clone(), reading: p.reading.clone(), surface: p.surface.clone()}]
+            }
+        }
+    }
+    let words = session_base(d, mut s, prefs, original)
+    if original { apply_advice(move words, s.advice, []) } else { apply_advice(move words, s.advice, s.fixed) }
+}
+
+priv fn session_solve(d: [u8], mut s: Session, prefs: Vec<Preference>, as_is: bool) {
+    s.answered = false
+    let words = session_words(d, mut s, prefs, false)
+    if !as_is && s.fixed.is_empty() && words.len() == 1 && words[0].kind == "japanese" &&
+        words[0].keys.len() <= 3 && syllables(words[0].keys, words[0].reading).len() == 1 {
+        words[0].surface = words[0].reading.clone()
+    }
+    s.phrases = grouped(move words, s.fixed)
+}
+
+priv fn session_fix(d: [u8], mut s: Session, prefs: Vec<Preference>, move change: Fixed) {
+    let start = change.start
+    let fixed = Vec.new<Fixed>()
+    for f in s.fixed { if f.end <= start { fixed.push(f.clone()) } }
+    let end = change.end
+    fixed.push(move change)
+    for f in s.fixed { if f.start >= end { fixed.push(f.clone()) } }
+    s.fixed = move fixed
+    session_solve(d, mut s, prefs, false)
+    s.focus = 0
+    while s.focus+1 < s.phrases.len() && s.phrases[s.focus].start < start { s.focus = s.focus+1 }
+}
+
+priv fn session_preserve(mut ranges: Vec<Fixed>, kept: u64) {
+    let count: u64 = 0
+    while count < ranges.len() && ranges[count].end <= kept { count = count+1 }
+    if count < ranges.len() { ranges.truncate(count) }
+}
+
+priv fn session_erase(d: [u8], mut s: Session, prefs: Vec<Preference>) {
+    let words = session_flatten(s.phrases)
+    let last = words.len()-1
+    let mapped = erase_last(mut words[last])
+    if mapped && words[last].keys.is_empty() {
+        words.truncate(last)
+        if last > 0 && words[last-1].kind == "japanese" {
+            words[last-1].keys = keep_tsu(words[last-1].keys, words[last-1].reading)
+        }
+    }
+    let keys = if mapped { session_keys(words) } else { session_pop(s.keys) }
+    let kept: u64 = 0
+    while kept < s.keys.len() && kept < keys.len() && s.keys.byte(kept) == keys.byte(kept) {
+        kept = kept+1
+    }
+    session_preserve(mut s.fixed, kept)
+    session_preserve(mut s.advice, kept)
+    s.keys = move keys
+    if s.keys.is_empty() { s = Session {remembered: s.remembered.clone()} }
+    else if mapped {
+        s.phrases = grouped(move words, s.fixed)
+        s.answered = true
+    } else { session_solve(d, mut s, prefs, false) }
+}

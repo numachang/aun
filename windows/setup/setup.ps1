@@ -3,7 +3,7 @@
 aunをWindowsのIMEとして登録する、解除する、残りがないか確かめる。
 
 .DESCRIPTION
-register   DLLと辞書をC:\Program Files\aunに置き、IMEとして登録する。登録してあれば、新しい版に入れ替える。PCの設定を変える。
+register   DLLと辞書をProgram Filesのaun（Rust版）かaun-blood（Blood版）に置き、IMEとして登録する。登録してあれば、新しい版に入れ替える。
            開いているアプリも、次に前面に来たときに新しい版になる。入口のDLLが変わったときだけは、開き直しが要る。
            小型AIモデルのプログラムを、サインインしたときに起動するようにし、すぐに起動する。
 unregister 登録を解除し、置いたファイルを消す。PCの設定を変える。使用中のファイルは、PCを再起動したときに消える。
@@ -33,30 +33,34 @@ if (-not [Environment]::Is64BitProcess) {
     throw '64ビットのPowerShellで実行してください。'
 }
 
-$Service = '{3E3C8AE6-DD5D-4203-8D95-453A4C290EA2}'
-$InputTip = "0x0411:$Service{0820F844-5803-4C97-B824-DDB49D7F77C4}"
-$UserKey = "HKCU:\Software\Microsoft\CTF\TIP\$Service"
+$Edition = Import-PowerShellDataFile -LiteralPath (Join-Path $PSScriptRoot 'edition.psd1')
+$Product = $Edition.Product
+if ($Product -notin 'aun', 'aun-blood') { throw 'インストール先を確認できません。' }
+$ServiceId = $Edition.Service
+$InputTip = "0x0411:$ServiceId$($Edition.Profile)"
+$UserKey = "HKCU:\Software\Microsoft\CTF\TIP\$ServiceId"
 # 32ビットのプログラムから起動されると、環境変数のProgramFilesは32ビット用の場所を指す。
-$Installed = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'aun'
+$Installed = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) $Product
 $Source = Join-Path $PSScriptRoot 'aun'
 # 64ビットのアプリと、32ビットのアプリに読み込まれるもの。
 $Architectures = @(
     @{
         Entry = 'aun_entry.dll'
-        ClassKey = "HKLM:\SOFTWARE\Classes\CLSID\$Service\InprocServer32"
+        ClassKey = "HKLM:\SOFTWARE\Classes\CLSID\$ServiceId\InprocServer32"
         Regsvr32 = Join-Path $env:SystemRoot 'System32\regsvr32.exe'
     }
     @{
         Entry = 'aun_entry32.dll'
-        ClassKey = "HKLM:\SOFTWARE\Classes\WOW6432Node\CLSID\$Service\InprocServer32"
+        ClassKey = "HKLM:\SOFTWARE\Classes\WOW6432Node\CLSID\$ServiceId\InprocServer32"
         Regsvr32 = Join-Path $env:SystemRoot 'SysWOW64\regsvr32.exe'
     }
 )
 $ServiceName = 'aun_windows.dll'
 $ModelName = 'aun_model.exe'
 $Placed = $Architectures.Entry + $ServiceName + 'aun_windows32.dll' + 'aun.dict' + 'meanings.tsv' + $ModelName + 'model.gguf' + 'model-small.gguf' + 'licenses'
-$ModelTask = 'aun-model'
-$UserTask = 'aun-user'
+$Placed += 'aun_core.exe', 'aun_score.exe', 'vcruntime140.dll'
+$ModelTask = "$Product-model"
+$UserTask = "$Product-user"
 # 解除したときに使用中だったものの置き場所。
 $LockedPrefix = 'removed-'
 # 入口のDLLが読む、使う版のフォルダー名。
@@ -129,13 +133,21 @@ function Get-RegisteredKeys {
         "$user\Keyboard Layout"
     )
     foreach ($key in $keys) {
-        Search-Registry $key $Service.Trim('{}')
+        Search-Registry $key $ServiceId.Trim('{}')
+    }
+}
+
+function Get-InstalledFolders {
+    if (Test-Path -LiteralPath $Installed) {
+        # setup はインストーラーが別に管理する。
+        Get-ChildItem -LiteralPath $Installed -Directory | Where-Object Name -ne 'setup'
     }
 }
 
 function Get-InstalledFiles {
     if (Test-Path -LiteralPath $Installed) {
-        Get-ChildItem -LiteralPath $Installed -Recurse -File | ForEach-Object FullName
+        Get-ChildItem -LiteralPath $Installed -File | ForEach-Object FullName
+        Get-InstalledFolders | Get-ChildItem -Recurse -File | ForEach-Object FullName
     }
 }
 
@@ -203,7 +215,7 @@ function Start-ModelTask([string]$Program) {
         Settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
             -ExecutionTimeLimit ([TimeSpan]::Zero) -Priority 5 -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
     }
-    Register-ScheduledTask -TaskName $ModelTask -Description 'aunの小型AIモデル' @task | Out-Null
+    Register-ScheduledTask -TaskName $ModelTask -Description "$($Edition.Name)の小型AIモデル" @task | Out-Null
     Start-ScheduledTask -TaskName $ModelTask
 }
 
@@ -221,7 +233,7 @@ function Stop-Model {
 }
 
 function Set-Choice([string]$Name, [string]$Value) {
-    $key = "Registry::HKEY_USERS\$(Get-SignedInUser)\Software\aun"
+    $key = "Registry::HKEY_USERS\$(Get-SignedInUser)\Software\$Product"
     if (-not (Test-Path -LiteralPath $key)) {
         New-Item -Path $key | Out-Null
     }
@@ -235,7 +247,7 @@ function Enable-Aun {
 function Disable-Aun {
     Set-InputTip -Remove
     # TSFの解除では、一覧の設定が残る。
-    foreach ($key in $UserKey, 'HKCU:\Software\aun') {
+    foreach ($key in $UserKey, "HKCU:\Software\$Product") {
         if (Test-Path -LiteralPath $key) {
             Remove-Item -LiteralPath $key -Recurse
         }
@@ -274,7 +286,7 @@ function Invoke-ForSignedInUser([string]$Name) {
 
 function Register-Aun {
     $service = Install-Folder $ServiceName
-    $folder = Install-Folder $Architectures[0].Entry
+    $folder = Install-Folder $Architectures[1].Entry
     Set-CurrentVersion (Split-Path -Leaf $service)
     $isFirst = $true
     $isChanged = $false
@@ -295,7 +307,7 @@ function Register-Aun {
         }
     }
     if (-not (Invoke-ForSignedInUser 'enable')) {
-        Write-Warning '入力方式の一覧に加えられませんでした。設定の「時刻と言語」の「言語と地域」で、日本語にaunを加えてください。'
+        Write-Warning "入力方式の一覧に加えられませんでした。設定の「時刻と言語」の「言語と地域」で、日本語に$($Edition.Name)を加えてください。"
     }
     if ($isFirst) {
         "登録しました: $service"
@@ -313,7 +325,7 @@ function Register-Aun {
     } catch {
         Write-Warning "小型AIモデルを起動できませんでした。辞書だけで変換します: $_"
     }
-    Remove-Files (Get-ChildItem -LiteralPath $Installed -Directory | Where-Object FullName -notin $service, $folder)
+    Remove-Files (Get-InstalledFolders | Where-Object FullName -notin $service, $folder)
 }
 
 # 使用中のDLLと辞書は消せずに残る。次の登録か解除で消す。
@@ -346,7 +358,7 @@ public static extern bool MoveFileEx(string from, System.IntPtr to, uint flags);
 # 使用中のファイルは消せないが、移すことはできる。
 # 元の場所のまま再起動したときに消すと、その前に入れ直した同じ版まで消してしまう。
 function Move-LockedFiles {
-    $locked = @(foreach ($folder in Get-ChildItem -LiteralPath $Installed -Directory) {
+    $locked = @(foreach ($folder in Get-InstalledFolders) {
         if (-not $folder.Name.StartsWith($LockedPrefix)) {
             Get-ChildItem -LiteralPath $folder.FullName -File | Where-Object Name -in $Placed
         }
@@ -380,10 +392,8 @@ function Unregister-Aun {
         Write-Warning '入力方式の一覧から外せませんでした。'
     }
     foreach ($architecture in $Architectures) {
-        $dlls = @(Get-RegisteredDll $architecture)
-        if (Test-Path -LiteralPath $Installed) {
-            $dlls += Get-ChildItem -LiteralPath $Installed -Recurse -Filter $architecture.Entry | ForEach-Object FullName
-        }
+        $dlls = @(Get-RegisteredDll $architecture | Where-Object { $_ -like "$Installed\*" })
+        $dlls += Get-InstalledFolders | Get-ChildItem -File -Filter $architecture.Entry | ForEach-Object FullName
         $dll = $dlls | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
         if (-not $dll) {
             continue
@@ -397,7 +407,7 @@ function Unregister-Aun {
     Stop-Model
     if (Test-Path -LiteralPath $Installed) {
         Remove-Item -LiteralPath $Current, $NewCurrent -ErrorAction SilentlyContinue
-        Remove-Files (Get-ChildItem -LiteralPath $Installed -Directory)
+        Remove-Files (Get-InstalledFolders)
         Move-LockedFiles
         if (-not (Get-ChildItem -LiteralPath $Installed -Force)) {
             Remove-Item -LiteralPath $Installed
@@ -412,11 +422,11 @@ switch ($Action) {
     'disable' { exit [int](-not (Disable-Aun)) }
     'use-small' { Set-Choice 'Model' 'small'; '小型AIモデルをsmallにしました。'; exit }
     'use-xsmall' { Set-Choice 'Model' 'xsmall'; '小型AIモデルをxsmallにしました。'; exit }
-    'record-retyping' { Set-Choice 'Record' 'retyping'; '打ち直した入力を、%LOCALAPPDATA%\aun\retyped.jsonlに残します。'; exit }
+    'record-retyping' { Set-Choice 'Record' 'retyping'; "打ち直した入力を、%LOCALAPPDATA%\$Product\retyped.jsonlに残します。"; exit }
     'stop-recording' { Set-Choice 'Record' 'nothing'; '打ち直した入力を、もう残しません。'; exit }
     default {
         Assert-Administrator
-        if (-not $PSCmdlet.ShouldProcess($env:COMPUTERNAME, "aunの$Action")) {
+        if (-not $PSCmdlet.ShouldProcess($env:COMPUTERNAME, "$($Edition.Name)の$Action")) {
             return
         }
         if ($Action -eq 'register') { Register-Aun } else { Unregister-Aun }
@@ -432,5 +442,5 @@ if ($remains) {
         Write-Warning '使用中のファイルは、PCを再起動したときに消えます。'
     }
 } else {
-    'aunの登録もファイルもありません。'
+    "$($Edition.Name)の登録もファイルもありません。"
 }

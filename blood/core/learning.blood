@@ -1,0 +1,29 @@
+namespace aun
+
+// The operating system adapter reads the existing lesson file and sends a snapshot
+// only when it changes. A site-specific spelling takes precedence over a streak.
+@derive(std.Json)
+priv struct LearnedWord {
+    kind: str, reading: str, surface: str, site: str, before: str, after: str, count: u8
+}
+
+priv fn preferences(records: Vec<LearnedWord>) -> Vec<Preference> {
+    let result = Vec.new<Preference>()
+    for record in records {
+        let count = record.count.to_i32()
+        let discount = if record.kind == "symbol" { count }
+            else if record.site != "" { 10000 }
+            else if count > 4 { 4000 }
+            else { count*1000 }
+        result.push(Preference {
+            kind:record.kind.clone(), reading:record.reading.clone(), surface:record.surface.clone(),
+            site:record.site.clone(), before:record.before.clone(), after:record.after.clone(), discount
+        })
+    }
+    result
+}
+
+test "a streak stops changing the cost after four choices" {
+    let word = LearnedWord {kind:"japanese", reading:"あう", surface:"会う", site:"", before:"", after:"", count:9}
+    assert preferences([word])[0].discount == 4000
+}

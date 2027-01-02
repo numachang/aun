@@ -1,0 +1,127 @@
+namespace aun
+
+priv fn digit(c: u8) -> bool { c >= '0' && c <= '9' }
+priv fn identifier(keys: [u8], a: u64, b: u64) -> bool {
+    let joins = "-_/\\@=:"
+    if a > 0 && has(joins,keys[a-1]) {
+        let i = a
+        while i > 0 && keys[i-1] == '-' { i = i-1 }
+        if i == a || i == 0 || !has("aiueon",keys[i-1]) { return true }
+    }
+    b < keys.len() && (has(joins,keys[b]) || (digit(keys[b-1]) && digit(keys[b])))
+}
+
+priv fn name_char(c: u8) -> bool { letter(c) || (c >= '0' && c <= '9') || c == '-' || c == '_' }
+
+priv fn special(d: [u8], dict: Dict, keys: [u8], start: u64, mut nodes: Vec<Vec<Word>>) {
+    if start > 0 && name_char(keys[start-1]) { return }
+    let end = start
+    let letters = false
+    while end < keys.len() && name_char(keys[end]) {
+        letters = letters || letter(keys[end])
+        end = end + 1
+    }
+    if end == start { return }
+    if keys[start] == '-' && (start == 0 || keys[start-1] == ' ') && letters {
+        let cost = 1500 + 900*(end-start).to_i32()
+        nodes[end].push(word(start,1851,cost,std.text.from_utf8_lossy(keys[start..end]),'E'))
+    }
+    if end == keys.len() || keys[end] != '.' { return }
+    let extensions = ["bat","c","cfg","conf","cpp","cs","css","csv","dll","docx","env","exe","gif",
+        "git","go","h","html","ini","java","jpg","js","json","jsonl","jsx","kt","lock","log","md",
+        "pdf","php","png","pptx","ps1","py","rb","rs","sh","sql","svg","swift","tar","toml","ts",
+        "tsv","tsx","txt","xlsx","xml","yaml","yml","zip"]
+    let width: u64 = 0
+    for ext in extensions {
+        if ext.len() > width && std.bytes.starts_with(keys[end+1..],ext) { width = ext.len() }
+    }
+    if width > 0 {
+        let last = end+width+1
+        let cost = english_cost(d,dict,keys[start..end])
+        let p = lookup_en(d,dict,keys[start..last])
+        if p != 0 && d[p+11] != 0 && d[p+10] != 0 && !identifier(keys,start,last) {
+            cost = std.num.max(cost,english_cost(d,dict,keys[start..last])) + 1500
+        }
+        nodes[last].push(word(start,1851,cost,std.text.from_utf8_lossy(keys[start..last]),'E'))
+    }
+}
+
+priv fn upper(c: u8) -> bool { c >= 'A' && c <= 'Z' }
+priv fn capitalized(key: [u8]) -> bool {
+    key.len() >= 2 && upper(key[0]) && key[1] >= 'a' && key[1] <= 'z'
+}
+priv fn spelling_cost(d: [u8], level: u64, key: [u8]) -> i32 {
+    if level != 0 { return 4500 + d[level+5].to_i32()*50 }
+    let each: i32 = if capitalized(key) { 1000 } else { 1700 }
+    let cost = 5000 + each * key.len().to_i32()
+    for i in 1..key.len() {
+        if i == 1 && upper(key[0]) && !upper(key[1]) { continue }
+        if upper(key[i-1]) != upper(key[i]) { cost = cost+3000 }
+    }
+    cost
+}
+priv fn english_cost(d: [u8], dict: Dict, key: [u8]) -> i32 {
+    let p = lookup_en(d,dict,key)
+    if p == 0 { p = lookup_en(d,dict,std.text.ascii_lower_str(std.text.from_utf8_lossy(key))) }
+    spelling_cost(d,p,key)
+}
+
+priv fn nouns(mut column: Vec<Word>, move noun: Word) {
+    column.push(Word { left:1841, right:1841, ..noun.clone() })
+    column.push(move noun)
+}
+
+priv fn latin(d: [u8], dict: Dict, keys: [u8], start: u64, mut nodes: Vec<Vec<Word>>) {
+    let lower = std.bytes.Bytes.new()
+    let changed = false
+    let listed = true
+    let letters = true
+    let after_long_vowel = start > 0 && keys[start-1] == '-' && follows_kana(keys,start)
+    let requires_jp: Option<bool> = if after_long_vowel { .Some(true) } else { .None }
+    for end in start+1..=keys.len() {
+        let b = keys[end-1]
+        let key = keys[start..end]
+        letters = letters && letter(b)
+        changed = changed || upper(b)
+        lower.push_byte(if upper(b) { b+32 } else { b })
+        let more = end < keys.len() && letter(keys[end])
+        if key.len() > 40 {
+            if !letters { break }
+            if more { continue }
+        }
+        if !letters && !listed { break }
+        let exact = if listed { english_prefix(d,dict,key) } else { (0u64,false) }
+        let folded = if listed && changed { english_prefix(d,dict,lower.view_of()) } else { exact }
+        listed = exact.1 || folded.1
+        let p = exact.0
+        let cased = p != 0 && d[p+10] != 0 && !identifier(keys,start,end)
+        if !letters && !cased { continue }
+        let lowercase = folded.0
+        let base = spelling_cost(d,if p != 0 { p } else { lowercase },key)
+        let typed = std.text.from_utf8_lossy(key)
+        if letters {
+            let cost = base
+            if more && capitalized(key) {
+                if !has("aiueo",b) && has("aiueo",keys[end]) && (lowercase == 0 || d[lowercase+10] == 0) {
+                    cost = cost+3500
+                }
+                if key.len() <= 3 && (lowercase == 0 || d[lowercase+5] > 20) { cost = cost+2500 }
+            }
+            let noun = word(start,1851,cost,typed,'E')
+            if cased && d[p+11] != 0 {
+                if after_long_vowel {
+                    nouns(mut nodes[end],Word { follows_japanese:.Some(false), ..noun.clone() })
+                }
+                noun.cost = cost+1500
+                noun.follows_japanese = requires_jp
+            }
+            nouns(mut nodes[end],move noun)
+        }
+        if cased {
+            let cost = base + (if d[p+11] == 0 { 1500 } else { 0 })
+            let surface = std.text.from_utf8_lossy(field(d,dict,p+6))
+            nouns(mut nodes[end],Word { start,left:1851,right:1851,cost,kind:'E',
+                text:surface,reading:typed,recased:true,follows_japanese:requires_jp })
+        }
+    }
+}

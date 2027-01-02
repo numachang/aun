@@ -18,7 +18,7 @@ use aun_windows::service::TextService;
 use windows::Win32::Foundation::*;
 use windows::Win32::System::Com::*;
 use windows::Win32::System::StationsAndDesktops::*;
-use windows::Win32::System::Variant::VARIANT;
+use windows::Win32::System::Variant::{VARIANT, VT_EMPTY, VT_I4};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::TextServices::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -67,6 +67,74 @@ fn converter(is_broken: Arc<AtomicBool>) -> &'static Converter {
 
 pub fn run(test: impl FnOnce(&mut App) + Send + 'static) {
     run_with(true, None, None, test);
+}
+
+#[cfg(all(feature = "blood", target_arch = "x86_64"))]
+mod native;
+
+#[test]
+#[ignore = "WindowsサンドボックスでRust版とBlood版を両方登録して実行"]
+fn installed_pair() {
+    thread::spawn(|| {
+        enter_desktop();
+        unsafe {
+            CoInitializeEx(None, COINIT_APARTMENTTHREADED).unwrap();
+            let manager: ITfThreadMgr =
+                CoCreateInstance(&CLSID_TF_ThreadMgr, None, CLSCTX_INPROC_SERVER).unwrap();
+            let mut client = 0;
+            manager
+                .cast::<ITfThreadMgrEx>()
+                .unwrap()
+                .ActivateEx(&mut client, TF_TMAE_NOACTIVATETIP)
+                .unwrap();
+            let rust = GUID::from_u128(0x3e3c8ae6_dd5d_4203_8d95_453a4c290ea2);
+            let blood = GUID::from_u128(0x00c9dd11_cdda_4c03_b167_5f622f6a54e9);
+            for id in [rust, blood, rust] {
+                let service: ITfTextInputProcessorEx =
+                    CoCreateInstance(&id, None, CLSCTX_INPROC_SERVER).unwrap();
+                service.ActivateEx(&manager, client, 0).unwrap();
+                let provider: ITfDisplayAttributeProvider = service.cast().unwrap();
+                let mut items = [None, None];
+                let mut count = 0;
+                provider
+                    .EnumDisplayAttributeInfo()
+                    .unwrap()
+                    .Next(&mut items, &mut count)
+                    .unwrap();
+                assert_eq!(count, 2);
+                service.Deactivate().unwrap();
+            }
+            manager.Deactivate().unwrap();
+        }
+    })
+    .join()
+    .unwrap();
+}
+
+#[cfg(feature = "blood")]
+#[test]
+#[ignore = "AUN_BLOOD_DIR に試用版の版別フォルダーが必要"]
+fn blood_commits_the_selected_word_in_a_tsf_document() {
+    let folder = PathBuf::from(std::env::var_os("AUN_BLOOD_DIR").unwrap());
+    thread::spawn(move || {
+        enter_desktop();
+        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).unwrap() };
+        let file = std::fs::File::open(folder.join("aun.dict")).unwrap();
+        // SAFETY: 試験中はパッケージの辞書を書き換えない。
+        let bytes = unsafe { memmap2::Mmap::map(&file).unwrap() };
+        let engine = Converter::new(Dictionary::open(bytes).unwrap()).with_blood(&folder);
+        let engine = Box::leak(Box::new(engine));
+        let app = App::new(Some(engine), None, None, Arc::new(AtomicBool::new(false)));
+        app.enter("kouen");
+        assert_eq!(app.shown(), "<公園>");
+        assert!(app.press(VK_SPACE));
+        assert!(app.press_character('3'));
+        assert!(app.press(VK_RETURN));
+        app.assert_ended("講演");
+        assert!(engine.blood_active());
+    })
+    .join()
+    .unwrap();
 }
 
 pub fn run_with_lessons(
@@ -154,6 +222,13 @@ impl App {
         lessons: Option<&'static LessonFile>,
         is_broken: Arc<AtomicBool>,
     ) -> Self {
+        Self::with_service(
+            TextService::new(converter, advisor, lessons).into(),
+            is_broken,
+        )
+    }
+
+    fn with_service(service: ITfTextInputProcessorEx, is_broken: Arc<AtomicBool>) -> Self {
         unsafe {
             let manager: ITfThreadMgr =
                 CoCreateInstance(&CLSID_TF_ThreadMgr, None, CLSCTX_INPROC_SERVER).unwrap();
@@ -161,8 +236,6 @@ impl App {
             (manager.cast::<ITfThreadMgrEx>().unwrap())
                 .ActivateEx(&mut client, TF_TMAE_NOACTIVATETIP)
                 .unwrap();
-            let service: ITfTextInputProcessorEx =
-                TextService::new(converter, advisor, lessons).into();
             let field = Field::new(&manager, client);
             manager.SetFocus(&field.document).unwrap();
             let app = Self {
@@ -450,7 +523,7 @@ impl Field {
                     break;
                 }
                 let value = property.GetValue(cookie, &range).unwrap();
-                let attribute = i32::try_from(&value).ok().filter(|&atom| atom != 0);
+                let attribute = tsf_integer(&value).filter(|&atom| atom != 0);
                 characters.push((
                     read(&range, cookie).chars().next().unwrap(),
                     attribute.map(|atom| categories.GetGUID(atom as u32).unwrap()),
@@ -493,6 +566,17 @@ impl Field {
     }
 }
 
+// 試験用の属性とコンパートメントは整数か未設定。汎用変換を使うと
+// 試験側が先にpropsys.dllを読み込み、初回の計測条件が変わる。
+fn tsf_integer(value: &VARIANT) -> Option<i32> {
+    match value.vt() {
+        VT_EMPTY => None,
+        // SAFETY: VT_I4 の値は lVal に入る。
+        VT_I4 => Some(unsafe { value.Anonymous.Anonymous.Anonymous.lVal }),
+        other => panic!("unexpected TSF type {other:?}"),
+    }
+}
+
 fn set_compartment(owner: &impl Interface, client: u32, id: &GUID, value: i32) {
     let compartments: ITfCompartmentMgr = owner.cast().unwrap();
     unsafe {
@@ -520,7 +604,7 @@ impl App {
                 .GetValue()
                 .unwrap()
         };
-        i32::try_from(&value).unwrap() != 0
+        tsf_integer(&value).unwrap_or(0) != 0
     }
 }
 

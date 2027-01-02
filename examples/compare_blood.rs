@@ -1,0 +1,264 @@
+//! 試用版と同じ辞書と2つのモデルで、全候補と打鍵を照合してから時間を測る。
+use std::env;
+use std::fs::{self, File};
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use aun::{Composer, Converter, Dictionary, Key, Meanings, Rescorer, blood::Model};
+use memmap2::Mmap;
+use serde::Deserialize;
+
+#[derive(Deserialize)]
+struct Case {
+    context: String,
+    keys: String,
+    expected: String,
+}
+
+fn open(folder: &Path) -> Converter {
+    let map = |name: &str| {
+        let file = File::open(folder.join(name)).unwrap();
+        // 試用版のファイルは計測中に書き換えない。
+        unsafe { Mmap::map(&file).unwrap() }
+    };
+    Converter::new(Dictionary::open(map("aun.dict")).unwrap())
+        .with_meanings(Meanings::open(map("meanings.tsv")))
+}
+
+fn key(c: char) -> Key {
+    if c == ' ' { Key::Space } else { Key::Char(c) }
+}
+
+fn verify(cases: &[Case], engines: [&Converter; 2]) {
+    let [rust, blood] = engines;
+    let [mut a, mut b] = [Composer::default(), Composer::default()];
+    let mut count = 0;
+    for case in cases {
+        let ctx = || Some(case.context.clone());
+        for end in 1..=case.keys.len() {
+            let keys = &case.keys[..end];
+            let left = rust.candidates(&case.context, keys).unwrap();
+            let right = blood.candidates(&case.context, keys).unwrap();
+            assert_eq!(left, right, "{keys}");
+            count += left.len();
+            let k = key(keys.as_bytes()[end - 1] as char);
+            assert_eq!(a.press(rust, ctx, k), b.press(blood, ctx, k), "{keys}");
+            assert_eq!(a.view(), b.view(), "{keys}");
+            assert_eq!(a.question(), b.question(), "{keys}");
+        }
+        assert_eq!(
+            rust.rank(&case.context, &case.keys),
+            blood.rank(&case.context, &case.keys)
+        );
+        if let Some(q) = a.question() {
+            let choices = q.candidates(rust);
+            assert_eq!(choices, q.candidates(blood));
+            let answer = choices.get(1);
+            assert_eq!(a.answer(rust, &q, answer), b.answer(blood, &q, answer));
+            assert_eq!(a.view(), b.view());
+            assert_eq!(a.question(), b.question());
+        }
+        for k in [
+            Key::Down,
+            Key::Down,
+            Key::Left,
+            Key::Right,
+            Key::Enter,
+            Key::Enter,
+        ] {
+            assert_eq!(a.waits_for_answer(k), b.waits_for_answer(k));
+            assert_eq!(
+                a.press(rust, ctx, k),
+                b.press(blood, ctx, k),
+                "{k:?} {}",
+                case.keys
+            );
+            assert_eq!(a.view(), b.view(), "{k:?} {}", case.keys);
+        }
+        for c in [&mut a, &mut b] {
+            c.terminated();
+            c.forget();
+        }
+        assert!(blood.blood_active(), "Blood stopped at {}", case.keys);
+    }
+    println!("verified {} cases, {count} candidates", cases.len());
+}
+
+fn learn(engines: [&Converter; 2]) {
+    let mut composers = [Composer::default(), Composer::default()];
+    let mut changes = 0;
+    for keys in ["kouen", "kouen", "kyounokouen", "ame", "ame"] {
+        for k in keys
+            .chars()
+            .map(key)
+            .chain([Key::Down, Key::Down, Key::Enter, Key::Enter])
+        {
+            let response =
+                [0, 1].map(|i| composers[i].press(engines[i], || Some(String::new()), k));
+            assert_eq!(composers[0].view(), composers[1].view(), "{keys}");
+            assert_eq!(response[0], response[1]);
+            changes += response[0].lessons.len();
+            for (engine, r) in engines.iter().zip(response) {
+                engine.learn(r.lessons);
+            }
+        }
+        assert_eq!(
+            engines[0].candidates("", keys),
+            engines[1].candidates("", keys)
+        );
+    }
+    assert!(changes > 0 && engines[1].blood_active());
+    println!("verified {changes} lessons");
+}
+
+fn report(round: usize, i: usize, label: &str, mut times: Vec<Duration>) {
+    if round == 0 || times.is_empty() {
+        return;
+    }
+    times.sort_unstable();
+    let us = |pct: usize| times[(times.len() * pct).div_ceil(100) - 1].as_secs_f64() * 1e6;
+    let slow = times
+        .iter()
+        .filter(|&&t| t > Duration::from_millis(150))
+        .count();
+    println!(
+        "{round}\t{}\t{label}\t{}\t{:.1}\t{:.1}\t{:.1}\t{slow}",
+        ["rust", "blood", "previous"][i],
+        times.len(),
+        us(50usize),
+        us(95),
+        us(100)
+    );
+}
+
+fn measure_keys(cases: &[Case], engines: [&Converter; 2], rounds: usize) {
+    let mut editors = [Composer::default(), Composer::default()];
+    for round in 0..=rounds {
+        for i in [round % 2, 1 - round % 2] {
+            let mut typing = Vec::new();
+            let mut opening = Vec::new();
+            let mut first = Vec::new();
+            for case in cases.iter().take(16) {
+                let mut fresh = Composer::default();
+                let k = key(case.keys.chars().next().unwrap());
+                let start = Instant::now();
+                fresh.press(engines[i], || Some(case.context.clone()), k);
+                first.push(start.elapsed());
+            }
+            let editor = &mut editors[i];
+            for case in cases {
+                let mut press = |k| {
+                    let start = Instant::now();
+                    let response = editor.press(engines[i], || Some(case.context.clone()), k);
+                    let elapsed = start.elapsed();
+                    std::hint::black_box(response);
+                    elapsed
+                };
+                for k in case.keys.chars().map(key) {
+                    typing.push(press(k));
+                }
+                opening.push(press(Key::Down));
+                editor.terminated();
+                editor.forget();
+            }
+            assert!(engines[1].blood_active());
+            report(round, i, "new-editor", first);
+            report(round, i, "key", typing);
+            report(round, i, "open", opening);
+        }
+    }
+}
+
+fn measure_model(
+    cases: &[Case],
+    engines: [&Converter; 2],
+    rounds: usize,
+    folder: &Path,
+    size: &str,
+    file: &str,
+) {
+    let gguf = folder.join(file);
+    let native = Rescorer::parse(&fs::read(&gguf).unwrap()).unwrap();
+    let scorer = folder.join("aun_score.exe");
+    let program = if scorer.exists() {
+        scorer
+    } else {
+        folder.join("aun_model.exe")
+    };
+    let child = Model::open(&program, &gguf).unwrap();
+    let previous =
+        env::var_os("AUN_PREVIOUS_SCORE").map(|exe| Model::open(Path::new(&exe), &gguf).unwrap());
+    let count = if previous.is_some() { 3 } else { 2 };
+    let mut baseline = Vec::new();
+    for round in 0..=rounds {
+        for i in (0..count).map(|j| (j + round) % count) {
+            let mut times = Vec::new();
+            let mut total = Vec::new();
+            let mut correct = 0;
+            for (n, case) in cases.iter().enumerate() {
+                let start = Instant::now();
+                let aun::blood::Ranking {
+                    items: candidates,
+                    comparison,
+                    close,
+                } = engines[i.min(1)].rank(&case.context, &case.keys);
+                let at = comparison.and_then(|q| {
+                    let started = Instant::now();
+                    let chosen = match i {
+                        0 => native.compare(&q),
+                        1 => child.compare(&q).unwrap(),
+                        _ => previous.as_ref().unwrap().compare(&q).unwrap(),
+                    };
+                    let elapsed = started.elapsed();
+                    if chosen.is_some() {
+                        times.push(elapsed);
+                    }
+                    chosen.map(|j| close[j])
+                });
+                total.push(start.elapsed());
+                if round == 0 && i == 0 {
+                    baseline.push(at);
+                } else {
+                    assert_eq!(baseline[n], at, "{size} {}", case.keys);
+                }
+                correct += usize::from(candidates[at.unwrap_or(0)].text() == case.expected);
+            }
+            assert!(engines[1].blood_active());
+            if round == 0 && i == 1 {
+                println!(
+                    "verified {size} {correct}/{} exact, {} scored",
+                    cases.len(),
+                    times.len()
+                );
+            }
+            report(round, i, size, times);
+            report(round, i, &format!("{size}-total"), total);
+        }
+    }
+}
+
+fn main() {
+    let mut args = env::args().skip(1);
+    let dir = args
+        .next()
+        .expect("compare_blood <package/aun/version> [rounds] [cases.jsonl]");
+    let folder = Path::new(&dir);
+    let rounds = args.next().map_or(6, |v| v.parse().unwrap());
+    let path = args.next().unwrap_or_else(|| "eval/public.jsonl".into());
+    let cases: Vec<Case> = fs::read_to_string(path)
+        .unwrap()
+        .lines()
+        .map(|s| serde_json::from_str(s).unwrap())
+        .collect();
+    assert!(!cases.is_empty() && cases.iter().all(|c| c.keys.is_ascii()));
+    let rust = open(folder);
+    let blood = open(folder).with_blood(folder);
+    let engines = [&rust, &blood];
+    verify(&cases, engines);
+    println!("round\tengine\tstage\tn\tp50_us\tp95_us\tmax_us\tover_150ms");
+    measure_keys(&cases, engines, rounds);
+    for (name, file) in [("xsmall", "model.gguf"), ("small", "model-small.gguf")] {
+        measure_model(&cases, engines, rounds, folder, name, file);
+    }
+    learn(engines);
+}

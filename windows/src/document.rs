@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use windows::Win32::Foundation::{E_FAIL, HWND, RECT};
 use windows::Win32::System::Com::CoTaskMemFree;
-use windows::Win32::System::Variant::VARIANT;
+use windows::Win32::System::Variant::{VARIANT, VT_EMPTY, VT_I4};
 use windows::Win32::UI::TextServices::*;
 use windows_core::{BOOL, GUID, IUnknown, Interface, Result, implement};
 
@@ -347,9 +347,31 @@ pub fn compartment(owner: &impl Interface, id: &GUID) -> Result<ITfCompartment> 
 }
 
 pub fn is_set(compartment: &ITfCompartment) -> bool {
-    unsafe { compartment.GetValue() }
-        .and_then(|value| i32::try_from(&value))
-        .is_ok_and(|value| value != 0)
+    unsafe { compartment.GetValue() }.is_ok_and(|value| compartment_flag(&value))
+}
+
+fn compartment_flag(value: &VARIANT) -> bool {
+    match value.vt() {
+        VT_EMPTY => false,
+        // SAFETY: VT_I4 の値は lVal に入る。
+        VT_I4 => unsafe { value.Anonymous.Anonymous.Anonymous.lVal != 0 },
+        _ => {
+            // 他の型を返すアプリに限り、従来と同じ変換を使う。
+            use windows_core::HRESULT;
+            type Convert = unsafe extern "system" fn(*const VARIANT, *mut i32) -> HRESULT;
+            static CONVERT: std::sync::OnceLock<Option<Convert>> = std::sync::OnceLock::new();
+            let convert = CONVERT.get_or_init(|| {
+                let address = crate::system_proc("propsys.dll", c"VariantToInt32")?;
+                // SAFETY: Convert は VariantToInt32 の型と一致する。
+                Some(unsafe {
+                    std::mem::transmute::<unsafe extern "system" fn() -> isize, Convert>(address)
+                })
+            });
+            let mut flag = 0;
+            // SAFETY: 読み取り可能なVARIANTと書き込み先のi32を渡す。
+            convert.is_some_and(|f| unsafe { f(value, &mut flag) }.is_ok() && flag != 0)
+        }
+    }
 }
 
 pub fn set(compartment: &ITfCompartment, client: u32, is_set: bool) -> Result<()> {
@@ -358,4 +380,21 @@ pub fn set(compartment: &ITfCompartment, client: u32, is_set: bool) -> Result<()
 
 fn to_units(text: &str) -> Vec<u16> {
     text.encode_utf16().collect()
+}
+
+#[test]
+fn compartment_flags_match_windows_conversion() {
+    for value in [
+        VARIANT::default(),
+        VARIANT::from(0i32),
+        VARIANT::from(1i32),
+        VARIANT::from(-1i32),
+        VARIANT::from(false),
+        VARIANT::from(true),
+        VARIANT::from("1"),
+        VARIANT::from("invalid"),
+    ] {
+        let expected = i32::try_from(&value).is_ok_and(|flag| flag != 0);
+        assert_eq!(compartment_flag(&value), expected);
+    }
 }

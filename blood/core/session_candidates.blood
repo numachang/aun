@@ -1,0 +1,193 @@
+namespace aun
+
+priv fn session_in_kana(word: Segment, form: str) -> Segment {
+    if word.kind != "japanese" && word.kind != "english" && !(word.kind == "symbol" && word.surface == "ー") {
+        return word.clone()
+    }
+    let reading = session_reading(word)
+    if reading.is_empty() { return word.clone() }
+    Segment {keys: word.keys.clone(), surface: session_form(reading, form), reading, kind: "japanese"}
+}
+
+priv fn session_case(s: Session, start: u64, end: u64, form: str) -> str {
+    let cases = session_cases(s.keys[start..end].clone())
+    for f in s.fixed {
+        if f.start != start || f.end != end || f.words.len() != 1 { continue }
+        let shown = f.words[0].surface
+        for i in 0..cases.len() {
+            if shown == session_form(cases[i], form) { return cases[(i+1)%cases.len()].clone() }
+        }
+        for item in cases {
+            if shown == item || shown == session_form(item, "WideLetters") { return item.clone() }
+        }
+    }
+    cases[0].clone()
+}
+
+priv fn session_rewrite(d: [u8], mut s: Session, prefs: Vec<Preference>, form: str) {
+    let start: u64 = if s.choosing { s.phrases[s.focus].start } else { 0 }
+    let end = if s.choosing { s.phrases[s.focus].end } else { s.keys.len() }
+    let words = Vec.new<Segment>()
+    if form == "Letters" || form == "WideLetters" {
+        let surface = session_form(session_case(s, start, end, form), form)
+        words.push(session_english(s.keys[start..end].clone(), surface))
+    } else {
+        for phrase in s.phrases {
+            if phrase.start < start || phrase.start >= end { continue }
+            for w in phrase.words {
+                if w.kind == "english" && session_read(w.keys).is_empty() {
+                    let parts = conversions(d, w.keys, "", [], prefs, false)
+                    if !parts.is_empty() {
+                        for part in parts[0].segments { words.push(session_in_kana(part, form)) }
+                        continue
+                    }
+                }
+                words.push(session_in_kana(w, form))
+            }
+        }
+    }
+    if s.choosing && same_words(words, s.phrases[s.focus].words) { return }
+    session_fix(d, mut s, prefs, Fixed {start, end, words})
+    s.choices.clear()
+    s.selected = 0
+}
+
+priv fn offer(mut list: Vec<Candidate>, mut seen: Set<str>, move words: Vec<Segment>) {
+    let text = session_surface(words)
+    if !text.is_empty() && seen.insert(text.clone()) { list.push(Candidate {text, words}) }
+}
+
+priv fn phrase_reading(phrase: Fixed) -> str {
+    let reading = ""
+    for w in phrase.words {
+        let part = session_reading(w)
+        if part.is_empty() { return "" }
+        reading.push(part)
+    }
+    reading
+}
+
+priv fn common_symbol(text: str) -> bool {
+    for c in ["→", "←", "↑", "↓", "⇒", "⇔", "○", "×", "△", "□", "☆", "※", "〒", "♪", "♡", "＋"] {
+        if text == c { return true }
+    }
+    false
+}
+
+priv fn symbol_front(choices: Vec<Candidate>, reading: str, prefs: Vec<Preference>) -> u64 {
+    for p in prefs {
+        if p.kind == "symbol" && p.reading == reading {
+            for i in 0..choices.len() { if choices[i].text == p.surface { return i } }
+        }
+    }
+    for i in 0..std.num.min(9, choices.len()) {
+        if common_symbol(choices[i].text) { return i }
+    }
+    choices.len()
+}
+
+priv fn session_candidates(d: [u8], s: Session, prefs: Vec<Preference>) -> Vec<Candidate> {
+    let phrase = s.phrases[s.focus]
+    let fixed = s.phrases.clone()
+    fixed[s.focus].words.clear()
+    let options = conversions(d, s.keys, s.context, fixed, prefs, true)
+    let seen = Set.new<str>()
+    let ordinary = Vec.new<Candidate>()
+    offer(mut ordinary, mut seen, phrase.words.clone())
+    for option in options {
+        offer(mut ordinary, mut seen, session_within(option.segments, phrase.start, phrase.end))
+    }
+
+    let keys = s.keys[phrase.start..phrase.end].clone()
+    let reading = phrase_reading(phrase)
+    let extra = Vec.new<Candidate>()
+    let shows_symbol = false
+    if !reading.is_empty() {
+        for text in symbols(d, reading) {
+            if text == ordinary[0].text { shows_symbol = true }
+            offer(mut extra, mut seen, [Segment {kind: "japanese", keys: keys.clone(), reading: reading.clone(), surface: text.clone()}])
+        }
+    }
+    for number in numerals(keys) {
+        if number == ordinary[0].text { shows_symbol = true }
+        offer(mut extra, mut seen, [Segment {kind: "symbol", keys: keys.clone(), reading: keys.clone(), surface: number.clone()}])
+    }
+
+    // Reserve the first page for three conversions plus symbols. Show a user's favorite second.
+    let front = if shows_symbol { extra.len() } else { symbol_front(extra, reading, prefs) }
+    let out = Vec.new<Candidate>()
+    let next_extra: u64 = 0
+    let i: u64 = 0
+    for item in move ordinary {
+        out.push(move item)
+        if i == 0 && front < extra.len() { out.push(extra[front].clone()) }
+        i = i+1
+        if i == 3 {
+            while next_extra < extra.len() && out.len() < 9 {
+                if next_extra != front { out.push(extra[next_extra].clone()) }
+                next_extra = next_extra+1
+            }
+        }
+    }
+    for k in next_extra..extra.len() {
+        if k != front { out.push(extra[k].clone()) }
+    }
+    if !reading.is_empty() {
+        let word = Segment {keys: keys.clone(), reading: reading.clone(), kind: "japanese", surface: reading.clone()}
+        offer(mut out, mut seen, [word.clone()])
+        offer(mut out, mut seen, [session_in_kana(word, "Katakana")])
+    }
+    offer(mut out, mut seen, [session_english(keys, keys)])
+    out
+}
+
+priv fn session_select(d: [u8], mut s: Session, prefs: Vec<Preference>, at: u64) {
+    let phrase = s.phrases[s.focus]
+    let change = Fixed {start: phrase.start, end: phrase.end, words: s.choices[at].words.clone()}
+    s.selected = at
+    session_fix(d, mut s, prefs, move change)
+}
+
+priv fn selectable(phrase: Fixed) -> bool {
+    for w in phrase.words {
+        if (w.kind != "space" && w.kind != "symbol") || digit(w.keys.byte(0)) { return true }
+    }
+    false
+}
+
+priv fn session_move(mut s: Session, left: bool, first: bool) {
+    s.choices.clear()
+    s.selected = 0
+    let count = s.phrases.len()
+    if left {
+        let i = if first { count } else { s.focus }
+        if first { s.focus = count-1 }
+        while i > 0 {
+            i = i-1
+            if selectable(s.phrases[i]) { s.focus = i; break }
+        }
+    } else {
+        let begin: u64 = if first { 0 } else { s.focus+1 }
+        if first { s.focus = 0 }
+        for i in begin..count {
+            if selectable(s.phrases[i]) { s.focus = i; break }
+        }
+    }
+}
+
+priv fn session_resize(d: [u8], mut s: Session, prefs: Vec<Preference>, left: bool) {
+    s.choices.clear()
+    s.selected = 0
+    let phrase = s.phrases[s.focus]
+    let end = phrase.end
+    if left {
+        let steps = session_steps(phrase)
+        if steps.len() >= 2 { end = steps[steps.len()-2] }
+    } else if s.focus+1 < s.phrases.len() {
+        end = session_steps(s.phrases[s.focus+1])[0]
+    }
+    if end != phrase.end {
+        let start = phrase.start
+        session_fix(d, mut s, prefs, Fixed {start, end, words: []})
+    }
+}

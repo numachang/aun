@@ -1,0 +1,84 @@
+namespace model
+
+@derive(Copy)
+priv struct Packed {
+    values: [i8;16], factor: f32, offset: f32
+}
+
+// GGML stores the scales as IEEE binary16, including negative Q6 scales.
+priv fn half(d: [u8], p: u64) -> f32 fails { std.Malformed } {
+    let x = std.f16.from_bits(std.bytes.load_u16_le(d,p)).to_f32()
+    if !x.is_finite() { fail std.Malformed { at: p } }
+    x
+}
+
+// Each Q5_K block has eight groups sharing scales and minima.
+// Two groups share a byte in the low nibble array.
+priv fn unpack5(d: [u8], mut out: Vec<Packed>) fails { std.Malformed } {
+    let scale = half(d,0)?
+    let minimum = half(d,2)?
+    for g in 0..8u64 {
+        let a = if g < 4 { d[4+g] & 63 } else { (d[8+g] & 15) | ((d[g] >> 6) << 4) }
+        let b = if g < 4 { d[8+g] & 63 } else { (d[8+g] >> 4) | ((d[4+g] >> 6) << 4) }
+        for part in 0..2u64 {
+            let values: [i8;16] = [0;16]
+            for lane in 0..16u64 {
+                let i = part*16+lane
+                let lo = (d[48+g/2*32+i] >> ((g%2)*4).to_u8()) & 15
+                let hi = (d[16+i] >> g.to_u8()) & 1
+                values[lane] = (lo | (hi << 4)).to_i8()
+            }
+            out.push(Packed { values, factor: scale*a.to_f32(), offset: minimum*b.to_f32() })
+        }
+    }
+}
+
+// Q6_K uses signed per-lane scales, four groups per high byte.
+priv fn unpack6(d: [u8], mut out: Vec<Packed>) fails { std.Malformed } {
+    let scale = half(d,208)?
+    for block in 0..16u64 {
+        let h = block/8
+        let q = block/2%4
+        let values: [i8;16] = [0;16]
+        for lane in 0..16u64 {
+            let i = block%2*16+lane
+            let lo = (d[h*64+q%2*32+i] >> (q/2*4).to_u8()) & 15
+            let hi = (d[128+h*32+i] >> (q*2).to_u8()) & 3
+            values[lane] = (lo | (hi << 4)).to_i8()-32
+        }
+        let raw = d[192+block].to_i32()
+        let signed = if raw >= 128 { raw-256 } else { raw }
+        out.push(Packed { values, factor: scale*signed.to_f32(), offset: 0.0 })
+    }
+}
+
+priv fn packed(d: [u8], mut h: Header, key: str, cols: u64, rows: u64) -> Vec<Packed> fails { std.Malformed } {
+    let t = claim(mut h,key,cols,rows,d.len())?
+    let out = Vec.with_capacity<Packed>(cols*rows/16)
+    if t.kind == 0 {
+        for i in 0..cols*rows/16 {
+            let x: [f32;16] = [0.0;16]
+            let max: f32 = 0.0
+            for j in 0..16u64 {
+                let v = std.f32.from_bits(std.bytes.load_u32_le(d,t.offset+i*64+j*4))
+                if !v.is_finite() { fail std.Malformed { at: t.offset } }
+                max = std.f32.max(max,v.abs())
+                x[j] = v
+            }
+            let factor = max/127.0
+            let values: [i8;16] = [0;16]
+            if factor > 0.0 {
+                for j in 0..16u64 { values[j] = (x[j]/factor).round().to_i8() }
+            }
+            out.push(Packed { values, factor, offset: 0.0 })
+        }
+    } else {
+        let size: u64 = if t.kind == 13 { 176 } else { 210 }
+        for i in 0..cols*rows/256 {
+            let p = t.offset+i*size
+            if t.kind == 13 { unpack5(d[p..p+size],mut out)? }
+            else { unpack6(d[p..p+size],mut out)? }
+        }
+    }
+    out
+}

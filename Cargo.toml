@@ -9,6 +9,9 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 
+[features]
+blood = []
+
 [dependencies]
 memmap2 = "0.9"
 rayon = "1"
@@ -18,3 +21,7 @@ serde_json = "1"
 [[example]]
 name = "keystrokes"
 test = true
+
+[[example]]
+name = "compare_blood"
+required-features = ["blood"]

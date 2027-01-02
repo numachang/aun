@@ -1,0 +1,65 @@
+namespace aun
+
+// meanings.tsv is sorted by the UTF-8 bytes of the surface, then the reading.
+priv fn find_meaning(data: [u8], surface: [u8], reading: [u8], stem: bool) -> Option<Vec<str>> {
+    let low: u64 = 0
+    let high = data.len()
+    while low < high {
+        let start = (low+high)/2
+        while start > low && data[start-1] != '\n' { start = start-1 }
+        let end = data.find_byte(start,data.len(),'\n')
+        let tab = data.find_byte(start,end,'\t')
+        if before(data[start..tab],surface) { low = end+1 } else { high = start }
+    }
+    while low < data.len() {
+        let end = data.find_byte(low,data.len(),'\n')
+        let tab = data.find_byte(low,end,'\t')
+        if !(std.bytes.cmp(data[low..tab],surface) is .Equal) { break }
+        if tab < end {
+            let last = data.find_byte(tab+1,end,'\t')
+            let known = data[tab+1..last]
+            let matches = if stem { last > tab+1 && data[last-1] == '~' && std.bytes.starts_with(reading,data[tab+1..last-1]) }
+                else { std.bytes.cmp(known,reading) is .Equal }
+            if matches {
+                let senses = Vec.new<str>()
+                let at = last
+                while at < end {
+                    let next_tab = data.find_byte(at+1,end,'\t')
+                    senses.push(std.text.from_utf8_lossy(data[at+1..next_tab]))
+                    at = next_tab
+                }
+                return .Some(senses)
+            }
+        }
+        low = end+1
+    }
+    .None
+}
+
+priv fn meanings(data: [u8], words: Vec<Segment>) -> Vec<str> {
+    for word in words {
+        if word.kind != "japanese" { continue }
+        if find_meaning(data,word.surface,word.reading,false) is .Some(senses) {
+            if !senses.is_empty() { return senses }
+            continue
+        }
+        let end = word.surface.len()
+        while end > 0 {
+            if find_meaning(data,word.surface[..end],word.reading,true) is .Some(senses) {
+                if !senses.is_empty() { return senses }
+                break
+            }
+            let prev = word.surface.floor_char_boundary(end-1)
+            if !hiragana(word.surface[prev..end]) { break }
+            end = prev
+        }
+    }
+    []
+}
+
+test "meanings distinguish stems and readings" {
+    let data = "# source\n打\tう~\tたたく。\n打ち\tうち\t接頭語。\n"
+    let w = Segment {keys:"uchi",kind:"japanese",surface:"打ち",reading:"うち"}
+    assert meanings(data,[w]) == ["接頭語。"]
+    assert meanings(data,[Segment {keys:"utta",kind:"japanese",surface:"打った",reading:"うった"}]) == ["たたく。"]
+}

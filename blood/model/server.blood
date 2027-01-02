@@ -1,0 +1,49 @@
+namespace model
+
+@derive(std.Json)
+priv struct Candidate { reading: str, surface: str, cost: i32 }
+@derive(std.Json)
+priv struct Comparison { context: str, candidates: Vec<Candidate> }
+
+priv fn serve(m: Model) needs { std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+    let nodes = Vec.new<Node>()
+    let input = std.bytes.Bytes.with_capacity(4096)
+    while std.sys.Stdio.read_in(mut input)? > 0 {
+        let consumed: u64 = 0
+        while consumed < input.len() {
+            let end = std.bytes.find_byte(input, consumed, input.len(), '\n')
+            if end == input.len() { break }
+            let line = input.view_range(consumed, end)
+            let out = std.bytes.Bytes.new()
+            out.push_i64(request(m,mut nodes,line))
+            out.push_byte('\n')
+            std.sys.Stdio.write_out(out)?
+            consumed = end + 1
+        }
+        input.consume(consumed)
+        if input.len() > 1048576 { return }
+    }
+}
+
+pub fn main() needs { std.sys.Env, std.os.Libc, std.sys.Stdio } fails { std.sys.IoError, std.os.Errno } {
+    let args = std.os.args()
+    if args.len() == 0 {
+        provide { Win, std.tasks.PoolTasks } { daemon() }
+        std.os.exit(1)
+        return
+    }
+    if args.len() != 1 {
+        std.sys.Stdio.write_err_bytes("usage: model GGUF\n")?
+        std.os.exit(2)
+        return
+    }
+    let file = std.os.mmap_ro(args[0])?
+    let m = load(file.view_of()) catch { _ => {
+        file.close()?
+        std.sys.Stdio.write_err_bytes("invalid GGUF\n")?
+        std.os.exit(1)
+        return
+    } }
+    file.close()?
+    provide { std.tasks.PoolTasks } { serve(m)? }
+}

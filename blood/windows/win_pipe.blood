@@ -1,0 +1,162 @@
+namespace aun
+
+priv struct Endpoint { name: Vec<u16>, program: str, integrity: u32 }
+
+priv fn integrity(process:u64) -> u32 needs {WinHost} {
+    let token:u64 = 0
+    if WinHost.token(process,8,mut token) == 0 { return 0 }
+    let label = Vec.filled<u64>(32,0)
+    let size:u32 = 0
+    let ok = WinHost.info(token,25,mut label,256,mut size)
+    let _ = WinHost.close(token)
+    if ok == 0 { return 0 }
+    // TOKEN_MANDATORY_LABEL points into label. Its SID ends with the integrity RID.
+    let buf = Vec.filled<u8>(4,0)
+    let _ = WinHost.copy(mut buf,WinHost.count(label[0]),1)
+    if buf[0] == 0 { return 0 }
+    let last = WinHost.part(label[0],buf[0].to_u32()-1)
+    let _ = WinHost.copy(mut buf,last,4)
+    std.bytes.load_u32_le(buf,0)
+}
+
+priv fn model_endpoint(dir:str) -> Endpoint needs {WinHost} {
+    let id:u32 = 0
+    let ok = WinHost.session(WinHost.pid(),mut id)
+    let path = std.bytes.Bytes.new()
+    path.push_str(r#"\\.\pipe\aun-blood-model-3-"#)
+    path.push_i64(id.to_i64())
+    let name = std.sys.utf8_to_utf16_nul(std.text.from_utf8_lossy(path))
+    let program = dir.clone()
+    program.push("aun_model.exe")
+    Endpoint {name,program,integrity:if ok == 0 {0} else {integrity(WinHost.process())}}
+}
+
+priv fn trusted(pipe:u64, endpoint:Endpoint) -> bool needs {WinHost} {
+    let id:u32 = 0
+    if WinHost.server(pipe,mut id) == 0 { return false }
+    let process = WinHost.query(0x1000,0,id)
+    if process == 0 { return false }
+    let buf = Vec.filled<u16>(32768,0)
+    let size:u32 = 32768
+    let ok = WinHost.image(process,0,mut buf,mut size) != 0 && integrity(process) >= endpoint.integrity
+    let _ = WinHost.close(process)
+    if !ok { return false }
+    let image = std.sys.utf16_slice_to_utf8(buf[..size.to_u64()]) ?? ""
+    std.text.ascii_lower_str(image) == std.text.ascii_lower_str(endpoint.program)
+}
+
+priv struct Pending {
+    pipe:u64 = 0
+    op:u64 = 0
+    started:u64 = 0
+    choices:Vec<Vec<Segment>> = []
+}
+
+priv fn cancel(mut p:Pending) needs {WinHost} {
+    if p.pipe != 0 {
+        // Cancellation can race a reply. Neither buffer may be freed until
+        // Windows has finished using the OVERLAPPED, even on timeout.
+        let count:u32 = 0
+        if WinHost.result(p.pipe,p.op,mut count,0,0) == 0 {
+            let _ = WinHost.cancel_io(p.pipe,p.op)
+            let _ = WinHost.result(p.pipe,p.op,mut count,0xffffffff,0)
+        }
+        let _ = WinHost.free(p.op)
+        let _ = WinHost.close(p.pipe)
+        p = Pending {}
+    }
+}
+
+// 0..254 are indices, 255 means no answer, 256 means poll on the next idle timer.
+priv fn receive(p:Pending, wait:bool) -> u64 needs {WinHost} {
+    let elapsed = WinHost.ticks()-p.started
+    let timeout:u32 = if wait && elapsed < 150 { 150-elapsed.to_u32() } else { 0 }
+    let count:u32 = 0
+    if WinHost.result(p.pipe,p.op,mut count,timeout,0) == 0 {
+        let error = WinHost.error()
+        if !wait && elapsed < 150 && (error == 996 || error == 258) { return 256 }
+        return 255
+    }
+    if count != 1 { return 255 }
+    let buf = [255u8]
+    let _ = WinHost.copy(mut buf,p.op+32,1)
+    buf[0].to_u64()
+}
+
+priv fn submit(endpoint:Endpoint, kind:str, json:str) -> Pending needs {WinHost} {
+    if endpoint.integrity == 0 || json.len()+kind.len()+5 > 65536 { return Pending {} }
+    // SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION. Only Choose needs a
+    // reply, with FILE_FLAG_OVERLAPPED and PIPE_READMODE_MESSAGE.
+    let choose = kind == "Choose"
+    let flags:u32 = if choose {0x40110000} else {0x110000}
+    let pipe = WinHost.open(endpoint.name,0xc0000000,0,0,3,flags,0)
+    if pipe == std.u64.MAX { return Pending {} }
+    let mode:u32 = if choose {2} else {1}
+    if trusted(pipe,endpoint) && WinHost.mode(pipe,mut mode,0,0) != 0 {
+        let message = "{\""
+        message.push(kind)
+        message.push("\":")
+        message.push(json)
+        message.push("}")
+        if choose {
+            // x64 OVERLAPPED, one reply byte, then the request. The pipe
+            // itself signals completion of its only outstanding operation.
+            let op = WinHost.alloc(0x40,33+message.len())
+            if op != 0 {
+                let _ = WinHost.put(op+33,message,message.len())
+                let started = WinHost.ticks()
+                if WinHost.transact(pipe,op+33,message.len().to_u32(),op+32,1,0,op) != 0 || WinHost.error() == 997 {
+                    return Pending {pipe,op,started}
+                }
+                let _ = WinHost.free(op)
+            }
+        } else {
+            let count:u32 = 0
+            let _ = WinHost.write(pipe,message,message.len().to_u32(),mut count,0)
+        }
+    }
+    let _ = WinHost.close(pipe)
+    Pending {}
+}
+
+extern service ReplyServer {
+    fn pipe(@ptr name:[u16], access:u32, mode:u32, instances:u32, out_size:u32, in_size:u32, timeout:u32, security:u64) -> u64 = "CreateNamedPipeW"
+    fn read(h:u64, @ptr mut data:[u8], n:u32, mut used:u32, op:u64) -> i32 = "ReadFile"
+}
+
+test "a pending choice can complete, expire, disconnect or be cancelled while typing" {
+    provide { std.Unsafe, WinHost, ReplyServer } {
+        let path = Vec.filled<u16>(32768,0)
+        let length:u32 = 32768
+        assert WinHost.image(WinHost.process(),0,mut path,mut length) != 0
+        let program = std.sys.utf16_slice_to_utf8(path[..length.to_u64()]) ?? ""
+        let name = std.bytes.Bytes.new()
+        name.push_str(r#"\\.\pipe\aun-test-choice-"#)
+        name.push_i64(WinHost.pid().to_i64())
+        let endpoint = Endpoint {name:std.sys.utf8_to_utf16_nul(std.text.from_utf8_lossy(name)),program,integrity:integrity(WinHost.process())}
+        for scenario in ["cancel","answer","timeout","disconnect"] {
+            let server = ReplyServer.pipe(endpoint.name,0x80003,14,1,65536,65536,0,0)
+            assert server != std.u64.MAX
+            let p = submit(endpoint,"Choose","{}")
+            assert p.pipe != 0 && receive(p,false) == 256
+            if scenario != "cancel" {
+                let buf = Vec.filled<u8>(128,0)
+                let n:u32 = 0
+                assert ReplyServer.read(server,mut buf,128,mut n,0) != 0
+                assert std.text.from_utf8_lossy(buf[..n.to_u64()]) == r#"{"Choose":{}}"#
+                if scenario == "answer" {
+                    let reply = [42u8]
+                    assert WinHost.write(server,reply,1,mut n,0) != 0
+                    assert receive(p,true) == 42
+                } else {
+                    if scenario == "disconnect" {let _ = WinHost.close(server)}
+                    assert receive(p,true) == 255
+                    if scenario == "timeout" {assert WinHost.ticks()-p.started >= 120}
+                }
+            }
+            cancel(mut p)
+            assert p.pipe == 0 && p.op == 0
+            if scenario != "disconnect" {let _ = WinHost.close(server)}
+        }
+    }
+}

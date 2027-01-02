@@ -1,0 +1,188 @@
+namespace aun
+
+extern service WinHost {
+    fn module(flags:u32, marker:fn() -> i32, mut handle:u64) -> i32 = "GetModuleHandleExW"
+    fn path(handle:u64, @ptr mut value:[u16], size:u32) -> u32 = "GetModuleFileNameW"
+    fn env(@ptr name:[u16], @ptr mut value:[u16], size:u32) -> u32 = "GetEnvironmentVariableW"
+    fn setting(root:u64, @ptr key:[u16], @ptr name:[u16], flags:u32, kind:u64, @ptr mut data:[u16], mut size:u32) -> i32 = "RegGetValueW"
+    fn pid() -> u32 = "GetCurrentProcessId"
+    fn session(pid:u32, mut id:u32) -> i32 = "ProcessIdToSessionId"
+    fn process() -> u64 = "GetCurrentProcess"
+    fn token(process:u64, access:u32, mut h:u64) -> i32 = "OpenProcessToken"
+    fn info(h:u64, kind:u32, @ptr mut data:[u64], size:u32, mut used:u32) -> i32 = "GetTokenInformation"
+    fn count(sid:u64) -> u64 = "GetSidSubAuthorityCount"
+    fn part(sid:u64, i:u32) -> u64 = "GetSidSubAuthority"
+    fn copy(@ptr mut dest:[u8], source:u64, size:u64) -> u64 = "memcpy"
+    fn close(h:u64) -> i32 = "CloseHandle"
+    fn ticks() -> u64 = "GetTickCount64"
+    fn error() -> u32 = "GetLastError"
+    fn open(@ptr path:[u16], access:u32, sharing:u32, security:u64, mode:u32, flags:u32, template:u64) -> u64 = "CreateFileW"
+    fn mode(h:u64, mut mode:u32, collect:u64, timeout:u64) -> i32 = "SetNamedPipeHandleState"
+    fn server(h:u64, mut pid:u32) -> i32 = "GetNamedPipeServerProcessId"
+    fn query(access:u32, inherit:i32, pid:u32) -> u64 = "OpenProcess"
+    fn image(h:u64, flags:u32, @ptr mut name:[u16], mut size:u32) -> i32 = "QueryFullProcessImageNameW"
+    fn write(h:u64, @ptr data:[u8], n:u32, mut used:u32, op:u64) -> i32 = "WriteFile"
+    fn alloc(flags:u32, size:u64) -> u64 = "LocalAlloc"
+    fn free(p:u64) -> u64 = "LocalFree"
+    fn put(dest:u64, @ptr source:[u8], size:u64) -> u64 = "memmove"
+    fn transact(h:u64, request:u64, size:u32, answer:u64, capacity:u32, used:u64, op:u64) -> i32 = "TransactNamedPipe"
+    fn result(h:u64, op:u64, mut used:u32, timeout:u32, alertable:i32) -> i32 = "GetOverlappedResultEx"
+    fn cancel_io(h:u64, op:u64) -> i32 = "CancelIoEx"
+}
+
+priv fn dll_anchor() -> i32 { 1 }
+
+priv fn module_file() -> str needs { WinHost } {
+    let h:u64 = 0
+    // DllCanUnloadNow returns S_FALSE. Keep the runtime loaded through thread teardown.
+    if WinHost.module(5,dll_anchor,mut h) == 0 { return "" }
+    let path = Vec.filled<u16>(512,0)
+    let n = WinHost.path(h,mut path,512).to_u64()
+    if n >= path.len() {
+        path = Vec.filled<u16>(32768,0)
+        n = WinHost.path(h,mut path,32768).to_u64()
+    }
+    if n == 0 || n >= path.len() { return "" }
+    std.sys.utf16_slice_to_utf8(path[..n]) ?? ""
+}
+
+priv linear struct Editor {
+    dictionary: std.ReadMap
+    senses: std.ReadMap
+    sense_path: str
+    session: Session = Session {}
+    log: LessonLog = LessonLog {}
+    strokes: Strokes = Strokes {}
+    endpoint: Endpoint
+    learned: str
+    pending: Pending = Pending {}
+}
+
+// A failed unmap during teardown must not skip the other mapping.
+priv fn unmap(move file:std.ReadMap) {
+    file.close() catch { std.os.Errno { .. } => { return } }
+}
+
+priv fn close_editor(move e:Editor) needs {WinHost} {
+    cancel(mut e.pending)
+    let Editor {dictionary,senses,..} = move e
+    unmap(move dictionary)
+    unmap(move senses)
+}
+
+priv fn win_new() -> u64 needs { WinHost, std.os.Libc } {
+    let path = module_file()
+    let n = path.len()
+    while n > 0 && path.byte(n-1) != 92 { n = n-1 }
+    if n == 0 { return 0 }
+    let dir = path[..n].clone()
+    let dict = dir.clone()
+    dict.push("aun.dict")
+    let sense = dir.clone()
+    sense.push("meanings.tsv")
+    let dictionary = std.os.mmap_ro(dict) catch { std.os.Errno { .. } => { return 0 } }
+    if !valid_dictionary(dictionary.view_of()) {
+        unmap(move dictionary)
+        return 0
+    }
+    let endpoint = model_endpoint(dir)
+    let learned = if endpoint.integrity < 0x3000 && endpoint.integrity != 0 { lesson_file() } else { "" }
+    let editor = Editor { dictionary:move dictionary, senses:std.ReadMap.empty(), sense_path:sense, endpoint, learned }
+    match std.hot.try_box_new(move editor) {
+        .Ok(h) => h
+        .Err(e) => { close_editor(move e); 0 }
+    }
+}
+
+priv fn win_drop(h:u64) needs {WinHost} {
+    if std.hot.try_box_into_inner<Editor>(h) is .Some(e) { close_editor(move e) }
+}
+
+priv fn wants_answer(s:Session, key:str) -> bool {
+    if s.keys.is_empty() || s.choosing || s.answered { return false }
+    key == "Consult" || key == "Enter" || key == "ShiftSpace" || key == "Left"
+        || key == "Up" || key == "Down" || key == "Other" || (key == "Space" && !session_takes_space(s))
+}
+
+priv fn win_press(h:u64, key:str, context:str, is_private:bool) -> Display needs { WinHost, std.os.Libc } {
+    if std.hot.try_box_take<Editor>(h) is .Some(e) {
+        let out = edit_key(mut e,key,context,is_private)
+        if std.hot.try_box_put(h,move e) is .Some(left) { close_editor(move left) }
+        return out
+    }
+    Display {pass_key:true}
+}
+
+priv fn edit_key(mut e:Editor, key:str, context:str, is_private:bool) -> Display needs { WinHost, std.os.Libc } {
+    if is_private { e.session.remembered = ""; e.session.context = "" }
+    else if e.session.keys.is_empty() && key.len() == 1 {
+        refresh_lessons(e.learned,mut e.log)
+        if e.strokes.items.is_empty() { e.strokes.enabled = !e.learned.is_empty() && records_corrections() }
+    }
+    let d = e.dictionary.view_of()
+    let empty = Vec.new<Preference>()
+    let prefs = if is_private { empty } else { e.log.prefs }
+    let answer = Vec.new<Segment>()
+    let consult = !is_private && wants_answer(e.session,key)
+    if !consult { cancel(mut e.pending) }
+    if consult && e.pending.pipe == 0 {
+        let r = Results {items:conversions_cached(d,e.session.keys,e.session.context,e.session.fixed,prefs,true,mut e.session.recent)}
+        prepare(e.session.context,mut r)
+        if r.comparison is .Some(q) {
+            e.pending = submit(e.endpoint,"Choose",std.json.encode(q))
+            if e.pending.pipe != 0 {
+                for i in r.close { e.pending.choices.push(r.items[i].segments.clone()) }
+            }
+        }
+    }
+    if e.pending.pipe != 0 {
+        let i = receive(e.pending,key != "Consult")
+        if i == 256 { return session_display(e.session,Display {}) }
+        if i < e.pending.choices.len() { answer = e.pending.choices[i].clone() }
+        cancel(mut e.pending)
+    }
+    if key != "Consult" && !answer.is_empty() {
+        let _ = press(d,mut e.session,"Answer","",prefs,answer)
+    }
+    let action = if key == "Consult" { "Answer" } else { key }
+    let out = press(d,mut e.session,action,if is_private { "\0" } else { context },prefs,answer)
+    if !out.meaning_words.is_empty() {
+        if !e.sense_path.is_empty() {
+            let file = std.os.mmap_ro(e.sense_path) catch { std.os.Errno { .. } => std.ReadMap.empty() }
+            let empty_map = std.mem.replace(mut e.senses,move file)
+            unmap(move empty_map)
+            e.sense_path = ""
+        }
+        out.meaning = meanings(e.senses.view_of(),out.meaning_words)
+    }
+    if is_private { e.session.remembered = ""; out.lessons.clear() }
+    else if !out.lessons.is_empty() && !e.learned.is_empty() {
+        for lesson in out.lessons {
+            apply_lesson(mut e.log.prefs,lesson)
+            e.log.waiting.push(lesson.clone())
+        }
+        let _ = submit(e.endpoint,"Learn",std.json.encode(out.lessons))
+    }
+    if is_private || key == "Terminated" || key == "Reset" { e.strokes = Strokes {} }
+    else if key != "Consult" && e.strokes.enabled {
+        if record_key(mut e.strokes,key,out.keys,out.commit,WinHost.ticks()) is .Some(record) {
+            let _ = submit(e.endpoint,"Record",std.json.encode(record))
+        }
+    }
+    out
+}
+
+priv fn win_clear(h:u64) -> bool needs {WinHost} {
+    if std.hot.try_box_take<Editor>(h) is .Some(e) {
+        cancel(mut e.pending)
+        e.session = Session {}
+        e.log = LessonLog {}
+        e.strokes = Strokes {}
+        if std.hot.try_box_put(h,move e) is .Some(left) {
+            close_editor(move left)
+            return false
+        }
+        return true
+    }
+    false
+}

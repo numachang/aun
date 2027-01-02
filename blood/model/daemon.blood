@@ -1,0 +1,332 @@
+namespace model
+
+// 64-bit Windows ABI. Only LocalAlloc buffers survive an overlapped call.
+extern service Win {
+    fn process() -> u64 = "GetCurrentProcess"
+    fn pid() -> u32 = "GetCurrentProcessId"
+    fn session(pid: u32, mut id: u32) -> i32 = "ProcessIdToSessionId"
+    fn priority(process: u64, class_id: u32) -> i32 = "SetPriorityClass"
+    fn token(process: u64, access: u32, mut h: u64) -> i32 = "OpenProcessToken"
+    fn user(h: u64, class_id: u32, @ptr mut data: [u64], size: u32, mut used: u32) -> i32 = "GetTokenInformation"
+    fn sid(id: u64, mut text: u64) -> i32 = "ConvertSidToStringSidW"
+    fn copy_sid(@ptr mut dst: [u16], src: u64, size: i32) -> u64 = "lstrcpynW"
+    fn descriptor(@ptr text: [u16], revision: u32, mut sd: u64, size: u64) -> i32 = "ConvertStringSecurityDescriptorToSecurityDescriptorW"
+    fn free(p: u64) -> u64 = "LocalFree"
+    fn alloc(flags: u32, size: u64) -> u64 = "LocalAlloc"
+    fn close(h: u64) -> i32 = "CloseHandle"
+    fn get(@ptr mut dst: [u8], src: u64, n: u64) -> u64 = "memcpy"
+    fn put(dst: u64, @ptr src: [u8], n: u64) -> u64 = "memmove"
+    fn pipe(@ptr name: [u16], access: u32, mode: u32, instances: u32, out_size: u32, in_size: u32, timeout: u32, @ptr security: [u64]) -> u64 = "CreateNamedPipeW"
+    fn connect(h: u64, op: u64) -> i32 = "ConnectNamedPipe"
+    fn disconnect(h: u64) -> i32 = "DisconnectNamedPipe"
+    fn port(file: u64, port: u64, key: u64, workers: u32) -> u64 = "CreateIoCompletionPort"
+    fn post(port: u64, size: u32, key: u64, op: u64) -> i32 = "PostQueuedCompletionStatus"
+    fn wait(port: u64, mut size: u32, mut key: u64, mut op: u64, timeout: u32) -> i32 = "GetQueuedCompletionStatus"
+    fn error() -> u32 = "GetLastError"
+    fn read(h: u64, data: u64, size: u32, count: u64, op: u64) -> i32 = "ReadFile"
+    fn write(h: u64, data: u64, size: u32, count: u64, op: u64) -> i32 = "WriteFile"
+    fn registry(root: u64, @ptr key: [u16], @ptr name: [u16], flags: u32, kind: u64, @ptr mut data: [u16], mut size: u32) -> i32 = "RegGetValueW"
+    fn module(h: u64, @ptr mut path: [u16], size: u32) -> u32 = "GetModuleFileNameW"
+    fn utf8(cp: u32, flags: u32, @ptr text: [u16], n: i32, @ptr mut data: [u8], size: i32, fallback: u64, used: u64) -> i32 = "WideCharToMultiByte"
+    fn wide(cp: u32, flags: u32, @ptr data: [u8], n: i32, @ptr mut text: [u16], size: i32) -> i32 = "MultiByteToWideChar"
+    fn env(@ptr name: [u16], @ptr mut data: [u16], size: u32) -> u32 = "GetEnvironmentVariableW"
+    fn set_env(@ptr name: [u16], @ptr value: [u16]) -> i32 = "SetEnvironmentVariableW"
+    fn mkdir(@ptr path: [u16], security: u64) -> i32 = "CreateDirectoryW"
+    fn open(@ptr path: [u16], access: u32, sharing: u32, security: u64, mode: u32, flags: u32, template: u64) -> u64 = "CreateFileW"
+    fn seek(h: u64, offset: i64, position: u64, origin: u32) -> i32 = "SetFilePointerEx"
+}
+
+priv fn utf16(data: [u8]) -> Vec<u16> needs { Win } {
+    let out = Vec.filled<u16>(data.len()+1,0)
+    let _ = Win.wide(65001,0,data,data.len().to_i32(),mut out,data.len().to_i32())
+    out
+}
+
+priv fn utf8(text: [u16]) -> str needs { Win } {
+    let size = text.len()*3
+    let out = Vec.filled<u8>(size,0)
+    let n = Win.utf8(65001,0,text,text.len().to_i32(),mut out,size.to_i32(),0,0)
+    std.text.from_utf8_lossy(out[..n.to_u64()])
+}
+
+priv fn setting(name: str, expected: str) -> bool needs { Win } {
+    let value = Vec.filled<u16>(32,0)
+    let size: u32 = 64
+    if Win.registry(0xffffffff80000001,utf16("Software\\aun-blood"),utf16(name),2,0,mut value,mut size) != 0 { return false }
+    size >= 2 && utf8(value[..(size/2-1).to_u64()]) == expected
+}
+
+priv fn owner_only() -> u64 needs { Win } {
+    let token: u64 = 0
+    if Win.token(Win.process(),8,mut token) == 0 { return 0 }
+    let info = Vec.filled<u64>(32,0)
+    let size: u32 = 0
+    let ok = Win.user(token,1,mut info,256,mut size)
+    let _ = Win.close(token)
+    let sid: u64 = 0
+    if ok == 0 || Win.sid(info[0],mut sid) == 0 { return 0 }
+    let name = Vec.filled<u16>(256,0)
+    let copied = Win.copy_sid(mut name,sid,256)
+    let _ = Win.free(sid)
+    if copied == 0 { return 0 }
+    let n: u64 = 0
+    while n < name.len() && name[n] != 0 { n = n+1 }
+    let text = std.bytes.Bytes.new()
+    text.push_str("D:P(A;;FA;;;")
+    text.push_str(utf8(name[..n]))
+    text.push_str(")")
+    let sd: u64 = 0
+    if Win.descriptor(utf16(text),1,mut sd,0) == 0 { return 0 }
+    sd
+}
+
+priv fn model_path(light: bool) -> str needs { Win } {
+    let path = Vec.filled<u16>(32768,0)
+    let n = Win.module(0,mut path,32768).to_u64()
+    if n == path.len() { return "" }
+    while n > 0 && path[n-1] != 92 { n = n-1 }
+    if n == 0 { return "" }
+    let out = std.bytes.Bytes.new()
+    out.push_str(utf8(path[..n]))
+    out.push_str(if light { "model.gguf" } else { "model-small.gguf" })
+    std.text.from_utf8_lossy(out)
+}
+
+priv fn load_file(path: str) -> Option<Model> needs { std.os.Libc } {
+    if path.is_empty() { return .None }
+    let file = std.os.mmap_ro(path) catch { std.os.Errno { .. } => { return .None } }
+    let m = load(file.view_of()) catch { std.Malformed { .. } => {
+        file.close() catch { std.os.Errno { .. } => { return .None } }
+        return .None
+    } }
+    file.close() catch { std.os.Errno { .. } => { return .None } }
+    .Some(m)
+}
+
+priv struct Loaded { light: bool, m: Model, nodes: Vec<Node> }
+
+priv fn follow(mut state: Loaded) needs { Win, std.os.Libc } {
+    let light = setting("Model","xsmall")
+    if state.light == light { return }
+    if load_file(model_path(light)) is .Some(m) {
+        state.light = light
+        state.m = m
+        state.nodes = Vec.new<Node>()
+    }
+}
+
+@derive(std.Json)
+priv struct LessonWord { kind: str, reading: str, surface: str }
+
+@derive(std.Json)
+priv struct LessonSite {
+    @std.Json(omit_empty) after: str = ""
+    @std.Json(omit_empty) before: str = ""
+    @std.Json(omit_empty) between: Vec<str> = []
+}
+
+@derive(std.Json)
+priv struct LessonChange { word: LessonWord, sites: Vec<LessonSite> }
+
+@derive(std.Json)
+priv struct Lesson {
+    @std.Json(omit_empty) learn: Option<LessonChange> = .None
+    @std.Json(omit_empty) symbol: Option<LessonWord> = .None
+    @std.Json(omit_empty) forget: Option<LessonWord> = .None
+}
+
+@derive(std.Json)
+priv struct Stroke {
+    key: str
+    after: u32
+    @std.Json(omit_empty) erased: str = ""
+}
+@derive(std.Json)
+priv struct Retyped { strokes: Vec<Stroke>, committed: str, clean_strokes: u64 }
+
+@derive(std.Json)
+priv struct Request {
+    Choose: Option<Comparison> = .None
+    Learn: Option<Vec<Lesson>> = .None
+    Record: Option<Retyped> = .None
+}
+
+// Rust's externally tagged enums have exactly one variant per object.
+priv fn one(a: bool, b: bool, c: bool) -> bool {
+    if a { return !b && !c }
+    b != c
+}
+
+priv fn valid_kind(word: LessonWord) -> bool {
+    word.kind == "japanese" || word.kind == "english" || word.kind == "space" || word.kind == "symbol"
+}
+
+priv fn valid_lesson(item: Lesson) -> bool {
+    if !one(item.learn.is_some(),item.symbol.is_some(),item.forget.is_some()) { return false }
+    if item.learn is .Some(change) {
+        for site in change.sites {
+            if !one(!site.after.is_empty(),!site.before.is_empty(),site.between.len() > 0) { return false }
+            if site.between.len() > 0 && site.between.len() != 2 { return false }
+        }
+        return valid_kind(change.word)
+    }
+    if item.symbol is .Some(word) { return valid_kind(word) }
+    if item.forget is .Some(word) { return valid_kind(word) }
+    false
+}
+
+priv fn append(file: str, lines: [u8]) needs { Win } {
+    let path = Vec.filled<u16>(32768,0)
+    let n = Win.env(utf16("LOCALAPPDATA"),mut path,32768).to_u64()
+    if n == 0 || n >= path.len() { return }
+    let out = std.bytes.Bytes.new()
+    out.push_str(utf8(path[..n]))
+    out.push_str("\\aun-blood")
+    let _ = Win.mkdir(utf16(out),0)
+    out.push_str(file)
+    // GENERIC_READ | FILE_APPEND_DATA, shared for readers and rotation.
+    let h = Win.open(utf16(out),0x80000004,7,0,4,0,0)
+    if h == std.u64.MAX { return }
+    let p = Win.alloc(0x40,lines.len()+9)
+    if p != 0 {
+        let start: u64 = 9
+        if Win.seek(h,-1,0,2) != 0 && Win.read(h,p,1,p+4,0) != 0 {
+            let last = [0u8]
+            let _ = Win.get(mut last,p,1)
+            if last[0] != 10 { start = 8 }
+        }
+        let _ = Win.put(p+8,"\n",1)
+        let _ = Win.put(p+9,lines,lines.len())
+        let _ = Win.write(h,p+start,(lines.len()+9-start).to_u32(),p+4,0)
+        let _ = Win.free(p)
+    }
+    let _ = Win.close(h)
+}
+
+priv fn answer(mut state: Loaded, message: [u8]) -> u8 needs { Win, std.os.Libc, std.tasks.Tasks } {
+    let req = std.json.decode_bytes<Request>(message) catch { std.json.Bad { .. } => { return 255 } }
+    if !one(req.Choose.is_some(),req.Learn.is_some(),req.Record.is_some()) { return 255 }
+    if req.Choose is .Some(c) {
+        follow(mut state)
+        let index = compare(state.m,mut state.nodes,c)
+        if index >= 0 && index < 255 { return index.to_u8() }
+    } else if req.Learn is .Some(items) {
+        let lines = std.bytes.Bytes.new()
+        for item in items {
+            if !valid_lesson(item) { return 255 }
+            lines.push_str(std.json.encode(item))
+            lines.push_byte('\n')
+        }
+        if lines.len() > 0 { append("\\learned.jsonl",lines) }
+    } else if req.Record is .Some(record) {
+        if setting("Record","retyping") {
+            let lines = std.bytes.Bytes.new()
+            lines.push_str(std.json.encode(record))
+            lines.push_byte('\n')
+            append("\\retyped.jsonl",lines)
+        }
+    }
+    255
+}
+
+test "model v3 request envelopes and learned records" {
+    let req = std.json.decode<Request>(r#"{"Choose":{"context":"話を","candidates":[{"reading":"きく","surface":"聞く","cost":1}]}}"#)?
+    let .Some(c) = req.Choose else { assert false; return }
+    assert c.context == "話を" && c.candidates[0].surface == "聞く"
+    let learn = std.json.decode<Request>(r#"{"Learn":[{"learn":{"word":{"kind":"japanese","reading":"きく","surface":"聞く"},"sites":[{"between":["a","b"]}]}},{}]}"#)?
+    let .Some(items) = learn.Learn else { assert false; return }
+    assert valid_lesson(items[0]) && !valid_lesson(items[1])
+    assert std.json.encode(items[0]) == r#"{"learn":{"word":{"kind":"japanese","reading":"きく","surface":"聞く"},"sites":[{"between":["a","b"]}]}}"#
+    let record = std.json.decode<Request>(r#"{"Record":{"strokes":[{"key":"k","after":90}],"committed":"聞く","clean_strokes":3}}"#)?
+    let .Some(r) = record.Record else { assert false; return }
+    assert std.json.encode(r) == r#"{"strokes":[{"key":"k","after":90}],"committed":"聞く","clean_strokes":3}"#
+}
+
+@derive(Copy) priv enum Phase { Connecting, Reading, Writing, Draining }
+
+@derive(Copy) priv struct Listener { h: u64, op: u64, phase: Phase }
+
+// The first 32 bytes are OVERLAPPED on x64, followed by a 64 KiB message.
+// This process exits on initialization failure or if its completion port stops.
+priv fn reset(op: u64) needs { Win } {
+    let zero = [0u8; 32]
+    let _ = Win.put(op,zero,32)
+}
+
+priv fn listen(port: u64, key: u64, mut pipe: Listener) -> bool needs { Win } {
+    pipe.phase = .Connecting
+    loop {
+        reset(pipe.op)
+        if Win.connect(pipe.h,pipe.op) != 0 { return true }
+        let error = Win.error()
+        if error == 997 { return true } // ERROR_IO_PENDING
+        if error == 535 { return Win.post(port,0,key,pipe.op) != 0 } // ERROR_PIPE_CONNECTED
+        if error != 232 { return false } // client closed before ConnectNamedPipe
+        let _ = Win.disconnect(pipe.h)
+    }
+}
+
+priv fn advance(mut state: Loaded, mut pipe: Listener, count: u32) -> bool needs { Win, std.os.Libc, std.tasks.Tasks } {
+    let op = pipe.op
+    let data = op+32
+    reset(op)
+    if pipe.phase is .Connecting {
+        pipe.phase = .Reading
+        return Win.read(pipe.h,data,65536,0,op) != 0 || Win.error() == 997
+    }
+    if pipe.phase is .Reading {
+        if count > 65536 { return false }
+        let message = Vec.filled<u8>(count.to_u64(),0)
+        let _ = Win.get(mut message,data,count.to_u64())
+        let reply = [answer(mut state,message)]
+        let _ = Win.put(data,reply,1)
+        pipe.phase = .Writing
+        return Win.write(pipe.h,data,1,0,op) != 0 || Win.error() == 997
+    }
+    if pipe.phase is .Writing {
+        // Wait for the client to close without blocking the other seven pipes.
+        pipe.phase = .Draining
+        return Win.read(pipe.h,data,1,0,op) != 0 || Win.error() == 997
+    }
+    false
+}
+
+priv fn daemon() needs { Win, std.os.Libc, std.tasks.Tasks } {
+    let _ = Win.priority(Win.process(),0x8000)
+    let _ = Win.set_env(utf16("BLOOD_THREADS"),utf16("4"))
+    let light = setting("Model","xsmall")
+    let .Some(m) = load_file(model_path(light)) else { return }
+    let state = Loaded { light, m, nodes: Vec.new<Node>() }
+    let session: u32 = 0
+    if Win.session(Win.pid(),mut session) == 0 { return }
+    let name = std.bytes.Bytes.new()
+    name.push_str(r#"\\.\pipe\aun-blood-model-3-"#)
+    name.push_i64(session.to_i64())
+    let sd = owner_only()
+    if sd == 0 { return }
+    let security = [24u64,sd,0]
+    let port = Win.port(std.u64.MAX,0,0,1)
+    if port == 0 { return }
+    let pipes = Vec.new<Listener>()
+    for i in 0..8 {
+        // Duplex, overlapped, first instance exclusive. Message mode, no remote clients.
+        let access: u32 = if i == 0 { 0x40080003 } else { 0x40000003 }
+        let h = Win.pipe(utf16(name),access,14,8,65536,65536,0,security)
+        if h == std.u64.MAX || Win.port(h,port,i,0) == 0 { return }
+        let op = Win.alloc(0x40,32+65536)
+        if op == 0 { return }
+        pipes.push(Listener { h, op, phase: .Connecting })
+        if !listen(port,i,mut pipes[i]) { return }
+    }
+    let _ = Win.free(sd)
+    loop {
+        let count: u32 = 0
+        let i: u64 = 0
+        let op: u64 = 0
+        let ok = Win.wait(port,mut count,mut i,mut op,0xffffffff)
+        if op == 0 || i >= pipes.len() || pipes[i].op != op { return }
+        if ok != 0 && advance(mut state,mut pipes[i],count) { continue }
+        let _ = Win.disconnect(pipes[i].h)
+        if !listen(port,i,mut pipes[i]) { return }
+    }
+}

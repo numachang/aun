@@ -1,0 +1,96 @@
+namespace aun
+
+// A learned reading may span multiple dictionary words. Both n and nn
+// can stand for ん, so keep all reachable end positions for each prefix.
+priv fn reading_ends(parts: Vec<Vec<Kana>>, start: u64, reading: [u8]) -> Vec<u64> {
+    let ends = Vec.new<u64>()
+    let waiting = Vec.new<(u64,u64)>()
+    waiting.push((start,0))
+    let i: u64 = 0
+    while i < waiting.len() {
+        let state = waiting[i]
+        i = i+1
+        if state.0 == parts.len() { continue }
+        for part in parts[state.0] {
+            if !std.bytes.starts_with(reading[state.1..],part.text) { continue }
+            let end = state.0+part.width
+            let used = state.1+part.text.len()
+            if used == reading.len() {
+                if !ends.contains(end) { ends.push(end) }
+            } else if !waiting.contains((end,used)) { waiting.push((end,used)) }
+        }
+    }
+    ends
+}
+
+priv fn latest_choice(prefs: Vec<Preference>, keys: [u8], start: u64, end: u64, kind: str, reading: str) -> u64 {
+    let index = prefs.len()
+    let fallback = prefs.len()
+    while index > 0 {
+        index = index-1
+        let p = prefs[index]
+        if p.kind != kind || p.reading != reading || !applies(p,keys,start,end) { continue }
+        if p.site != "" { return index }
+        if fallback == prefs.len() { fallback = index }
+    }
+    fallback
+}
+
+test "a matching site wins over a more recent global spelling" {
+    let prefs: Vec<Preference> = [
+        Preference {kind:"japanese",reading:"こうえん",surface:"講演",site:"after",before:"kyoujuno",discount:10000},
+        Preference {kind:"japanese",reading:"こうえん",surface:"公園",discount:1000}
+    ]
+    assert latest_choice(prefs,"kyoujunokouen",8,13,"japanese","こうえん") == 0
+    assert latest_choice(prefs,"kouen",0,5,"japanese","こうえん") == 1
+}
+
+priv fn favor(keys: [u8], start: u64, prefs: Vec<Preference>, parts: Vec<Vec<Kana>>, mut nodes: Vec<Vec<Word>>) {
+    for i in 0..prefs.len() {
+        let p = prefs[i]
+        if p.reading.len() == 0 || next(p.reading,0) == p.reading.len() { continue }
+        let ends = Vec.new<u64>()
+        if p.kind == "japanese" { ends = reading_ends(parts,start,p.reading) }
+        else if p.kind == "english" && std.bytes.starts_with(keys[start..],p.reading) {
+            ends.push(start+p.reading.len())
+        }
+        for end in ends {
+            if latest_choice(prefs,keys,start,end,p.kind,p.reading) != i { continue }
+            let known = false
+            let kind = word_tag(p.kind)
+            for w in mut nodes[end] {
+                if w.start == start && w.kind == kind && w.text == p.surface && w.reading == p.reading {
+                    w.discount = p.discount
+                    if p.discount == 10000 { w.recased = false }
+                    known = true
+                }
+            }
+            if !known {
+                nodes[end].push(Word {start,left:1851,right:1851,cost:7000,text:p.surface.clone(),
+                    reading:p.reading.clone(),kind,discount:p.discount})
+            }
+        }
+    }
+}
+
+// Single-character choices replace content words only, after the first pass.
+priv fn favor_single(keys: [u8], first: Conversion, prefs: Vec<Preference>, mut nodes: Vec<Vec<Word>>) -> bool {
+    if prefs.len() == 0 { return false }
+    let changed = false
+    let end: u64 = 0
+    for s in first.segments {
+        let start = end
+        end = end+s.keys.len()
+        if s.reading.len() == 0 || next(s.reading,0) != s.reading.len() || hiragana(s.surface) { continue }
+        let i = latest_choice(prefs,keys,start,end,s.kind,s.reading)
+        if i == prefs.len() { continue }
+        let p = prefs[i]
+        for w in mut nodes[end] {
+            if w.start == start && w.kind == word_tag(s.kind) && w.reading == p.reading && w.text == p.surface {
+                w.discount = 10000
+                changed = true
+            }
+        }
+    }
+    changed
+}

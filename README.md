@@ -5,7 +5,26 @@
 名前は「阿吽の呼吸」から取りました。
 
 > [!NOTE]
-> 試作の段階です。Windowsでは、[ビルドして登録すると](docs/windows-trial.md)IMEとして試せます。学習は、直した語をすぐ覚えるところまでです。Mac版は、まだありません。以下は目指している姿で、試作の結果によって変わります。
+> Windows向けに **aun Rust** と **aun Blood** の2つの試作版を提供しています。Mac版はまだありません。学習は、直した語をすぐ覚えるところまでです。
+
+## Windowsで試す
+
+どちらか一方でも、両方を同じPCに入れても使えます。**Windowsキー＋スペース**で入力方式を選んでください。Microsoft IMEも残ります。以前のaunを使っている場合はRust版で更新できます。
+
+| 版 | 特徴 | インストーラー |
+| --- | --- | --- |
+| aun Rust | 従来のaunを引き継ぐ版。32ビットと64ビットでRust製の変換コアを使います。 | `aun-<版>-setup.exe` |
+| aun Blood | AVX2対応PC向け。64ビットの入力処理、変換、モデルの推論をBloodで行います。 | `aun-blood-<版>-setup.exe` |
+
+モデル設定、学習記録、任意の打ち直し記録は版ごとに独立しています。両方を入れると辞書とモデルは2組になり、モデルの常駐プロセスも2つ動きます。片方ずつ更新やアンインストールができます。
+
+[ビルド環境と辞書・モデル](docs/development.md#インストーラー)を用意し、リポジトリのルートで次を実行すると、`target/aun-installer/` に両方のインストーラーができます。
+
+```powershell
+.\windows\setup\installer.ps1 -Both
+```
+
+インストーラーは未署名です。まず[Windowsサンドボックスで試す手順](docs/windows-trial.md)を参照してください。[速度比較](eval/model-wait.md)では、起動、連続打鍵、即時変換、即時確定の中央値とp95を測っています。
 
 ## 特徴
 
@@ -19,16 +38,14 @@ AIは、候補が僅差のときの採点と、隙間時間の分析だけに使
 
 ## 構成
 
-変換はRust製の共通コアが担い、OSごとの部分は薄く保ちます。AIと学習は別プロセスなので、止まっても入力は続けられます。
+Windowsでは、登録と更新時の版切り替えに共通のRust製入口DLLを使います。Blood版の32ビットアプリでは、Rust製の入力サービスが64ビットのBlood製変換ワーカーを呼びます。どちらの版も、常駐モデルが応答しなければ辞書だけで変換します。
 
 ```mermaid
 flowchart TD
-    mac["Macの殻<br>Swift / InputMethodKit"] <--> core
-    win["Windowsの殻<br>Rust / TSF"] <--> core
-    core["共通コア（Rust）<br>日英判定、かな漢字変換、学習の即時反映"]
-    core <-->|採点を依頼| model["小型AIモデル<br>僅差の候補を採点"]
-    core -->|修正の記録| learner["学習プロセス（低優先度）<br>隙間時間に集計と分析"]
-    learner -->|新しい辞書| core
+    rust["aun Rust<br>Windows TSF"] --> r["変換コア（Rust）"]
+    blood["aun Blood<br>Windows TSF"] --> b["変換コア（Blood）"]
+    r <-->|採点・学習記録| rm["Rust版の常駐モデル"]
+    b <-->|採点・学習記録| bm["Blood版の常駐モデル"]
 ```
 
 詳しい仕様は[docs/spec.md](docs/spec.md)に、Windows版の入力部分の設計は[docs/windows.md](docs/windows.md)にあります。
@@ -38,11 +55,11 @@ flowchart TD
 ## ロードマップ
 
 - [x] [評価用の文例](eval/README.md)を集める（同音異義語と日英混在を含む100〜200文）
-- [ ] コマンドラインで動く変換コアを試作する
+- [x] コマンドラインで動く変換コアを試作する
 - [x] 小型AIモデルの有無で、正解率と速度を比べる
 - [x] 既存のIMEと同じ文例で比べる
 - [ ] Mac版
-- [ ] Windows版
+- [x] Windows版を試作する（Rust版とBlood版）
 
 ## 開発
 

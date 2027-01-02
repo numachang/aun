@@ -10,10 +10,19 @@ use windows::Win32::UI::Input::KeyboardAndMouse::HKL;
 use windows::Win32::UI::TextServices::*;
 use windows_core::{GUID, HSTRING, Interface, PCWSTR, Result, w};
 
-pub const TEXT_SERVICE: GUID = GUID::from_u128(0x3e3c8ae6_dd5d_4203_8d95_453a4c290ea2);
-const PROFILE: GUID = GUID::from_u128(0x0820f844_5803_4c97_b824_ddb49d7f77c4);
+use crate::identity::TEXT_SERVICE;
+
+const PROFILE: GUID = if cfg!(feature = "blood-edition") {
+    GUID::from_u128(0x88f22ba4_c3bf_492d_8bf8_e7c604e01817)
+} else {
+    GUID::from_u128(0x0820f844_5803_4c97_b824_ddb49d7f77c4)
+};
 const JAPANESE: u16 = 0x0411;
-const NAME: &str = "aun";
+const NAME: &str = if cfg!(feature = "blood-edition") {
+    "aun Blood"
+} else {
+    "aun Rust"
+};
 
 const CATEGORIES: [GUID; 6] = [
     GUID_TFCAT_TIP_KEYBOARD,
@@ -157,7 +166,11 @@ mod tests {
     fn the_class_key_is_written_the_way_com_reads_it() {
         assert_eq!(
             class_key(),
-            "SOFTWARE\\Classes\\CLSID\\{3E3C8AE6-DD5D-4203-8D95-453A4C290EA2}"
+            if cfg!(feature = "blood-edition") {
+                "SOFTWARE\\Classes\\CLSID\\{00C9DD11-CDDA-4C03-B167-5F622F6A54E9}"
+            } else {
+                "SOFTWARE\\Classes\\CLSID\\{3E3C8AE6-DD5D-4203-8D95-453A4C290EA2}"
+            }
         );
     }
 

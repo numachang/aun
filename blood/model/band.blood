@@ -1,0 +1,49 @@
+namespace model
+
+priv const LANES: u64 = 8
+@derive(Copy)
+priv struct Band { values: [f32;8] = [0.0;8] }
+
+priv struct Tile {
+    weights: [i8;128] = [0;128]
+    factors: [f32;8] = [0.0;8]
+    offsets: [f32;8] = [0.0;8]
+}
+
+priv fn pack_weight(mut t: Tile, lane: u64, w: Packed) {
+    t.factors[lane] = w.factor
+    t.offsets[lane] = w.offset
+    for j in 0..8u64 {
+        t.weights[j*16+lane*2] = w.values[j*2]
+        t.weights[j*16+lane*2+1] = w.values[j*2+1]
+    }
+}
+
+@inline(always) @overflow(wrap)
+priv fn pack_inputs(a: [i32;8], b: [i32;8], scale: f32) -> Inputs {
+    let values = std.simd.i32x8.wrapping_add(std.simd.i32x8.from_array(a),std.simd.i32x8.from_array(b))
+    let sum = std.simd.i32x8.reduce_add(values).to_f32()
+    let words: [i32;8] = [0;8]
+    for i in 0..4u64 {
+        words[i] = (a[2*i] & 65535) | (a[2*i+1] << 16)
+        words[i+4] = (b[2*i] & 65535) | (b[2*i+1] << 16)
+    }
+    Inputs { words, scale, sum }
+}
+
+@inline(always)
+priv fn pair(x: i32) -> simd<i16,16> {
+    std.simd.i16x16.from_u8_bits(std.simd.i32x8.to_u8_bits(std.simd.i32x8.splat(x)))
+}
+
+@inline(always)
+priv fn product(t: Tile, x: Inputs) -> Band {
+    let sums = std.simd.i32x8.splat(0)
+    for i in 0..8u64 {
+        let w = std.simd.i16x16.widen_i8(std.simd.i8x16.load_slice(t.weights,i*16))
+        sums = std.simd.i32x8.wrapping_add(sums,std.simd.i16x16.madd(w,pair(x.words[i])))
+    }
+    let values = std.simd.i32x8.to_f32(sums)*std.simd.f32x8.from_array(t.factors)
+    let offsets = std.simd.f32x8.splat(x.sum)*std.simd.f32x8.from_array(t.offsets)
+    Band {values: std.simd.f32x8.to_array(splat(x.scale)*(values-offsets))}
+}

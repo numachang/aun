@@ -9,7 +9,8 @@ if ($env:USERNAME -ne 'WDAGUtilityAccount') {
 }
 
 $setup = Join-Path $PSScriptRoot 'setup.ps1'
-$service = '3E3C8AE6-DD5D-4203-8D95-453A4C290EA2'
+$edition = Import-PowerShellDataFile -LiteralPath (Join-Path $PSScriptRoot 'edition.psd1')
+$service = $edition.Service
 
 function Write-Step([string]$Title) {
     ''
@@ -26,7 +27,7 @@ function Invoke-Step([string]$Title, [scriptblock]$Run) {
 }
 
 function Find-Everywhere {
-    $searches = foreach ($word in $service, 'aun_entry') {
+    $searches = foreach ($word in $service.Trim('{}'), $edition.Profile.Trim('{}')) {
         foreach ($hive in 'HKLM\SOFTWARE', 'HKCU', 'HKU\.DEFAULT') {
             Start-Job -ArgumentList $hive, $word {
                 param($hive, $word)
@@ -71,8 +72,8 @@ Invoke-Step 'DLLの読み込み（32ビット）' { Test-Load 'SysWOW64' }
 Invoke-Step '解除' { & $setup unregister -Confirm:$false; Show-Languages }
 Invoke-Step '解除した後に残っているもの' { Find-Everywhere }
 Invoke-Step 'もう一度登録' { & $setup register -Confirm:$false; Show-Languages }
-Invoke-Step '最初の入力方式をaunにする' {
-    Set-WinDefaultInputMethodOverride -InputTip "0411:{$service}{0820F844-5803-4C97-B824-DDB49D7F77C4}"
+Invoke-Step "最初の入力方式を$($edition.Name)にする" {
+    Set-WinDefaultInputMethodOverride -InputTip "0411:$service$($edition.Profile)"
     (Get-WinDefaultInputMethodOverride).InputMethodTip
 }
 Stop-Transcript | Out-Null
@@ -81,4 +82,4 @@ Start-Process powershell.exe -WindowStyle Hidden -ArgumentList '-NoProfile', '-E
 Start-Process msedge.exe -ArgumentList '--no-first-run', "file:///$((Join-Path $PSScriptRoot 'fields.html') -replace '\\', '/')"
 ''
 '準備ができました。開いた窓とEdgeで打ってください。'
-'aunに切り替わっていなければ、画面右下の入力方式の表示から選びます。'
+"$($edition.Name)に切り替わっていなければ、画面右下の入力方式の表示から選びます。"

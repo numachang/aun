@@ -1,0 +1,154 @@
+namespace aun
+
+@derive(Copy, Eq)
+priv struct Path { cost: i32, right: u64, kind: u8, prev: u64, node: u64, last: u64 = NONE, pair: u64 = EMPTY_PAIR, hash: u64 = 14695981039346656037 }
+priv fn connection(d: [u8], dict: Dict, a: Path, kind: u8, left: u64) -> i32 {
+    if a.kind == 'B' { return if kind == 'J' { 4000 } else { 0 } }
+    if kind == 'B' { return if a.kind == 'E' { 0 } else { 30000 } }
+    let extra: i32 = if a.kind == 'J' && a.right == 2600 && kind == 'E' { 500 } else { 0 }
+    link(d, dict, a.right, left) + extra
+}
+
+// State order breaks cost ties. Missing history comes before any id.
+priv fn rank_kind(k: u8) -> u8 {
+    match k { 'J' => 0, 'E' => 1, 'B' => 2, _ => 3 }
+}
+priv fn earlier(a: Path, b: Path) -> bool {
+    if a.cost != b.cost { return a.cost < b.cost }
+    if a.kind != b.kind { return rank_kind(a.kind) < rank_kind(b.kind) }
+    if a.right != b.right { return a.right < b.right }
+    if a.pair != b.pair { return a.pair == EMPTY_PAIR || (b.pair != EMPTY_PAIR && a.pair < b.pair) }
+    if a.last != b.last { return a.last == NONE || (b.last != NONE && a.last < b.last) }
+    a.hash < b.hash
+}
+
+// Sorted beam with at most one arrival per state.
+priv fn retain(mut paths: Vec<Path>, candidate: Path) {
+    let n = paths.len()
+    if n == 50 && !earlier(candidate,paths[49]) { return }
+    let at = n
+    for i in 0..n {
+        let p = paths[i]
+        if p.right == candidate.right && p.kind == candidate.kind && p.last == candidate.last
+            && p.pair == candidate.pair && p.hash == candidate.hash {
+            if p.cost <= candidate.cost { return }
+            at = i
+            break
+        }
+    }
+    if at == n {
+        if n == 50 { at = 49 } else { paths.push(candidate) }
+    }
+    while at > 0 && earlier(candidate,paths[at-1]) {
+        let previous = paths[at-1]
+        paths[at] = previous
+        at = at-1
+    }
+    paths[at] = candidate
+}
+
+priv fn append_hash(previous: u64, text: [u8]) -> u64 {
+    let h = previous
+    for byte in text { h = (h ^ byte.to_u64()).wrapping_mul(1099511628211) }
+    h
+}
+// One Recent belongs to a single immutable dictionary. The spelling
+// distinguishes paths only when looking for alternate candidates.
+@derive(Copy, Eq)
+priv struct Edge {
+    start: u64, left: u64, right: u64, cost: i32, discount: i32, id: u64,
+    kind: u8, after_wall: bool, follows_japanese: Option<bool>, hash: u64
+}
+priv struct Pass {
+    edges: Vec<Vec<Edge>> = [],
+    paths: Vec<Vec<Path>> = []
+}
+priv struct Recent {
+    first: Pass = Pass {}, second: Pass = Pass {}, texts: Pass = Pass {}
+}
+
+priv fn search(d: [u8], dict: Dict, nodes: Vec<Vec<Word>>, all: bool, mut cache: Pass) {
+    let same = Vec.new<bool>()
+    same.push(true)
+    cache.paths.truncate(nodes.len())
+    cache.edges.truncate(nodes.len())
+    if cache.paths.len() == 0 {
+        let init = Vec.new<Path>()
+        init.push(Path { cost: 0, right: 0, kind: 'S', prev: 0, node: 0 })
+        cache.paths.push(move init)
+        cache.edges.push(Vec.new<Edge>())
+    }
+    for end in 1..nodes.len() {
+        let edges = Vec.with_capacity<Edge>(nodes[end].len())
+        let reuse = end < cache.paths.len()
+        for w in nodes[end] {
+            reuse = reuse && same[w.start]
+            edges.push(Edge { start:w.start, left:w.left, right:w.right, cost:w.cost, discount:w.discount,
+                id:w.id, kind:w.kind, after_wall:w.after_wall, follows_japanese:w.follows_japanese,
+                hash:if all { append_hash(14695981039346656037,w.text) } else { 0 } })
+        }
+        if reuse && cache.edges[end] == edges {
+            same.push(true)
+            continue
+        }
+        let paths = Vec.with_capacity<Path>(50)
+        for j in 0..nodes[end].len() {
+            let w = nodes[end][j]
+            let last = if w.id != NONE && d[le(d,132)+w.id*5+4] != 0 { w.id } else { NONE }
+            let best: i32 = 2000000000
+            let prev: u64 = 0
+            for i in 0..cache.paths[w.start].len() {
+                let a = cache.paths[w.start][i]
+                if w.follows_japanese is .Some(needed) {
+                    if needed != (a.kind == 'J') { continue }
+                }
+                let adjacent = a.kind == 'E' && w.kind == 'E'
+                if adjacent && !w.after_wall { continue }
+                let link_cost = if adjacent { 0 } else { connection(d,dict,a,w.kind,w.left) }
+                let step = follow(d,a,w.id,link_cost + w.cost)
+                let cost = a.cost + step.1 - w.discount
+                if all || step.0 != EMPTY_PAIR {
+                    if paths.len() == 50 && cost > paths[49].cost { continue }
+                    let hash = if all { append_hash(a.hash,w.text) } else { a.hash }
+                    retain(mut paths, Path { cost, right:w.right, kind:w.kind, prev:i, node:j, last, pair:step.0, hash })
+                } else if cost < best { best = cost; prev = i }
+            }
+            if best < 2000000000 {
+                retain(mut paths, Path { cost: best, right:w.right, kind:w.kind, prev, node:j, last })
+            }
+        }
+        if end == cache.paths.len() {
+            cache.edges.push(move edges)
+            cache.paths.push(move paths)
+            same.push(false)
+        } else {
+            same.push(cache.paths[end] == paths)
+            cache.edges[end] = move edges
+            cache.paths[end] = move paths
+        }
+    }
+}
+
+priv fn endings(d: [u8], dict: Dict, paths: Vec<Path>) -> Vec<(i32,u64)> {
+    let ends = Vec.new<(i32,u64)>()
+    for i in 0..paths.len() {
+        let a = paths[i]
+        let cost = a.cost + connection(d,dict,a,'S',0)
+        ends.push((cost,i))
+    }
+    ends.sort()
+    ends
+}
+priv fn trace(nodes: Vec<Vec<Word>>, columns: Vec<Vec<Path>>, index: u64) -> Vec<Word> {
+    let at = index
+    let end = nodes.len()-1
+    let chosen = Vec.new<Word>()
+    while end > 0 {
+        let a = columns[end][at]
+        let w = nodes[end][a.node]
+        chosen.push(w.clone())
+        end = w.start
+        at = a.prev
+    }
+    chosen
+}

@@ -1,0 +1,188 @@
+namespace model
+
+test "Q5_K decodes the high bit and split scale and minimum fields" {
+    let d: [u8;176] = [0;176]
+    d[1] = 0x3c
+    d[3] = 0x38
+    d[4] = 0x81
+    d[8] = 0xc2
+    d[12] = 0x43
+    d[16] = 0x10
+    d[48] = 7
+    d[112] = 8
+    let out = Vec.new<Packed>()
+    unpack5(d,mut out)?
+    assert out.len() == 16
+    assert out[0].factor == 1.0 && out[0].offset == 1.0 && out[0].values[0] == 7
+    assert out[8].factor == 35.0 && out[8].offset == 26.0 && out[8].values[0] == 24
+}
+
+test "Q6_K uses a signed scale in each group of sixteen" {
+    let d: [u8;210] = [0;210]
+    d[209] = 0x38
+    d[192] = 254
+    d[207] = 4
+    d[127] = 0xf0
+    d[191] = 0xc0
+    let out = Vec.new<Packed>()
+    unpack6(d,mut out)?
+    assert out.len() == 16
+    assert out[0].factor == -1.0 && out[0].values[0] == -32
+    assert out[15].factor == 2.0 && out[15].values[15] == 31
+}
+
+test "truncated GGUF is rejected" {
+    let _ = header("GGUF") catch { std.Malformed { at } => {
+        assert at == 4
+        return
+    } }
+    assert false
+}
+
+test "non-finite half precision scales are rejected" {
+    let bad: [u8;2] = [0,0x7c]
+    let _ = half(bad,0) catch { std.Malformed { at } => {
+        assert at == 0
+        return
+    } }
+    assert false
+}
+
+
+test "SIMD quantization rounds ties to even in every position" {
+    let samples: [f32;16] = [32767.0,-32767.0,0.5,-0.5,1.5,-1.5,2.5,-2.5,3.5,-4.5,99.51,-98.49,0.0,1023.0,-1024.0,-7.0]
+    let q = quantize(samples)
+    assert q.scale == 1.0
+    let sum: i32 = 0
+    for i in 0..16u64 { sum = sum+samples[i].round_ties_even().to_i32() }
+    assert q.sum == sum.to_f32()
+    let zeros = quantize([0.0;16])
+    assert zeros.scale == 0.0 && zeros.sum == 0.0
+    for at in 0..16u64 {
+        let w = Packed { values: [0;16], factor: 1.0, offset: 0.0 }
+        w.values[at] = -3
+        let t = Tile {}
+        pack_weight(mut t,0,w)
+        assert product(t,q).values[0] == -3.0*samples[at].round_ties_even()
+        assert product(t,zeros).values[0] == 0.0
+    }
+}
+
+test "vector exponentials preserve scalar rounding and clipping" {
+    let samples: [f32;8] = [-100.0,-86.7,-8.0,-0.1,0.0,0.51,1.2,92.0]
+    let values = std.simd.f32x8.to_array(exp8(std.simd.f32x8.from_array(samples)))
+    for i in 0..8u64 { assert values[i] == exp(samples[i]) }
+}
+
+test "matrix products agree for full batches and the remaining rows" {
+    let t = Tile {}
+    for lane in 0..LANES {
+        let w = Packed { values: [0;16], factor: 2.0, offset: 0.25 }
+        w.values[0] = lane.to_i8()
+        w.values[1] = -1
+        pack_weight(mut t,lane,w)
+    }
+    let x: [f32;16] = [0.0;16]
+    x[0] = 32767.0
+    x[1] = -1.0
+    let row = quantize(x)
+    let data = Vec.filled<Inputs>(7,row)
+    let out = [Band {};7]
+    multiply([t],data.view_of(),1,7,0,mut out)
+    for i in 0..7u64 {
+        for j in 0..LANES {
+            assert out[i].values[j] == 2.0*(32767.0*j.to_f32()+1.0)-0.25*32766.0
+        }
+    }
+}
+
+test "the next layer sees the same rows and columns as the expanded matrix" {
+    // Five rows exercise both a full block and a tail. Vary both halves of
+    // each input block so swapping two AVX2 bands also changes the result.
+    let x = Vec.new<Vec<f32>>()
+    for r in 0..5u64 {
+        let row = Vec.filled<f32>(32,0.0)
+        row[0] = (r+1).to_f32()
+        row[16] = (8-r).to_f32()
+        x.push(move row)
+    }
+    let weights = Vec.new<Tile>()
+    for band in 0..32/LANES {
+        for col in 0..2u64 {
+            let tile = Tile {}
+            for lane in 0..LANES {
+                let w = Packed {values:[0;16],factor:0.125,offset:0.0}
+                let k = band*LANES+lane
+                if k/16 == col { w.values[0] = (1+k%16).to_i8() }
+                pack_weight(mut tile,lane,w)
+            }
+            weights.push(move tile)
+        }
+    }
+    let l = Linear {cols:32,rows:32,tiles:weights,bias:Vec.filled<f32>(32,0.0)}
+    let y = provide { std.tasks.PoolTasks } { feed_forward(l,l,x) }
+    for r in 0..5u64 {
+        for col in 0..2u64 {
+            let input = if col == 0 { (r+1).to_f32() } else { (8-r).to_f32() }
+            let value = (input/32767.0)*(32767.0*0.125)
+            let first = std.simd.f32x8.to_array(gelu(splat(value)))[0]
+            let peak = std.simd.f32x8.to_array(gelu(splat(16.0*value)))[0]
+            let q = (first*(32767.0/peak)).round_ties_even()
+            for lane in 0..16u64 {
+                let expected = (peak/32767.0)*(q*(lane+1).to_f32()*0.125)
+                assert y[r][col*16+lane] == expected
+            }
+        }
+    }
+}
+
+// A constant next-token distribution makes the winning candidate predictable.
+priv fn unigram() -> Model {
+    let ids = Map.new<str,u64>()
+    ids.insert("x",1)
+    ids.insert("y",2)
+    ids.insert("</s>",3)
+    let zeros = Packed { values: [0;16], factor: 0.0, offset: 0.0 }
+    let bias = Vec.filled<f32>(LANES,0.0)
+    bias[2] = 2.0
+    let tiles = Vec.new<Tile>()
+    tiles.push(Tile {})
+    Model {
+        width: 16, heads: 1, context: 32, epsilon: 0.00001,
+        ids, ranks: Map.new<str,u64>(), token: Vec.filled<Packed>(4,zeros),
+        position: Vec.filled<f32>(32*16,0.0), blocks: Vec.new<Block>(),
+        final_norm: Norm { gain: Vec.filled<f32>(16,1.0), bias: Vec.filled<f32>(16,0.0) },
+        head: Linear { cols: 16, rows: 4, tiles, bias }
+    }
+}
+
+test "zenz uses byte-pair ranks, including non-BMP characters" {
+    let m = unigram()
+    let a = symbol(240)
+    let b = symbol(159)
+    let c = symbol(154)
+    let d = symbol(128)
+    m.ranks.insert("$b $c",0)
+    m.ranks.insert("$a $b",1)
+    m.ranks.insert("$b$c $d",2)
+    m.ids.insert(a.clone(),11)
+    m.ids.insert("$b$c$d",12)
+    let out = Vec.new<u64>()
+    tokens(m,"🚀x",false,mut out)
+    assert out.len() == 3 && out[0] == 11 && out[1] == 12 && out[2] == 1
+}
+
+test "JSON comparison honors warmup, original indices, cost gap and ties" {
+    provide { std.tasks.PoolTasks } {
+        let m = unigram()
+        let nodes = Vec.new<Node>()
+        assert request(m,mut nodes,"{}") == -2
+        assert request(m,mut nodes,r#"{"context":"abcdefghijklmnopqrstuvwxyz0123456789","candidates":[{"reading":"a","surface":"x","cost":0},{"reading":"a","surface":"y","cost":0}]}"#) == -1
+        assert request(m,mut nodes,r#"{"context":"川に","candidates":[]}"#) == -1
+        let line = r#"{"context":"川に","candidates":[{"reading":"はし","surface":"x","cost":0},{"reading":"はし","surface":"x","cost":1001},{"reading":"はし","surface":"y","cost":1000}]}"#
+        assert request(m,mut nodes,line) == 2
+        assert request(m,mut nodes,line) == 2
+        assert request(m,mut nodes,r#"{"context":"","candidates":[{"reading":"a","surface":"x","cost":0},{"reading":"a","surface":"y","cost":1001}]}"#) == -1
+        assert request(m,mut nodes,r#"{"context":"","candidates":[{"reading":"a","surface":"x","cost":0},{"reading":"b","surface":"x","cost":0}]}"#) == 0
+    }
+}
