@@ -1,4 +1,4 @@
-//! 試用版と同じ辞書と2つのモデルで、全候補と打鍵を照合してから時間を測る。
+//! 試用版と同じ辞書とモデルで、全候補と打鍵を照合してから時間を測る。
 use std::env;
 use std::fs::{self, File};
 use std::path::Path;
@@ -257,8 +257,16 @@ fn main() {
     verify(&cases, engines);
     println!("round\tengine\tstage\tn\tp50_us\tp95_us\tmax_us\tover_150ms");
     measure_keys(&cases, engines, rounds);
-    for (name, file) in [("xsmall", "model.gguf"), ("small", "model-small.gguf")] {
-        measure_model(&cases, engines, rounds, folder, name, file);
-    }
+    let models = [("xsmall", "model.gguf"), ("small", "model-small.gguf")];
+    let found = models.map(|(name, file)| {
+        let exists = folder.join(file).exists();
+        if exists {
+            measure_model(&cases, engines, rounds, folder, name, file);
+        } else {
+            println!("skipped {name}: {file} がない");
+        }
+        exists
+    });
+    assert!(found.contains(&true), "モデルがない");
     learn(engines);
 }

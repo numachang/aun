@@ -48,6 +48,8 @@ jobs:
     name: 変更前との比較
     runs-on: ubuntu-latest
     timeout-minutes: 40
+    outputs:
+      dictionary: ${{ steps.upload.outcome }}
     steps:
       # PRでは、PRをbaseにマージしたコミットを取り出す。1つ目の親が、変更前になる。
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -90,6 +92,18 @@ jobs:
           fi
           (cd before && ./target/release/aun prepare)
           ./target/release/aun prepare
+      - name: 辞書をBlood版のジョブに渡す
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dictionary
+          path: |
+            data/aun.dict
+            data/meanings.tsv
+            data/zenz/zenz-v3.1-xsmall-Q5_K_M.gguf
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 1
       - name: 比べる
         shell: bash
         run: sh scripts/compare.sh before . | tee -a "$GITHUB_STEP_SUMMARY"
@@ -103,3 +117,46 @@ jobs:
           same=
           if grep -qEx '出力の差: なし[[:space:]]*' <<<"$DESCRIPTION"; then same=--same; fi
           sh scripts/keystrokes.sh $same before . | tee -a "$GITHUB_STEP_SUMMARY"
+
+  blood:
+    name: Blood版
+    needs: compare
+    # 変更前との比較で差が出ても、辞書ができていれば確かめる。
+    if: ${{ !cancelled() && needs.compare.outputs.dictionary == 'success' }}
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      BLOOD_URL: https://github.com/anomalyco/blood/releases/download/v0.0.30/blood-0.0.30-windows-x86_64.zip
+      BLOOD_SHA256: cd2afe5aeeb4a63d72cf7800b27bb349a99b069ddbae7592852778dbf9fddbec
+      AUN_BLOOD_DIR: ${{ github.workspace }}\package
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Bloodを取得する
+        run: |
+          $zip = "$env:RUNNER_TEMP\blood.zip"
+          curl.exe -fsSL --retry 3 -o $zip $env:BLOOD_URL
+          if ($LASTEXITCODE) { throw 'Bloodを取得できません。' }
+          if ((Get-FileHash $zip).Hash -ne $env:BLOOD_SHA256) { throw 'Bloodのsha256が違います。' }
+          Expand-Archive $zip "$env:RUNNER_TEMP\blood"
+          "$env:RUNNER_TEMP\blood\bin" >> $env:GITHUB_PATH
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dictionary
+          path: data
+      - name: Bloodのビルドとテスト
+        run: |
+          New-Item -ItemType Directory $env:AUN_BLOOD_DIR | Out-Null
+          blood\build.ps1 $env:AUN_BLOOD_DIR -Native
+          Move-Item data\aun.dict, data\meanings.tsv $env:AUN_BLOOD_DIR
+          Move-Item data\zenz\zenz-v3.1-xsmall-Q5_K_M.gguf "$env:AUN_BLOOD_DIR\model.gguf"
+      - name: Rust版と照合する
+        run: cargo run --release --locked --features blood --example compare_blood -- $env:AUN_BLOOD_DIR 0
+      - name: TSF文書に入力する
+        run: |
+          foreach ($test in 'native_document', 'native_reactivate', 'native_popup', 'native_mode_button') {
+            cargo test --release --locked -p aun-windows --features blood --test tsf $test -- --ignored
+            if ($LASTEXITCODE) { throw $test }
+          }
