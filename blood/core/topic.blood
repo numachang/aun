@@ -1,0 +1,124 @@
+namespace aun
+
+@derive(Copy)
+priv struct Clue { v: u64, a: u64, b: u64, external: bool }
+priv fn vector(d: [u8], dict: Dict, s: [u8]) -> u64 {
+    let first = le(d,100)
+    let lo: u64 = 0
+    let hi = le(d,108) / 5
+    while lo < hi {
+        let m = (lo+hi)/2
+        let cmp = std.bytes.cmp(field(d,dict,first+5*m),s)
+        if cmp is .Equal { return le(d,116) + m*idx(d,le(d,20)+4) }
+        if cmp is .Less { lo = m+1 } else { hi = m }
+    }
+    0
+}
+priv fn signed_byte(c: u8) -> i32 {
+    if c < 128 { c.to_i32() } else { c.to_i32()-256 }
+}
+priv fn cosine(d: [u8], x: u64, y: u64) -> i32 {
+    let dot: i32 = 0
+    for i in 0..idx(d,le(d,20)+4) {
+        dot = dot + signed_byte(d[x+i])*signed_byte(d[y+i])
+    }
+    std.num.clamp((dot.to_i64()*1000/16129).to_i32(),-2000,2000)
+}
+priv fn next(s: [u8], at: u64) -> u64 {
+    let i = at+1
+    while i < s.len() && s[i] >= 128 && s[i] < 192 { i = i+1 }
+    i
+}
+priv fn hiragana(s: [u8]) -> bool {
+    let i: u64 = 0
+    while i < s.len() {
+        let j = next(s,i)
+        let c = s[i..j]
+        if !std.bytes.starts_with(c,"ー") && (before(c,"ぁ") || before("ゖ",c)) { return false }
+        i = j
+    }
+    true
+}
+priv fn clue(d: [u8], dict: Dict, s: [u8]) -> u64 {
+    if hiragana(s) { return 0 }
+    let meaningful = for c in std.text.from_utf8_lossy(s).chars() {
+        if std.text.is_alphabetic(c) && (c < 0x3041 || c > 0x3096) && c != 0x30fc { break true }
+    } else { false }
+    if !meaningful { return 0 }
+    let direct = vector(d,dict,s)
+    if direct != 0 { return direct }
+    for c in s {
+        if upper(c) { return vector(d,dict,std.text.ascii_lower_str(std.text.from_utf8_lossy(s))) }
+    }
+    0
+}
+priv fn context_clues(d: [u8], dict: Dict, ctx: [u8]) -> Vec<Clue> {
+    let clues = Vec.new<Clue>()
+    let start = ctx.len()
+    for _ in 0..200 {
+        if start == 0 { break }
+        start = start-1
+        while start > 0 && ctx[start] >= 128 && ctx[start] < 192 { start = start-1 }
+    }
+    while start < ctx.len() {
+        let end = next(ctx,start)
+        if letter(ctx[start]) {
+            while end < ctx.len() && letter(ctx[end]) { end = end+1 }
+        } else {
+            let check = start
+            for _ in 0..20 {
+                if check == ctx.len() { break }
+                check = next(ctx,check)
+                if vector(d,dict,ctx[start..check]) != 0 { end = check }
+            }
+        }
+        let v = clue(d,dict,ctx[start..end])
+        if v != 0 { clues.push(Clue { v, a:0, b:0, external:true }) }
+        start = end
+    }
+    clues
+}
+
+priv fn discount(d: [u8], dict: Dict, keys: [u8], ctx: [u8], chosen: Conversion, mut nodes: Vec<Vec<Word>>) -> bool {
+    let clues = context_clues(d,dict,ctx)
+    let boundaries = Vec.filled<u8>(keys.len()+1,0)
+    let skip = Vec.filled<u64>(keys.len()+1,keys.len()+1)
+    let b: u64 = 0
+    boundaries[0] = 1
+    for s in chosen.segments {
+        let a = b
+        b = b+s.keys.len()
+        let v = clue(d,dict,s.surface)
+        if v > 0 { clues.push(Clue { v, a, b, external:false }) }
+        else if s.surface.contains(" ") {
+            for part in s.surface.split(" ") {
+                let found = clue(d,dict,part)
+                if found != 0 { clues.push(Clue {v:found,a,b,external:false}) }
+            }
+        }
+        if hiragana(s.surface) { skip[b] = a }
+        boundaries[b] = 1
+    }
+    if clues.len() == 0 { return false }
+    let changed = false
+    for end in 1..nodes.len() {
+        if boundaries[end] == 0 { continue }
+        for w in mut nodes[end] {
+            if boundaries[w.start] == 0 || skip[end] == w.start { continue }
+            if !w.listed && w.kind != 'E' { continue }
+            let v = if w.recased { clue(d,dict,w.reading) } else { clue(d,dict,w.text) }
+            if v == 0 { continue }
+            let best: i32 = 300
+            for c in clues {
+                if !c.external {
+                    if !(c.b <= w.start || end <= c.a) || w.start > c.b+200 || c.a > end+200 { continue }
+                    if std.bytes.cmp(keys[c.a..c.b],keys[w.start..end]) is .Equal { continue }
+                }
+                let similarity = cosine(d,v,c.v)
+                if similarity > best { best = similarity }
+            }
+            if best > 300 { w.discount = w.discount+(best-300)*10; changed = true }
+        }
+    }
+    changed
+}

@@ -1,0 +1,42 @@
+namespace aun
+
+extern service ProcessRandom {
+    fn load(name:std.ffi.CStr,file:u64,flags:u32) -> u64 = "LoadLibraryExA"
+    fn release(handle:u64) -> i32 = "FreeLibrary"
+    fn symbol(module:u64,name:std.ffi.CStr) -> u64 = "GetProcAddress"
+    @indirect fn fill(f:u64,dst:u64,n:u64) -> i32
+}
+
+// Only linked into the x64 input DLL. Blood 0.0.30 calls this
+// symbol to seed std.hot. Accept only BCRYPT_USE_SYSTEM_PREFERRED_RNG
+// with no algorithm handle. Never produce a key on an unsupported request.
+priv const INVALID_PARAMETER:i32 = -1073741811
+priv const UNSUCCESSFUL:i32 = -1073741823
+
+@export("BCryptGenRandom") pub fn os_random(algorithm:u64,output:u64,n:u32,flags:u32) -> i32 {
+    provide { std.Unsafe, ProcessRandom } {
+        if algorithm != 0 || flags != 2 || output == 0 {return INVALID_PARAMETER}
+        // LOAD_LIBRARY_SEARCH_SYSTEM32. Keep a reference while calling the function.
+        let module = ProcessRandom.load(c"bcryptprimitives.dll",0,0x800)
+        if module == 0 {return UNSUCCESSFUL}
+        defer {let _ = ProcessRandom.release(module)}
+        let f = ProcessRandom.symbol(module,c"ProcessPrng")
+        if f == 0 || ProcessRandom.fill(f,output,n.to_u64()) == 0 {return UNSUCCESSFUL}
+        0
+    }
+}
+
+test "unsupported random requests fail and the runtime can create an opaque handle" {
+    assert os_random(0,0,8,2) == INVALID_PARAMETER
+    provide {std.Unsafe,WinTsf} {
+        let buffer = WinTsf.alloc(WinTsf.heap(),8,8)
+        assert buffer != 0
+        defer tsf_free(buffer)
+        assert os_random(1,buffer,8,2) == INVALID_PARAMETER
+        assert os_random(0,buffer,8,0) == INVALID_PARAMETER
+        assert os_random(0,buffer,8,2) == 0
+    }
+    let .Ok(handle) = std.hot.try_box_new(42u64) else {assert false;return}
+    let .Some(value) = std.hot.try_box_into_inner<u64>(handle) else {assert false;return}
+    assert value == 42
+}

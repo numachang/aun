@@ -49,6 +49,11 @@ struct Close {
 }
 
 impl Comparison {
+    #[cfg(feature = "blood")]
+    pub(crate) fn len(&self) -> usize {
+        self.candidates.len()
+    }
+
     /// 候補のない比較。[`Rescorer::compare`]に渡すと、直前の文章の分の計算だけを済ませ、次の比較が速くなる。
     pub fn without_candidates(context: &str) -> Self {
         Self {

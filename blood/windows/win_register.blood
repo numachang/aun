@@ -1,0 +1,102 @@
+namespace aun
+
+// Same CLSID and profile as windows/entry. Only the 64-bit DLL owns the profile.
+extern service Registration {
+    fn make(root:u64, @ptr name:[u16], reserved:u32, cls:u64, options:u32, rights:u32, security:u64, mut key:u64, disposition:u64) -> i32 = "RegCreateKeyExW"
+    fn set(key:u64, @ptr name:[u16], reserved:u32, kind:u32, @ptr data:[u16], size:u32) -> i32 = "RegSetValueExW"
+    fn close(key:u64) -> i32 = "RegCloseKey"
+    fn erase(root:u64, @ptr name:[u16]) -> i32 = "RegDeleteTreeW"
+    @indirect fn category(fp:u64, obj:u64, cls:TsfId, category:TsfId, item:TsfId) -> i32
+    @indirect fn register(fp:u64, obj:u64, cls:TsfId, lang:u16, profile:TsfId, @ptr name:[u16], n:u32, @ptr path:[u16], size:u32, icon:u32, hkl:u64, layout:u32, enabled:i32, flags:u32) -> i32
+    @indirect fn unregister(fp:u64, obj:u64, cls:TsfId, lang:u16, profile:TsfId, flags:u32) -> i32
+    @indirect fn remove(fp:u64, obj:u64, cls:TsfId) -> i32
+    @indirect fn lookup(fp:u64, obj:u64, kind:u32, lang:u16, cls:TsfId, profile:TsfId, hkl:u64, @ptr mut result:[u64]) -> i32
+}
+
+priv const REG_CLASS:str = "SOFTWARE\\Classes\\CLSID\\{3E3C8AE6-DD5D-4203-8D95-453A4C290EA2}"
+priv const REG_HKLM:u64 = 0xffffffff80000002
+priv const REG_FAIL:i32 = -2147467259
+
+priv fn reg_set(sub:str, name:str, value:str) -> bool needs {Registration} {
+    let key:u64 = 0
+    let path = REG_CLASS.clone()
+    path.push(sub)
+    if Registration.make(REG_HKLM,std.sys.utf8_to_utf16_nul(path),0,0,0,2,0,mut key,0) != 0 { return false }
+    let data = std.sys.utf8_to_utf16_nul(value)
+    let code = Registration.set(key,std.sys.utf8_to_utf16_nul(name),0,1,data,data.len().to_u32()*2)
+    let _ = Registration.close(key)
+    code == 0
+}
+
+priv fn reg_categories(add:bool) -> bool needs {Registration,WinTsf,std.Unsafe} {
+    let mgr:u64 = 0
+    let cls = TsfId {lo:0x4b41438da4b544a1,hi:0xc7d6e22395862593}
+    let iid = TsfId {lo:0x4905f69dc3acefb5,hi:0x30e84bcfadfc8f93}
+    if WinTsf.create(cls,0,1,iid,mut mgr) < 0 { return false }
+    let categories = [
+        TsfId {lo:0x4784b2f034745c63,hi:0x311a70c8125e678b},
+        TsfId {lo:0x40f71647046b8c80,hi:0x1bbcaa813bb9219b},
+        TsfId {lo:0x46cd560b13a016df,hi:0x5de3e0f13a4c7a94},
+        TsfId {lo:0x4bc17bab25504fb4,hi:0xf50e0f8981cf699c},
+        TsfId {lo:0x11d71f5e49d2f9cf,hi:0x5c43845b0600d3a6},
+        TsfId {lo:0x11d74a87ccf05dd7,hi:0x5c43845b0600e2a6}
+    ]
+    let ok = true
+    for cat in categories {
+        let slot = tsf_slot(mgr,if add {3} else {4})
+        if Registration.category(slot,mgr,TSF_SELF,cat,TSF_SELF) < 0 && add { ok = false }
+    }
+    tsf_release(mgr)
+    ok
+}
+
+priv fn reg_profile(add:bool, path:str) -> bool needs {Registration,WinTsf,std.Unsafe} {
+    let mgr:u64 = 0
+    let cls = TsfId {lo:0x4884f45633c53a50,hi:0xedcf3e64fd8549b0}
+    let iid = TsfId {lo:0x11d80f2871c6e74c,hi:0x5c43845b06002aa8}
+    let profile = TsfId {lo:0x4c9758030820f844,hi:0xc4777f9db4dd24b8}
+    if WinTsf.create(cls,0,1,iid,mut mgr) < 0 { return false }
+    let ok = false
+    if add {
+        let icon = std.sys.utf8_to_utf16_nul(path)
+        ok = Registration.register(tsf_slot(mgr,8),mgr,TSF_SELF,0x411,profile,
+            std.sys.utf8_to_utf16_nul("aun"),3,icon,icon.len().to_u32()-1,0,0,0,1,0) >= 0
+    } else {
+        let _ = Registration.unregister(tsf_slot(mgr,9),mgr,TSF_SELF,0x411,profile,0)
+        let legacy = tsf_get(mgr,TsfId {lo:0x4ee678421f02b6c5,hi:0xca953a18249a0b8a})
+        if legacy != 0 {
+            let _ = Registration.remove(tsf_slot(legacy,4),legacy,TSF_SELF)
+            tsf_release(legacy)
+        }
+        let result = Vec.filled<u64>(32,0)
+        ok = Registration.lookup(tsf_slot(mgr,5),mgr,1,0x411,TSF_SELF,profile,0,mut result) < 0
+    }
+    tsf_release(mgr)
+    ok
+}
+
+priv fn unregister_all() -> i32 needs {Registration,WinTsf,std.Unsafe} {
+    let categories = reg_categories(false)
+    let profile = reg_profile(false,"")
+    let code = Registration.erase(REG_HKLM,std.sys.utf8_to_utf16_nul(REG_CLASS))
+    if categories && profile && (code == 0 || code == 2) { 0 } else { REG_FAIL }
+}
+
+@export("DllUnregisterServer") pub fn unregister_server() -> i32 {
+    provide {Registration,WinTsf,WinHost,std.Unsafe} {
+        if module_file().is_empty() { return REG_FAIL }
+        unregister_all()
+    }
+}
+
+@export("DllRegisterServer") pub fn register_server() -> i32 {
+    provide {Registration,WinTsf,WinHost,std.Unsafe} {
+        let file = module_file()
+        if file.is_empty() { return REG_FAIL }
+        if reg_set("","","aun") && reg_set("\\InprocServer32","",file)
+            && reg_set("\\InprocServer32","ThreadingModel","Apartment")
+            && reg_profile(true,file) && reg_categories(true) { return 0 }
+        let _ = unregister_all()
+        REG_FAIL
+    }
+}

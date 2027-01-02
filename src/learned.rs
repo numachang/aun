@@ -163,6 +163,40 @@ impl Lesson {
 }
 
 impl Learned {
+    #[cfg(feature = "blood")]
+    pub(crate) fn preferences(&self) -> Vec<serde_json::Value> {
+        let mut records = Vec::new();
+        for (kind, words) in [
+            (Kind::Japanese, &self.japanese),
+            (Kind::English, &self.english),
+        ] {
+            for (reading, choices) in words {
+                let mut push = |site: &str, before: &str, after: &str, surface: &str, count: u8| {
+                    records.push(serde_json::json!({
+                        "kind": kind, "reading": reading, "surface": surface,
+                        "site":site, "before":before, "after":after, "count":count
+                    }));
+                };
+                if choices.streak > 0 {
+                    push("", "", "", &choices.latest, choices.streak);
+                }
+                for (site, surface) in &choices.sites {
+                    match site {
+                        Site::After(a) => push("after", a, "", surface, 0),
+                        Site::Before(b) => push("before", "", b, surface, 0),
+                        Site::Between(a, b) => push("between", a, b, surface, 0),
+                    }
+                }
+            }
+        }
+        for (reading, symbol) in &self.symbols {
+            records.push(serde_json::json!({
+                "kind":"symbol","reading":reading,"surface":symbol.latest,
+                "site":"","before":"","after":"","count":symbol.streak
+            }));
+        }
+        records
+    }
     pub(crate) fn has_symbol(&self, reading: &str, symbol: &str) -> bool {
         self.symbols
             .get(reading)

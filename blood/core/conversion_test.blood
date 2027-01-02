@@ -1,0 +1,67 @@
+namespace aun
+
+test "wall splits a number and adjacent English words" {
+    let empty = Vec.filled<u8>(212,0)
+    let recent = Recent {}
+    for keys in ["QQQQ","1234"] {
+        let one = conversions_cached(empty,keys,"",[],[],false,mut recent)
+        assert one[0].segments.len() == 1
+        let split = conversions_cached(empty,keys,"",[Fixed {start:0,end:2,words:[]}],[],true,mut recent)
+        assert split.len() == 1
+        assert split[0].segments.len() == 2
+        assert split[0].segments[0].keys.len() == 2
+        assert conversion_text(split[0]) == keys
+    }
+}
+
+test "fixed segments keep readings and spellings outside the dictionary" {
+    let empty = Vec.filled<u8>(212,0)
+    let fixed = Fixed { start:0, end:7, words:[
+        Segment { keys:"hashi", reading:"はし", surface:"ハシ", kind:"japanese" },
+        Segment { keys:"wo", reading:"wo", surface:"wo", kind:"english" }
+    ] }
+    let all = conversions(empty,"hashiwo.","",[fixed],[],true)
+    assert all.len() == 1
+    assert conversion_text(all[0]) == "ハシwo。"
+    assert all[0].segments[0].reading == "はし"
+}
+
+test "site choice supersedes a learned spelling for the same reading" {
+    let empty = Vec.filled<u8>(212,0)
+    let global = Preference {kind:"japanese",reading:"こうえん",surface:"公園",discount:4000}
+    let local = Preference {kind:"japanese",reading:"こうえん",surface:"講演",discount:10000,site:"after",before:"X"}
+    let prefs: Vec<Preference> = [global,local]
+    let recent = Recent {}
+    for keys in ["kouen","Xkouen","kouenn"] {
+        let all = conversions_cached(empty,keys,"",[],prefs,true,mut recent)
+        assert conversion_text(all[0]) == (if keys == "Xkouen" { "X講演" } else { "公園" })
+        for c in all {
+            assert !(conversion_text(c).contains(if keys == "Xkouen" { "公園" } else { "講演" }))
+        }
+    }
+}
+
+test "matching brackets respect context and arrows stay ASCII" {
+    let empty = Vec.filled<u8>(212,0)
+    let cases = [("[ok]","文 ","「ok」"),(")","文（abc","）"),("->","文","->"),("!","文","！")]
+    for c in cases {
+        let best = conversions(empty,c.0,c.1,[],[],false)
+        assert conversion_text(best[0]) == c.2
+    }
+}
+
+test "a single character choice applies only to a selected content word" {
+    let p = Preference {kind:"japanese", reading:"ご", surface:"後", site:"after", before:"x", discount:10000}
+    let word = Segment {keys:"go",reading:"ご",surface:"語",kind:"japanese"}
+    let first = Conversion {cost:0, segments:[
+        Segment {keys:"x",reading:"x",surface:"x",kind:"english"}, word
+    ]}
+    let nodes: Vec<Vec<Word>> = [[],[],[],[
+        Word {start:1,left:1,right:1,cost:1,kind:'J',reading:"ご",text:"後"}
+    ]]
+    first.segments[1].surface = "ご"
+    assert !favor_single("xgo",first,[p.clone()],mut nodes)
+    first.segments[1].surface = "語"
+    assert favor_single("xgo",first,[p],mut nodes)
+    assert nodes[3][0].discount == 10000
+}

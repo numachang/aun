@@ -1,0 +1,147 @@
+namespace aun
+
+@derive(std.Json)
+pub struct LessonWord { kind: str, reading: str, surface: str }
+
+@derive(std.Json)
+pub struct LessonSite {
+    @std.Json(omit_empty) after: str = ""
+    @std.Json(omit_empty) before: str = ""
+    @std.Json(omit_empty) between: Vec<str> = []
+}
+
+@derive(std.Json)
+pub struct LessonChange { word: LessonWord, sites: Vec<LessonSite> }
+
+@derive(std.Json)
+pub struct Lesson {
+    @std.Json(omit_empty) learn: Option<LessonChange> = .None
+    @std.Json(omit_empty) symbol: Option<LessonWord> = .None
+    @std.Json(omit_empty) forget: Option<LessonWord> = .None
+}
+
+test "lesson wire format" {
+    let word = LessonWord { kind: "japanese", reading: "こうえん", surface: "講演" }
+    let lesson = Lesson { learn: .Some(LessonChange {word, sites: [LessonSite {after: "kyoujuno"}]}) }
+    assert std.json.encode(lesson) == r#"{"learn":{"word":{"kind":"japanese","reading":"こうえん","surface":"講演"},"sites":[{"after":"kyoujuno"}]}}"#
+}
+
+priv fn lesson_word(word: Segment) -> LessonWord {
+    LessonWord {kind: word.kind.clone(), reading: word.reading.clone(), surface: word.surface.clone()}
+}
+
+priv fn learnable(word: LessonWord) -> bool {
+    if word.kind != "japanese" && word.kind != "english" { return false }
+    let size = std.text.char_count(word.reading)
+    if size == 0 || size > 16 || word.surface.is_empty() { return false }
+    for c in word.reading.chars() { if !std.text.is_alphabetic(c) { return false } }
+    let all_kana = true
+    for c in word.surface.chars() {
+        if !std.text.is_alphabetic(c) { return false }
+        if !((c >= 0x3041 && c <= 0x3096) || (c >= 0x30a1 && c <= 0x30fa) || c == 0x30fc) {
+            all_kana = false
+        }
+    }
+    size != 1 || (word.kind == "japanese" && !all_kana)
+}
+
+priv fn lesson_content(word: Segment) -> bool {
+    (word.kind == "japanese" || word.kind == "english") && !hiragana(word.surface)
+}
+
+// Preserve the closest content word and intervening particles on either side.
+priv fn lesson_sites(words: Vec<Segment>, first: u64, last: u64) -> Vec<LessonSite> {
+    let sites = Vec.new<LessonSite>()
+    let left = first
+    while left > 0 && !lesson_content(words[left-1]) { left = left-1 }
+    let right = last
+    while right < words.len() && !lesson_content(words[right]) { right = right+1 }
+    let before = ""
+    let after = ""
+    let start = if left == 0 { left } else { left-1 }
+    let end = if right == words.len() { right } else { right+1 }
+    for i in start..first { before.push(words[i].keys) }
+    for i in last..end { after.push(words[i].keys) }
+    if left == 0 && right == words.len() {
+        if before.len()+after.len() <= 24 { sites.push(LessonSite {between: [before, after]}) }
+    } else {
+        if left > 0 && before.len() <= 24 { sites.push(LessonSite {after: before}) }
+        if right < words.len() && after.len() <= 24 { sites.push(LessonSite {before: after}) }
+    }
+    sites
+}
+
+priv fn forget_replaced(mut lessons: Vec<Lesson>, prefs: Vec<Preference>, old: Vec<Segment>,
+                        start: u64, end: u64, chosen: LessonWord) {
+    let at: u64 = 0
+    for w in old {
+        if at >= end { break }
+        at = at+w.keys.len()
+        if at <= start || (w.kind == chosen.kind && w.reading == chosen.reading) { continue }
+        for p in prefs {
+            if w.kind == p.kind && w.reading == p.reading && w.surface == p.surface {
+                let word = lesson_word(w)
+                if learnable(word) { lessons.push(Lesson {forget: .Some(word)}) }
+                break
+            }
+        }
+    }
+}
+
+priv fn session_lessons(d: [u8], prefs: Vec<Preference>, words: Vec<Segment>,
+                        old: Vec<Segment>, fixed: Vec<Fixed>) -> Vec<Lesson> {
+    let lessons = Vec.new<Lesson>()
+    let offsets: Vec<u64> = [0]
+    let unchanged = Vec.new<bool>()
+    let j: u64 = 0
+    let at: u64 = 0
+    for w in words {
+        let start = offsets[offsets.len()-1]
+        while j < old.len() && at < start {
+            at = at+old[j].keys.len()
+            j = j+1
+        }
+        unchanged.push(j < old.len() && at == start && same_word(w, old[j]))
+        offsets.push(start+w.keys.len())
+    }
+    for f in fixed {
+        let first: u64 = 0
+        while first < words.len() && offsets[first] < f.start { first = first+1 }
+        let last = first
+        let changed = false
+        while last < words.len() && offsets[last+1] <= f.end {
+            if !unchanged[last] { changed = true }
+            last = last+1
+        }
+        if !changed { continue }
+        while unchanged[first] && hiragana(words[first].surface) { first = first+1 }
+        while unchanged[last-1] && hiragana(words[last-1].surface) { last = last-1 }
+        let word = lesson_word(words[first])
+        if first+1 == last && word.kind == "japanese" && symbols(d, word.reading).contains(word.surface) {
+            lessons.push(Lesson {symbol: .Some(word)})
+            continue
+        }
+        let uniform = for i in first+1..last {
+            if words[i].kind != word.kind { break false }
+            word.reading.push(words[i].reading)
+            word.surface.push(words[i].surface)
+        } else { true }
+        if !uniform || !learnable(word) { continue }
+        forget_replaced(mut lessons, prefs, old, offsets[first], offsets[last], word)
+        let sites = lesson_sites(words, first, last)
+        lessons.push(Lesson {learn: .Some(LessonChange {word, sites})})
+    }
+    lessons
+}
+
+test "choosing an English name replaces learned kana and ignores unchanged particles" {
+    let before = Segment {kind: "japanese", keys: "kyou", reading: "きょう", surface: "今日"}
+    let de = Segment {kind: "japanese", keys: "de", reading: "で", surface: "で"}
+    let after = Segment {kind: "japanese", keys: "asobu", reading: "あそぶ", surface: "遊ぶ"}
+    let old = Segment {kind: "japanese", keys: "make", reading: "まけ", surface: "負け"}
+    let prefs: Vec<Preference> = [Preference {kind: "japanese", reading: "まけ", surface: "負け", discount: 1000}]
+    let original: Vec<Segment> = [before.clone(), old, de.clone(), after.clone()]
+    let changed: Vec<Segment> = [before, session_english("make", "Make"), de, after]
+    let lessons = session_lessons("", prefs, changed, original, [Fixed {start: 4, end: 10, words: []}])
+    assert std.json.encode(lessons) == r#"[{"forget":{"kind":"japanese","reading":"まけ","surface":"負け"}},{"learn":{"word":{"kind":"english","reading":"make","surface":"Make"},"sites":[{"after":"kyou"},{"before":"deasobu"}]}}]"#
+}

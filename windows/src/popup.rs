@@ -303,8 +303,21 @@ impl Contents {
 }
 
 fn set_window_attribute<T>(window: HWND, name: DWMWINDOWATTRIBUTE, value: T) -> Result<()> {
+    type Set =
+        unsafe extern "system" fn(HWND, u32, *const std::ffi::c_void, u32) -> windows_core::HRESULT;
+    static SET: OnceLock<Option<Set>> = OnceLock::new();
+    let set = SET
+        .get_or_init(|| {
+            let address = crate::system_proc("dwmapi.dll", c"DwmSetWindowAttribute")?;
+            // SAFETY: Set は DwmSetWindowAttribute の型と一致する。
+            Some(unsafe {
+                std::mem::transmute::<unsafe extern "system" fn() -> isize, Set>(address)
+            })
+        })
+        .ok_or(E_FAIL)?;
     let size = size_of::<T>() as u32;
-    unsafe { DwmSetWindowAttribute(window, name, ptr::from_ref(&value).cast(), size) }
+    // SAFETY: value のアドレスと実際のサイズを渡す。
+    unsafe { set(window, name.0 as u32, ptr::from_ref(&value).cast(), size).ok() }
 }
 
 fn scale(length: i32, dpi: u32) -> i32 {

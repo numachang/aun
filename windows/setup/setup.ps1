@@ -55,6 +55,7 @@ $Architectures = @(
 $ServiceName = 'aun_windows.dll'
 $ModelName = 'aun_model.exe'
 $Placed = $Architectures.Entry + $ServiceName + 'aun_windows32.dll' + 'aun.dict' + 'meanings.tsv' + $ModelName + 'model.gguf' + 'model-small.gguf' + 'licenses'
+$Placed += 'aun_core.exe', 'aun_score.exe', 'vcruntime140.dll'
 $ModelTask = 'aun-model'
 $UserTask = 'aun-user'
 # 解除したときに使用中だったものの置き場所。
@@ -274,12 +275,15 @@ function Invoke-ForSignedInUser([string]$Name) {
 
 function Register-Aun {
     $service = Install-Folder $ServiceName
-    $folder = Install-Folder $Architectures[0].Entry
+    $folder = Install-Folder $Architectures[1].Entry
     Set-CurrentVersion (Split-Path -Leaf $service)
     $isFirst = $true
     $isChanged = $false
     foreach ($architecture in $Architectures) {
         $entry = Join-Path $folder $architecture.Entry
+        if ($service -like '*-native' -and $architecture.Entry -eq 'aun_entry.dll') {
+            $entry = Join-Path $service $ServiceName
+        }
         $registered = Get-RegisteredDll $architecture
         if ($registered) {
             $isFirst = $false

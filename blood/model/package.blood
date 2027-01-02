@@ -1,0 +1,43 @@
+Package {
+    name: "model"
+    version: "0.1.0"
+    entry: "model.main"
+    ffi: Ffi {
+        symbols: [
+            "GetCurrentProcess"
+            "GetCurrentProcessId"
+            "ProcessIdToSessionId"
+            "SetPriorityClass"
+            "OpenProcessToken"
+            "GetTokenInformation"
+            "ConvertSidToStringSidW"
+            "lstrcpynW"
+            "ConvertStringSecurityDescriptorToSecurityDescriptorW"
+            "LocalFree"
+            "LocalAlloc"
+            "CloseHandle"
+            "memcpy"
+            "memmove"
+            "CreateNamedPipeW"
+            "ConnectNamedPipe"
+            "DisconnectNamedPipe"
+            "CreateIoCompletionPort"
+            "PostQueuedCompletionStatus"
+            "GetQueuedCompletionStatus"
+            "GetLastError"
+            "ReadFile"
+            "WriteFile"
+            "RegGetValueW"
+            "GetModuleFileNameW"
+            "WideCharToMultiByte"
+            "MultiByteToWideChar"
+            "GetEnvironmentVariableW"
+            "SetEnvironmentVariableW"
+            "CreateDirectoryW"
+            "CreateFileW"
+            "SetFilePointerEx"
+            "symbol"
+        ]
+        windows: Link { libs: ["advapi32","kernel32"], ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
+    }
+}

@@ -133,6 +133,34 @@ PRと`main`では、GitHub Actions（[ci.yml](../.github/workflows/ci.yml)）が
 
 モデルは、軽いxsmallで測ります。応答時間は`aun bench`で測ります。公開の文例を1打鍵ずつ打ち、キーを処理する時間をマイクロ秒で出します。画面に描く時間は含みません。手元で比べるときは、`scripts/compare.sh <変更前のフォルダー> <変更後のフォルダー>`を使います。
 
+### Windowsの入力速度を比べる
+
+Windows版の速度を評価するときは、実際のTSF文書で次の4項目の**中央値とp95**を比べます。起動だけが速くなっても、打鍵や確定が遅くなっていないか確認します。CIで行う変換コアの比較とは別に、標準のsmallモデルを動かして実行します。
+
+| 主な指標 | 集計名 | 測る区間 |
+| --- | --- | --- |
+| 起動 | `startup` | 新しいプロセスで入力DLLの読み込み開始から「k」が文書に入るまで |
+| 連続打鍵 | `continuous` | 文の2文字目以降の1打鍵ごとの処理 |
+| 即時変換 | `space` | 最後の文字の直後にSpaceを押して候補を開く処理 |
+| 即時確定 | `enter` | 候補を開かず最後の文字の直後にEnterで確定する処理 |
+
+1. ホストで `cargo test --release -p aun-windows --features blood --test tsf --no-run` を実行します。出力された試験用exeを `tsf.exe` としてWindowsサンドボックスにコピーします。
+2. [比較スクリプト](../eval/tsf.ps1)と、辞書とモデルを含む各パッケージの版別フォルダーもゲストのローカルディスクにコピーします。次の例ではフォルダー名を `rust`、`before`、`after` とします。通常版とパイプが共通なので、aunが動いていない専用ゲスト内で実行します。登録は不要です。
+
+```powershell
+.\tsf.ps1 -TestExe .\tsf.exe -Folders .\rust,.\before,.\after -OutputDir .\logs
+```
+
+3. 新しく作られた `logs` をホストに戻し、リポジトリのルートで集計します。
+
+```powershell
+python eval/tsf.py logs rust before after
+```
+
+既定は順序を入れ替えて6周です。周数を変える場合は両方に同じ値を `-Rounds` と `--rounds` で指定します。各版の常駐モデルを順に起動し、各周の前後にモデルの回答が反映されるか確認します。初回の文例を予熱に使います。途中の表示や確定した文章が異なる場合や、測定が欠けた場合は集計を中止します。
+
+[集計結果](../eval/model-wait.md)には件数、中央値、p95、最大値、周別中央値の範囲がミリ秒単位で出ます。p95は全試行を速い順に並べて件数の95%を切り上げた順位です。候補表示後の確定は `confirm`、入力から200 ms待った場合は `space_200` と `enter_200` です。ファイルキャッシュが冷えた起動は[別に測ります](../eval/fast-load.md#標準化後の初回読み込み)。
+
 ### 打鍵ごとの出力を比べる
 
 正解数の合計が同じでも、1文ごとの結果や候補の順は変わっていることがあります。次のコマンドは、変更前と変更後に同じ操作をし、1打鍵ごとの表示、候補、文節と読み、コスト、確定文、学習、モデルに渡す候補などを比べます。
@@ -196,6 +224,76 @@ Mozcにない人名と固有名詞は、次の2つ（どちらもApache-2.0）�
 小型AIモデルのプログラム（`aun_model.exe`）も、一緒に`target/release/`にできます。同じフォルダーの`model-small.gguf`（small）を読み、終わらせるまで動き続けます。`model.gguf`（xsmall）は、[選んだとき](windows-trial.md#モデルを選ぶ)だけ使います。
 
 Visual C++のランタイムが入っていないPCでも読み込めるように、ランタイムをDLLに含めます（[.cargo/config.toml](../.cargo/config.toml)の`crt-static`）。環境変数`RUSTFLAGS`を使うとこの設定が無視され、DLLのビルドが止まります。
+
+### Blood版を試す
+
+Windows x64で、[辞書とデータ](#辞書とデータ)の手順を済ませます。試験にはAVX2対応のPC、Visual Studio 2022のC++開発ツール、Clang 22.1.6と[Blood 0.0.30](https://github.com/anomalyco/blood/releases/tag/v0.0.30)のWindows x86_64版を使いました。Bloodはライセンスを含めて展開し、`bin` とLLVMの `bin` を `PATH` に加えます。
+
+#### 64ビットの入力サービスと常駐モデルをBloodで動かす
+
+リポジトリのルートで実行します。ビルド時に変換コア、推論、Windows用DLLのテストも走ります。通常のRust版は従来どおり引数なしで作れます。
+
+```powershell
+.\windows\setup\package.ps1 -Native
+$env:AUN_BLOOD_DIR = (Get-ChildItem target\aun-native-trial\package\aun -Directory -Filter '*-native').FullName
+```
+
+試すときは `target\aun-native-trial\aun.wsb` を開きます。通常版と登録先が共通なので、ホストでは登録せず、Windowsサンドボックスの中でだけ登録、入力、解除を確かめます。
+
+AVX-512 VNNI対応のPCでは、次の手順で[推論を高速化した版](../eval/performance.md)も作れます。出力先は `target\aun-vnni-trial` です。`aun_model.exe` だけに `BLOOD_CPU=native` を指定するので、ビルドしたPCと同じ命令を使える環境で試してください。実行時にAVX2版へ切り替わる機能はありません。
+
+```powershell
+.\windows\setup\package.ps1 -Native -Vnni
+$env:AUN_BLOOD_DIR = (Get-ChildItem target\aun-vnni-trial\package\aun -Directory -Filter '*-native').FullName
+```
+
+どちらの `-Native` も[高速読み込み（FastLoad）](../eval/fast-load.md)が標準です。以前の `-FastLoad` は外してください。ビルド時にLLVMの `llvm-readobj` で64ビット入力DLLの依存関係を検査します。Blood 0.0.30の `std.hot` に合わせた[乱数取得処理](../blood/windows/win_random.blood)を含むため、Bloodを更新したときは呼び出しの引数とエラー時の挙動を確認してください。
+
+ホストでは登録せずに[一打目と推論の速度比較](../eval/first-key.md)ができます。TSFの試験は専用の非表示デスクトップで動きます。モデルを起動せず、学習記録のない環境で行います。各コマンドは別のプロセスで実行します。
+
+```powershell
+cargo test --release -p aun-windows --features blood --test tsf native_document -- --ignored
+cargo test --release -p aun-windows --features blood --test tsf native_reactivate -- --ignored
+cargo test --release -p aun-windows --features blood --test tsf native_timing -- --ignored --nocapture
+cargo test --release -p aun-windows --features blood --test tsf native_continuous -- --ignored --nocapture
+cargo test --release -p aun-windows --features blood --test tsf native_daily -- --ignored --nocapture
+cargo test --release -p aun-windows --features blood --test tsf native_fresh -- --ignored --nocapture
+cargo run --release --locked --features blood --example compare_blood -- $env:AUN_BLOOD_DIR 6
+```
+
+`native_fresh` は同じ手順で通常版や比較版の版別フォルダーも指定できます。1回ごとに新しいプロセスで実行します。`fresh_us` はクラス取得まで、サービス作成と有効化、一打目、合計の順です。`setup_us` は最初の2区間をDLL読み込み、クラス取得、サービス作成、有効化に分けた値です。どちらも単位はマイクロ秒です。
+
+`native_fresh` の `module` 行には、対象DLLが測定開始前と一打目の完了時点で読み込まれていたかが順に出ます。比較時は、試験プログラムが対象DLLを先に読み込んでいないかも確認します。
+
+`native_model` は、同じフォルダーの `aun_model.exe` が標準のsmallで動いているときに限り実行します。登録した通常版とパイプ名が共通なので、専用のゲスト内で実行してください。
+
+`native_timing` は1文ごとに入力サービスを有効化し、`native_continuous` は同じサービスに12文続けて入力します。`AUN_PREVIOUS_DIR` に変更前の64ビットBlood版の版別フォルダーを絶対パスで指定すると、比較対象を子プロセス版から変更前のDLLに切り替えられます。
+
+高速化前の `aun_model.exe` または `aun_score.exe` を保存してあれば、環境変数 `AUN_PREVIOUS_SCORE` にそのフルパスを設定して `compare_blood` を実行すると3版を比較できます。現在のソースで `-Blood` を作り直すと採点だけは新しい実装になります。
+
+#### 変換と採点を別プロセスで動かす比較版
+
+1. リポジトリのルートからPowerShellで試用版を作ります。Bloodのテストが通ると、実行ファイルと再配布用の `vcruntime140.dll` がパッケージに入ります。
+
+   ```powershell
+   .\windows\setup\package.ps1 -Blood
+   ```
+
+2. Windowsサンドボックスで試すには、`target\aun-blood-trial\aun.wsb` を開きます。ホストには登録しません。
+
+3. ホストで[公開文例の照合と速度比較](../eval/blood.md)を実行します。最後の `6` を `0` にすると、照合とウォームアップだけを行います。計測中はパッケージを作り直さないでください。
+
+   ```powershell
+   $env:AUN_BLOOD_DIR = (Get-ChildItem target\aun-blood-trial\package\aun -Directory -Filter '*-blood').FullName
+   cargo run --release --locked --features blood --example compare_blood -- $env:AUN_BLOOD_DIR 6
+   ```
+
+4. 画面に出ないTSF文書で、実辞書を使って「公園」を「講演」に変更し、確定まで確かめます。
+
+   ```powershell
+   cargo test -p aun-windows --features blood --test tsf blood_commits -- --ignored
+   cargo test -p aun-windows --target i686-pc-windows-msvc --features blood --test tsf blood_commits -- --ignored
+   ```
 
 ### 32ビットのDLL
 

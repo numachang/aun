@@ -1,0 +1,112 @@
+namespace aun
+
+priv fn session_read(keys: str) -> str {
+    let out = std.bytes.Bytes.new()
+    read(keys, mut out)
+    std.text.from_utf8_lossy(out.view_of()[1..])
+}
+
+priv fn session_reading(word: Segment) -> str {
+    if word.kind == "japanese" { word.reading.clone() } else { session_read(word.keys) }
+}
+
+@derive(Copy)
+priv struct Syllable { end: u64, read: u64, prev: u64, index: u64 }
+
+// A reading can choose a different split of "nn" than the greedy reader.
+priv fn syllables(keys: [u8], reading: [u8]) -> Vec<Syllable> {
+    let paths = Vec.new<Vec<Syllable>>()
+    for i in 0..keys.len()+1 { paths.push(Vec.new<Syllable>()) }
+    paths[0].push(Syllable {end: 0, read: 0, prev: 0, index: 0})
+    for i in 0..keys.len() {
+        if paths[i].is_empty() { continue }
+        let options = kana(keys[i..])
+        for j in 0..paths[i].len() {
+            let at = paths[i][j].read
+            for k in options {
+                if !std.bytes.starts_with(reading[at..], k.text) { continue }
+                let end = i+k.width
+                let n = at+k.text.len()
+                let known = for p in paths[end] { if p.read == n { break true } } else { false }
+                if !known { paths[end].push(Syllable {end, read: n, prev: i, index: j}) }
+            }
+        }
+    }
+    let result = Vec.new<Syllable>()
+    for p in paths[keys.len()] {
+        if p.read == reading.len() {
+            let cur = p
+            while cur.end > 0 {
+                result.push(cur)
+                cur = paths[cur.prev][cur.index]
+            }
+            break
+        }
+    }
+    result
+}
+
+priv fn keep_tsu(keys: str, reading: str) -> str {
+    let tail = ""
+    let n = reading.len()
+    let k = keys.len()
+    while k > 0 && n >= 3 && reading[..n].ends_with("っ") {
+        if tail.is_empty() && !syllables(keys, reading).is_empty() { break }
+        k = k-1
+        n = n-3
+        tail.push("xtu")
+        let spelled = keys[..k].clone()
+        spelled.push(tail)
+        if !syllables(spelled, reading).is_empty() { return spelled }
+    }
+    keys.clone()
+}
+
+priv fn session_pop(text: str) -> str {
+    if text.is_empty() { return "" }
+    text[..text.floor_char_boundary(text.len()-1)].clone()
+}
+
+priv fn erase_last(mut word: Segment) -> bool {
+    if word.kind == "japanese" {
+        let ends = syllables(word.keys, word.reading)
+        if ends.is_empty() { return false }
+        let form = if session_form(word.reading, "Katakana") == word.surface { "Katakana" } else { "Hiragana" }
+        let n: u64 = if ends.len() == 1 { 0 } else { ends[1].read }
+        word.reading = word.reading[..n].clone()
+        word.keys = keep_tsu(word.keys[..ends[0].prev].clone(), word.reading)
+        word.surface = session_form(word.reading, form)
+    } else {
+        let as_shown = word.kind == "english" && std.text.char_count(word.surface) == word.keys.len()
+        word.keys = session_pop(word.keys)
+        word.reading = session_pop(word.reading)
+        word.surface = if as_shown { session_pop(word.surface) } else { word.keys.clone() }
+    }
+    true
+}
+
+priv fn session_steps(phrase: Fixed) -> Vec<u64> {
+    let steps = Vec.new<u64>()
+    let start = phrase.start
+    for word in phrase.words {
+        let ends = syllables(word.keys, session_reading(word))
+        if ends.is_empty() {
+            for i in 0..word.keys.len() { steps.push(start+i+1) }
+        } else {
+            for i in 0..ends.len() { steps.push(start+ends[ends.len()-1-i].end) }
+        }
+        start = start + word.keys.len()
+    }
+    steps
+}
+
+test "backspace respects the shown reading and keeps a doubled consonant readable" {
+    let word = Segment {keys: "kekkya", reading: "けっきゃ", surface: "ケッキャ", kind: "japanese"}
+    assert erase_last(mut word)
+    assert word.keys == "kextu" && word.surface == "ケッ"
+    assert erase_last(mut word)
+    assert word.keys == "ke" && word.surface == "ケ"
+    let ambiguous = Segment {keys: "konna", reading: "こんな", surface: "こんな", kind: "japanese"}
+    assert erase_last(mut ambiguous)
+    assert ambiguous.keys == "kon" && ambiguous.surface == "こん"
+}

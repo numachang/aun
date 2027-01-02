@@ -1,0 +1,53 @@
+namespace aun
+
+priv struct Kana { text: str, width: u64 }
+priv fn add(mut all: Vec<Kana>, text: str, width: u64) {
+    all.push(Kana { text: text.clone(), width })
+}
+priv fn has(s: [u8], c: u8) -> bool {
+    std.bytes.find_byte(s, 0, s.len(), c) < s.len()
+}
+
+priv fn kana(k: [u8]) -> Vec<Kana> {
+    let all = Vec.new<Kana>()
+    let c = k[0]
+    if c == '-' { add(mut all, "ー", 1) }
+    if c == 'n' { add(mut all, "ん", 1) }
+    if std.bytes.starts_with(k, "nn") { add(mut all, "ん", 2) }
+    if (k.len() > 1 && c == k[1] && c >= 'a' && c <= 'z' && !has("aiueon", c)) || std.bytes.starts_with(k, "tch") {
+        add(mut all, "っ", 1)
+    }
+    lookup(k, mut all)
+    all
+}
+
+priv fn read(k: [u8], mut out: std.bytes.Bytes) {
+    let at: u64 = 0
+    out.push_byte('+')
+    while at < k.len() {
+        let rest = k[at..]
+        let all = kana(rest)
+        if all.len() == 0 {
+            out.clear()
+            out.push_byte('-')
+            return
+        }
+        let best: u64 = 0
+        if !(rest.len() >= 3 && std.bytes.starts_with(rest, "nn") && has("aiueoy", rest[2])) {
+            for i in 1..all.len() {
+                if all[i].width >= all[best].width { best = i }
+            }
+        }
+        out.push_str(all[best].text)
+        at = at + all[best].width
+    }
+}
+
+test "n and doubled consonants" {
+    let out = std.bytes.Bytes.new()
+    read("konnya", mut out)
+    assert out.to_str()? == "+こんにゃ"
+    out.clear()
+    read("matcha", mut out)
+    assert out.to_str()? == "+まっちゃ"
+}

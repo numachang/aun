@@ -1,0 +1,103 @@
+namespace aun
+
+// Windows x64. A COM interface is a pair of addresses: its table, then the
+// owning allocation. All interface tables live at the end of that allocation.
+@repr(C) @derive(Copy)
+priv struct TsfId {lo:u64,hi:u64}
+priv const TSF_SELF: TsfId = TsfId { lo:0x4203dd5d3e3c8ae6, hi:0xa20e294c3a45958d }
+priv const TSF_UNKNOWN: TsfId = TsfId { lo:0x0000000000000000, hi:0x46000000000000c0 }
+priv const TSF_FACTORY: TsfId = TsfId { lo:0x0000000000000001, hi:0x46000000000000c0 }
+priv const TSF_TIP: TsfId = TsfId { lo:0x11d22021aa80e7f7, hi:0x6eb867b06000e093 }
+priv const TSF_TIP_EX: TsfId = TsfId { lo:0x433df9cd6e4e2102, hi:0x07653ae03c3096b4 }
+priv const TSF_KEYS: TsfId = TsfId { lo:0x11d22021aa80e7f5, hi:0x6eb867b06000e093 }
+priv const TSF_KEYMGR: TsfId = TsfId { lo:0x11d22021aa80e7f0, hi:0x6eb867b06000e093 }
+priv const TSF_EDIT: TsfId = TsfId { lo:0x11d22021aa80e803, hi:0x6eb867b06000e093 }
+priv const TSF_COMP: TsfId = TsfId { lo:0x4b15579aa781718c, hi:0x5ecc7a57b83280a2 }
+priv const TSF_INSERT: TsfId = TsfId { lo:0x41c1301455ce16ba, hi:0x6cac4614defaeb9c }
+priv const TSF_COMPMGR: TsfId = TsfId { lo:0x4fc7ac92d40c8aae, hi:0x9ba33ae2e00e119a }
+priv const TSF_SCOPE: TsfId = TsfId { lo:0x4cdf6924fde1eaee, hi:0x9d55f5cf38dae791 }
+priv const TSF_INPUTSCOPE: TsfId = TsfId { lo:0x4a5b68e71713dd5a, hi:0x8d775c592a59f69a }
+priv const TSF_OPEN: TsfId = TsfId { lo:0x416401bb58273aad, hi:0x2d16b5a05b75c695 }
+priv const TSF_CMGR: TsfId = TsfId { lo:0x438b18ad7dcf57ac, hi:0x7c4bb7ff9b974d82 }
+priv const TSF_SOURCE: TsfId = TsfId { lo:0x446f60ae4ea48a35, hi:0xf75924d8a8e6d68f }
+priv const TSF_DOCS: TsfId = TsfId { lo:0x11d22021aa80e80e, hi:0x6eb867b06000e093 }
+
+priv const TSF_DISABLED: TsfId = TsfId { lo:0x466b195171a5b253, hi:0xf284fa08889cbc9f }
+priv const TSF_EMPTY: TsfId = TsfId { lo:0x41c5804ed7487dbf, hi:0x13ea4efd96ad4d89 }
+
+extern service WinTsf {
+    fn create(cls:TsfId,outer:u64,flags:u32,id:TsfId,mut target:u64) -> i32 = "CoCreateInstance"
+    fn bstr(@ptr text:[u16]) -> u64 = "SysAllocString"
+    fn window(ex:u32,@ptr class_name:[u16],title:u64,style:u32,x:i32,y:i32,w:i32,h:i32,parent:u64,menu:u64,mod:u64,param:u64) -> u64 = "CreateWindowExW"
+    fn set_data(hwnd:u64,name:std.ffi.CStr,value:u64) -> i32 = "SetPropA"
+    fn data(hwnd:u64,name:std.ffi.CStr) -> u64 = "GetPropA"
+    fn remove_data(hwnd:u64,name:std.ffi.CStr) -> u64 = "RemovePropA"
+    fn timer(hwnd:u64,id:u64,delay:u32,proc:u64) -> u64 = "SetTimer"
+    fn cancel(hwnd:u64,id:u64) -> i32 = "KillTimer"
+    fn destroy(hwnd:u64) -> i32 = "DestroyWindow"
+    fn place(hwnd:u64,above:u64,x:i32,y:i32,width:i32,height:i32,flags:u32) -> i32 = "SetWindowPos"
+    fn show(hwnd:u64,how:i32) -> i32 = "ShowWindow"
+    fn title(hwnd:u64,@ptr text:[u16]) -> i32 = "SetWindowTextW"
+    fn caret(point:u64) -> i32 = "GetCaretPos"
+    fn focus() -> u64 = "GetFocus"
+    fn screen(hwnd:u64,point:u64) -> i32 = "ClientToScreen"
+    fn monitor(rect:u64,flag:u32) -> u64 = "MonitorFromRect"
+    fn info(monitor:u64,info:u64) -> i32 = "GetMonitorInfoW"
+    fn module(flags:u32, marker:fn() -> i32, mut handle:u64) -> i32 = "GetModuleHandleExW"
+    fn ticks() -> u32 = "GetTickCount"
+    fn loaded(@ptr name:[u16]) -> u64 = "GetModuleHandleW"
+    @indirect fn manager(fp:u64,mut mgr:u64) -> i32
+    fn symbol(module:u64,name:std.ffi.CStr) -> u64 = "GetProcAddress"
+    fn heap() -> u64 = "GetProcessHeap"
+    fn alloc(h:u64,flags:u32,size:u64) -> u64 = "HeapAlloc"
+    fn free(h:u64,flags:u32,ptr:u64) -> i32 = "HeapFree"
+    fn lock(addr:u64) = "AcquireSRWLockExclusive"
+    fn unlock(addr:u64) = "ReleaseSRWLockExclusive"
+    fn thread() -> u32 = "GetCurrentThreadId"
+    fn free_array(ptr:u64) = "CoTaskMemFree"
+    fn clear(ptr:u64) -> i32 = "VariantClear"
+    fn keyboard(@ptr mut keys:[u8]) -> i32 = "GetKeyboardState"
+    fn layout(id:u32) -> u64 = "GetKeyboardLayout"
+    fn translate(code:u32,scan:u32,@ptr keys:[u8],@ptr mut dst:[u16],len:i32,flags:u32,layout:u64) -> i32 = "ToUnicodeEx"
+    @indirect fn query(fp:u64,obj:u64,iid:TsfId,mut ptr:u64) -> i32
+    @indirect fn call(fp:u64,obj:u64) -> i32
+    @indirect fn one(fp:u64,obj:u64,a:u64) -> i32
+    @indirect fn two(fp:u64,obj:u64,a:u64,b:u64) -> i32
+    @indirect fn three(fp:u64,obj:u64,a:u64,b:u64,c:u64) -> i32
+    @indirect fn four(fp:u64,obj:u64,a:u64,b:u64,c:u64,d:u64) -> i32
+    @indirect fn five(fp:u64,obj:u64,a:u64,b:u64,c:u64,d:u64,e:u64) -> i32
+    @indirect fn out(fp:u64,obj:u64,mut p:u64) -> i32
+    @indirect fn put(fp:u64,obj:u64,cookie:u32,flags:u32,@ptr text:[u16],len:i32) -> i32
+    @indirect fn read(fp:u64,obj:u64,cookie:u32,flags:u32,@ptr mut text:[u16],len:u32,mut got:u32) -> i32
+    @indirect fn advise(fp:u64,obj:u64,iid:TsfId,target:u64,mut cookie:u32) -> i32
+}
+
+priv fn tsf_load(p:u64) -> u64 needs { std.Unsafe } {
+    std.ffi.Ptr.from_raw<u64>(p).read()
+}
+priv fn tsf_store(p:u64,value:u64) needs { std.Unsafe } {
+    std.ffi.MutPtr.from_raw<u64>(p).write(value)
+}
+priv fn tsf_bool(p:u64,value:bool) needs { std.Unsafe } {
+    if p != 0 {std.ffi.MutPtr.from_raw<i32>(p).write(if value {1} else {0})}
+}
+priv fn tsf_slot(p:u64,index:u64) -> u64 needs { std.Unsafe } {
+    tsf_load(tsf_load(p)+8*index)
+}
+priv fn tsf_get(p:u64,id:TsfId) -> u64 needs {std.Unsafe,WinTsf} {
+    let result:u64=0
+    if p == 0 || WinTsf.query(tsf_slot(p,0),p,id,mut result) < 0 {return 0}
+    result
+}
+priv fn tsf_release(p:u64) needs {std.Unsafe,WinTsf} {
+    if p != 0 { let _ = WinTsf.call(tsf_slot(p,2),p) }
+}
+priv fn tsf_is(p:u64,id:TsfId) -> bool needs {std.Unsafe} {
+    p != 0 && std.ffi.Ptr.from_raw<u32>(p).read() == (id.lo & 4294967295).to_u32()
+        && std.ffi.Ptr.from_raw<u32>(p+4).read() == (id.lo >> 32).to_u32()
+        && std.ffi.Ptr.from_raw<u32>(p+8).read() == (id.hi & 4294967295).to_u32()
+        && std.ffi.Ptr.from_raw<u32>(p+12).read() == (id.hi >> 32).to_u32()
+}
+
+priv fn tsf_anchor() -> i32 {1}
+@export("DllCanUnloadNow") pub fn can_unload() -> i32 {1}

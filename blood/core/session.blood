@@ -1,0 +1,201 @@
+namespace aun
+
+priv fn session_recent(text: str) -> str {
+    let at = text.len()
+    for _ in 0..200 {
+        if at == 0 { break }
+        at = text.floor_char_boundary(at-1)
+    }
+    text[at..].clone()
+}
+
+priv fn session_line_start(text: str) -> bool {
+    if text.is_empty() { return true }
+    let c = std.text.scalar_at(text, text.floor_char_boundary(text.len()-1))
+    c == 10 || c == 13 || c == 11 || c == 12 || c == 0x85 || c == 0x2028 || c == 0x2029
+}
+
+priv fn session_takes_space(s: Session) -> bool {
+    if session_digits(s.keys) { return false }
+    let japanese = false
+    let last = false
+    for phrase in s.phrases {
+        for w in phrase.words {
+            if w.kind == "japanese" { japanese = true }
+            last = w.kind == "english" || w.kind == "space"
+        }
+    }
+    last || !japanese
+}
+
+priv fn session_start(d: [u8], mut s: Session, key: str, context: str, prefs: Vec<Preference>, after_commit: bool) -> bool {
+    if key.len() != 1 { return false }
+    let c = key.byte(0)
+    let wide = !wide_symbol(c).is_empty()
+    if !(letter(c) || digit(c) || has(".,[]", c) || (after_commit && wide)) { return false }
+    let unknown = context.len() == 1 && context.byte(0) == 0
+    s.context = if unknown { s.remembered.clone() } else { session_recent(context) }
+    s.line_start = !unknown && session_line_start(s.context)
+    s.keys = key.clone()
+    session_solve(d, mut s, prefs, false)
+    if wide && std.text.is_ascii(session_surface(s.phrases[0].words)) {
+        s = Session {remembered: s.remembered.clone()}
+        return false
+    }
+    true
+}
+
+priv fn session_commit(d: [u8], mut s: Session, prefs: Vec<Preference>, mut out: Display, next: str) {
+    let committed = session_flatten(s.phrases)
+    out.commit = session_surface(committed)
+    if !s.fixed.is_empty() {
+        let original = session_words(d, mut s, prefs, true)
+        out.lessons = session_lessons(d, prefs, committed, original, s.fixed)
+    }
+    let context = s.context.clone()
+    context.push(out.commit)
+    s.remembered.push(out.commit)
+    s = Session {remembered: session_recent(s.remembered)}
+    if !next.is_empty() { out.pass_key = !session_start(d, mut s, next, context, prefs, true) }
+}
+
+priv fn session_key(d: [u8], mut s: Session, key: str, context: str, prefs: Vec<Preference>, answer: Vec<Segment>, mut out: Display) {
+    if key == "Reset" { s = Session {}; return }
+    if key == "Forget" { s.remembered = ""; return }
+    if key == "Terminated" {
+        for p in s.phrases { s.remembered.push(session_surface(p.words)) }
+        s = Session {remembered: session_recent(s.remembered)}
+        return
+    }
+    if key == "Answer" {
+        if s.keys.is_empty() || s.choosing || s.answered { return }
+        if !answer.is_empty() && session_keys(answer) != s.keys { return }
+        s.advice.clear()
+        if !answer.is_empty() {
+            let old = session_base(d, mut s, prefs, false)
+            s.advice = differences(old, answer)
+        }
+        session_solve(d, mut s, prefs, false)
+        s.answered = true
+        return
+    }
+    if s.keys.is_empty() {
+        out.pass_key = !session_start(d, mut s, key, context, prefs, false)
+        return
+    }
+    let character = key.len() == 1 && key.byte(0) >= 32 && key.byte(0) <= 126
+    let space = key == "Space" && !s.choosing && session_takes_space(s)
+    if character || space {
+        let typed = if space { " " } else { key.clone() }
+        if s.choosing && typed.byte(0) >= '1' && typed.byte(0) <= '9' {
+            let at = s.selected/9*9 + (typed.byte(0)-'1').to_u64()
+            if at < s.choices.len() { session_select(d, mut s, prefs, at); return }
+        }
+        if s.choosing || s.keys.len() >= 300 {
+            session_commit(d, mut s, prefs, mut out, typed)
+        } else {
+            s.keys.push(typed)
+            session_solve(d, mut s, prefs, false)
+        }
+        return
+    }
+    if key == "Space" || key == "ShiftSpace" || key == "Up" || key == "Down" {
+        if !s.choosing {
+            session_solve(d, mut s, prefs, true)
+            s.choosing = true
+            s.restore = s.fixed.clone()
+            session_move(mut s, false, true)
+        }
+        let n = s.choices.len()
+        if n == 0 { s.choices = session_candidates(d, s, prefs) }
+        else {
+            let step: u64 = if key == "ShiftSpace" || key == "Up" { n-1 } else { 1 }
+            let at = (s.selected+step)%n
+            session_select(d, mut s, prefs, at)
+        }
+    } else if key == "Left" || key == "Right" {
+        if s.choosing { session_move(mut s, key=="Left", false) }
+        else if key == "Left" {
+            s.choosing = true
+            s.restore = s.fixed.clone()
+            session_move(mut s, true, true)
+        }
+    } else if key == "ShiftLeft" || key == "ShiftRight" {
+        if s.choosing { session_resize(d, mut s, prefs, key=="ShiftLeft") }
+    } else if key == "Hiragana" || key == "Katakana" || key == "HalfKatakana" || key == "WideLetters" || key == "Letters" {
+        session_rewrite(d, mut s, prefs, key)
+    } else if key == "Backspace" || key == "Escape" {
+        if s.choosing {
+            s.choosing = false
+            s.choices.clear()
+            s.selected = 0
+            if key == "Escape" {
+                s.fixed = s.restore.clone()
+                session_solve(d, mut s, prefs, false)
+            }
+            s.restore.clear()
+        } else if key == "Backspace" { session_erase(d, mut s, prefs) }
+        else if !s.fixed.is_empty() {
+            s.fixed.clear()
+            session_solve(d, mut s, prefs, false)
+        } else { s = Session {remembered: s.remembered.clone()} }
+    } else if key != "Delete" {
+        session_commit(d, mut s, prefs, mut out, "")
+        out.pass_key = key != "Enter"
+    }
+}
+
+priv fn press(d: [u8], mut session: Session, key: str, context: str, prefs: Vec<Preference>, answer: Vec<Segment>) -> Display {
+    let out = Display {}
+    session_key(d, mut session, key, context, prefs, answer, mut out)
+    if out.pass_key && key.len() == 1 && has("[](){}<>", key.byte(0)) {
+        session.remembered.push(key)
+        session.remembered = session_recent(session.remembered)
+    }
+    session_display(session,move out)
+}
+
+priv fn session_display(session:Session, move out:Display) -> Display {
+    if session.keys.is_empty() { return out }
+    out.keys = session.keys.clone()
+    out.context = session.context.clone()
+    out.fixed = session.fixed.clone()
+    out.typing = !session.choosing && !session.answered
+    out.wait_space = !session.choosing && !session_takes_space(session)
+    for i in 0..session.phrases.len() {
+        let phrase = session.phrases[i]
+        let focused = session.choosing && session.focus == i
+        out.phrases.push(PhraseView {text: session_surface(phrase.words), focused})
+        if focused && !session.choices.is_empty() {
+            out.focus_keys = session.keys[phrase.start..phrase.end].clone()
+            out.selected = session.selected
+            out.meaning_words = session.choices[session.selected].words.clone()
+            for c in session.choices { out.candidates.push(c.text.clone()) }
+        }
+    }
+    out
+}
+
+test "an answer survives further typing and yields to a manual edit" {
+    let park = Segment { keys: "kouen", reading: "こうえん", surface: "公園", kind: "japanese" }
+    let talk = Segment { surface: "講演", ..park.clone() }
+    let de = Segment { keys: "de", reading: "で", surface: "で", kind: "japanese" }
+    let words: Vec<Segment> = [park.clone(), de.clone(), park]
+    let answer: Vec<Segment> = [talk.clone(), de.clone(), talk]
+    let advice = differences(words, answer)
+    words.push(move de)
+    let fixed: Vec<Fixed> = [Fixed {start: 0, end: 7, words: []}]
+    let shown = apply_advice(move words, advice, fixed)
+    assert session_surface(shown) == "公園で講演で"
+}
+
+test "backspace leaves the current choice in place before deleting kana" {
+    let word = Segment { keys: "kyou", reading: "きょう", surface: "今日", kind: "japanese" }
+    let s = Session { keys: "kyou", choosing: true, phrases: grouped([word], []) }
+    let typing = press("", mut s, "Backspace", "", [], [])
+    assert typing.keys == "kyou" && typing.phrases[0].text == "今日" && !typing.phrases[0].focused
+    let shorter = press("", mut s, "Backspace", "", [], [])
+    assert shorter.keys == "kyo" && shorter.phrases[0].text == "きょ" && !shorter.typing
+    let enter = press("", mut s, "Enter", "", [], [])
+    assert enter.commit == "きょ" && enter.keys.is_empty() && !enter.pass_key
+}

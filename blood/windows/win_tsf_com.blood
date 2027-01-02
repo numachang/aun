@@ -1,0 +1,303 @@
+namespace aun
+
+// Offsets in the per-instance allocation. Six interface pairs occupy 0..96,
+// the per-thread state occupies 96..512, and the vtables start at 512.
+priv const TSF_PARENT:u64=392
+priv const TSF_MAPS:TsfId=TsfId {lo:0x4a1bab6071c15a09,hi:0xb07c08c95ed62080}
+priv const TSF_REFS:u64=352
+priv const TSF_KIND:u64=360
+priv const TSF_THREAD:u64=96
+priv const TSF_COMPARTMENT:u64=104
+priv const TSF_KEY_HANDLE:u64=112
+priv const TSF_CLIENT:u64=120
+priv const TSF_HOST:u64=128
+priv const TSF_ACTIVE:u64=136
+priv const TSF_DOCUMENT:u64=144
+priv const TSF_VK:u64=152
+priv const TSF_LP:u64=160
+priv const TSF_EATEN:u64=168
+priv const TSF_CONTEXT:u64=176
+priv const TSF_TEST:u64=184
+priv const TSF_EVENTS:u64=192
+priv const TSF_COOKIE:u64=200
+priv const TSF_LOCK:u64=208
+priv const TSF_CLOSED:u64=216
+priv const TSF_HRESULT:u64=224
+priv const TSF_FAIL:i32=-2147467259
+
+priv fn tsf_free(ptr:u64) needs {WinTsf} {
+    if ptr != 0 {let _ = WinTsf.free(WinTsf.heap(),0,ptr)}
+}
+priv fn tsf_table(p:u64,index:u64,h:u64,methods:[u64]) -> bool needs {std.Unsafe,WinTsf} {
+    let table = p+512+80*index
+    tsf_store(p+16*index,table)
+    tsf_store(p+16*index+8,p)
+    tsf_store(table,WinTsf.symbol(h,c"tsf_query"))
+    tsf_store(table+8,WinTsf.symbol(h,c"tsf_add"))
+    tsf_store(table+16,WinTsf.symbol(h,c"tsf_release"))
+    for i in 0..methods.len() { tsf_store(table+24+i*8,methods[i]) }
+    for i in 0..methods.len()+3 { if tsf_load(table+i*8) == 0 {return false} }
+    true
+}
+priv fn tsf_tables(p:u64,factory:bool) -> bool needs {std.Unsafe,WinTsf} {
+    let h:u64=0
+    if WinTsf.module(6,tsf_anchor,mut h) == 0 {return false}
+    if factory {return tsf_table(p,0,h,[WinTsf.symbol(h,c"tsf_create"),WinTsf.symbol(h,c"tsf_lock")])}
+    let noop = WinTsf.symbol(h,c"tsf_notify")
+    let up = WinTsf.symbol(h,c"tsf_up")
+    tsf_table(p,0,h,[WinTsf.symbol(h,c"tsf_activate"),WinTsf.symbol(h,c"tsf_deactivate"),WinTsf.symbol(h,c"tsf_activate_ex")])
+        && tsf_table(p,1,h,[WinTsf.symbol(h,c"tsf_focus"),WinTsf.symbol(h,c"tsf_test"),up,WinTsf.symbol(h,c"tsf_down"),up,WinTsf.symbol(h,c"tsf_preserved")])
+        && tsf_table(p,2,h,[WinTsf.symbol(h,c"tsf_edit")])
+        && tsf_table(p,3,h,[WinTsf.symbol(h,c"tsf_terminated")])
+        && tsf_table(p,4,h,[noop,noop,WinTsf.symbol(h,c"tsf_document"),noop,noop])
+        && tsf_table(p,5,h,[WinTsf.symbol(h,c"tsf_enum"),WinTsf.symbol(h,c"tsf_info")])
+}
+priv fn tsf_add(p:u64) -> u64 needs {std.Unsafe,WinTsf} {
+    WinTsf.lock(p+TSF_LOCK)
+    let count = tsf_load(p+TSF_REFS)+1
+    tsf_store(p+TSF_REFS,count)
+    WinTsf.unlock(p+TSF_LOCK)
+    count
+}
+priv fn tsf_query(p:u64,id:u64,dst:u64) -> i32 needs {std.Unsafe,WinTsf} {
+    if dst == 0 {return -2147467261}
+    tsf_store(dst,0)
+    let obj = p
+    if !tsf_is(id,TSF_UNKNOWN) {
+        let kind=tsf_load(p+TSF_KIND)
+        if kind == 4 {return -2147467262}
+        if kind == 1 {
+            if !tsf_is(id,TSF_FACTORY) {return -2147467262}
+        } else if kind == 2 {
+            if !tsf_is(id,TSF_ENUM) {return -2147467262}
+        } else if kind == 3 {
+            if !tsf_is(id,TSF_INFO) {return -2147467262}
+        } else if tsf_is(id,TSF_PROVIDER) {obj = p+80}
+        else if tsf_is(id,TSF_KEYS) {obj = p+16}
+        else if tsf_is(id,TSF_EDIT) {obj = p+32}
+        else if tsf_is(id,TSF_COMP) {obj = p+48}
+        else if tsf_is(id,TSF_DOCS) {obj = p+64}
+        else if !tsf_is(id,TSF_TIP) && !tsf_is(id,TSF_TIP_EX) {return -2147467262}
+    }
+    let _ = tsf_add(p)
+    tsf_store(dst,obj)
+    0
+}
+priv fn tsf_create(factory:bool,id:u64,dst:u64) -> i32 needs {std.Unsafe,WinTsf} {
+    let p=WinTsf.alloc(WinTsf.heap(),8,1024)
+    if p == 0 {return -2147024882}
+    if !tsf_tables(p,factory) { tsf_free(p); return TSF_FAIL }
+    tsf_store(p+TSF_KIND,if factory {1} else {0})
+    let result = tsf_query(p,id,dst)
+    if result < 0 {tsf_free(p)}
+    result
+}
+@export("DllGetClassObject") pub fn tsf_class(cls:u64,id:u64,dst:u64) -> i32 {
+    provide {std.Unsafe,WinTsf} {
+        if dst == 0 {return -2147467261}
+        tsf_store(dst,0)
+        if !tsf_is(cls,TSF_SELF) {return -2147221231}
+        tsf_create(true,id,dst)
+    }
+}
+@export("tsf_query") pub fn tsf_cb_query(obj:u64,id:u64,dst:u64) -> i32 {
+    provide {std.Unsafe,WinTsf} { tsf_query(tsf_load(obj+8),id,dst) }
+}
+@export("tsf_add") pub fn tsf_cb_add(obj:u64) -> u64 {
+    provide {std.Unsafe,WinTsf} { tsf_add(tsf_load(obj+8)) }
+}
+@export("tsf_release") pub fn tsf_cb_release(obj:u64) -> u64 {
+    provide {std.Unsafe,WinTsf,WinHost} {
+        let p = tsf_load(obj+8)
+        WinTsf.lock(p+TSF_LOCK)
+        let count = tsf_load(p+TSF_REFS)-1
+        tsf_store(p+TSF_REFS,count)
+        WinTsf.unlock(p+TSF_LOCK)
+        if count == 0 {
+            if tsf_load(p+TSF_KIND) == 4 {
+                tsf_destroy(p)
+                let h=tsf_load(p+TSF_HOST)
+                if h != 0 {win_drop(h)}
+            }
+            tsf_free(p)
+        }
+        count
+    }
+}
+@export("tsf_create") pub fn tsf_cb_create(obj:u64,outer:u64,id:u64,dst:u64) -> i32 {
+    provide {std.Unsafe,WinTsf} {
+        if dst == 0 {return -2147467261}
+        tsf_store(dst,0)
+        if outer != 0 {return -2147221232}
+        tsf_create(false,id,dst)
+    }
+}
+@export("tsf_lock") pub fn tsf_cb_lock(obj:u64,flag:u64) -> i32 {0}
+
+// One private compartment per TSF thread manager. Only the inactive
+// dictionary mappings and a detached timer window survive Deactivate.
+priv fn tsf_cache(v:u64,mgr:u64,client:u32,create:bool) -> u64 needs {std.Unsafe,WinTsf} {
+    let cm=tsf_get(mgr,TSF_CMGR)
+    if cm == 0 {return 0}
+    defer tsf_release(cm)
+    let comp:u64=0
+    if WinTsf.query(tsf_slot(cm,3),cm,TSF_MAPS,mut comp) < 0 || comp == 0 {return 0}
+    defer tsf_release(comp)
+    let module:u64=0
+    if WinTsf.module(6,tsf_anchor,mut module) == 0 {return 0}
+    tsf_store(v,0)
+    tsf_store(v+8,0)
+    tsf_store(v+16,0)
+    if WinTsf.one(tsf_slot(comp,4),comp,v) < 0 {return 0}
+    let vt=tsf_load(v)&65535
+    if vt != 0 {
+        defer tsf_clear_variant(v)
+        if vt != 13 {return 0}
+        let p=tsf_load(v+8)
+        // Never treat a different implementation's IUnknown as our allocation.
+        if p == 0 || tsf_slot(p,0) != WinTsf.symbol(module,c"tsf_query") || tsf_load(p+8) != p
+            || tsf_load(p+TSF_KIND) != 4 || tsf_load(p+TSF_THREAD) != WinTsf.thread().to_u64() {return 0}
+        let _=tsf_add(p)
+        return p
+    }
+    if !create {return 0}
+    let p=WinTsf.alloc(WinTsf.heap(),8,592)
+    if p == 0 {return 0}
+    if !tsf_table(p,0,module,[]) {tsf_free(p);return 0}
+    tsf_store(p+TSF_KIND,4)
+    tsf_store(p+TSF_REFS,1)
+    tsf_store(p+TSF_THREAD,WinTsf.thread().to_u64())
+    tsf_store(v,13)
+    tsf_store(v+8,p)
+    let hr=WinTsf.two(tsf_slot(comp,3),comp,client.to_u64(),v)
+    tsf_store(v,0)
+    tsf_store(v+8,0)
+    if hr < 0 {tsf_release(p);return 0}
+    p
+}
+
+priv fn tsf_reuse(obj:u64,owner:u64) -> u64 needs {std.Unsafe,WinTsf,WinHost,std.os.Libc} {
+    if owner == 0 || tsf_load(owner+TSF_HOST) == 0 {return win_new()}
+    let h=tsf_load(owner+TSF_HOST)
+    tsf_store(owner+TSF_HOST,0)
+    let hwnd=tsf_load(owner+TSF_WINDOW)
+    if hwnd != 0 {
+        tsf_store(owner+TSF_WINDOW,0)
+        if WinTsf.set_data(hwnd,c"aun.TsfOwner",obj) != 0 {
+            tsf_store(obj+TSF_WINDOW,hwnd)
+            tsf_store(obj+TSF_POPUP,tsf_load(owner+TSF_POPUP))
+            tsf_store(obj+TSF_GENERATION,tsf_load(owner+TSF_GENERATION))
+        } else {let _=WinTsf.destroy(hwnd)}
+    }
+    h
+}
+
+priv fn tsf_recycle(obj:u64) needs {std.Unsafe,WinTsf,WinHost} {
+    let h=tsf_load(obj+TSF_HOST)
+    let owner=tsf_load(obj+TSF_PARENT)
+    tsf_store(obj+TSF_HOST,0)
+    tsf_hide(obj)
+    tsf_store(obj+TSF_PARENT,0)
+    defer tsf_release(owner)
+    if owner == 0 || tsf_load(owner+TSF_HOST) != 0 || !win_clear(h) {
+        tsf_destroy(obj)
+        win_drop(h)
+        return
+    }
+    tsf_store(owner+TSF_HOST,h)
+    let hwnd=tsf_load(obj+TSF_WINDOW)
+    if hwnd == 0 {return}
+    // A queued timer can outlive KillTimer. Detach the TIP now and continue
+    // its generation counter when another TIP reuses this window.
+    if WinTsf.remove_data(hwnd,c"aun.TsfOwner") != obj {
+        tsf_destroy(obj)
+        return
+    }
+    tsf_store(obj+TSF_WINDOW,0)
+    tsf_store(owner+TSF_WINDOW,hwnd)
+    tsf_store(owner+TSF_POPUP,tsf_load(obj+TSF_POPUP))
+    tsf_store(obj+TSF_POPUP,0)
+    tsf_store(owner+TSF_GENERATION,tsf_load(obj+TSF_GENERATION))
+}
+priv fn tsf_activate(obj:u64,mgr:u64,client:u32) -> i32 needs {std.Unsafe,WinTsf,WinHost,std.os.Libc} {
+    if mgr == 0 || tsf_load(obj+TSF_KEY_HANDLE) != 0 {return TSF_FAIL}
+    let keys = tsf_get(mgr,TSF_KEYMGR)
+    if keys == 0 {return TSF_FAIL}
+    let owner=tsf_cache(obj+256,mgr,client,true)
+    let host = tsf_reuse(obj,owner)
+    if host == 0 {tsf_release(owner); tsf_release(keys); return TSF_FAIL}
+    tsf_store(obj+TSF_PARENT,owner)
+    tsf_store(obj+TSF_HOST,host)
+    tsf_store(obj+TSF_THREAD,WinTsf.thread().to_u64())
+    tsf_store(obj+TSF_KEY_HANDLE,keys)
+    tsf_store(obj+TSF_CLIENT,client.to_u64())
+    let hr = WinTsf.three(tsf_slot(keys,3),keys,client.to_u64(),obj+16,1)
+    // TSF refuses the keyboard sink for an unregistered TIP, as in the
+    // direct activation test. The rest of the interfaces remain usable.
+    if hr < 0 && hr != -2147024809 {
+        tsf_store(obj+TSF_KEY_HANDLE,0)
+        tsf_recycle(obj)
+        tsf_release(keys)
+        return hr
+    }
+    tsf_open(obj,mgr)
+    tsf_atoms(obj)
+    tsf_store(obj+232,if hr >= 0 {1} else {0})
+    let events = tsf_get(mgr,TSF_SOURCE)
+    if events != 0 {
+        let cookie:u32=0
+        if WinTsf.advise(tsf_slot(events,3),events,TSF_DOCS,obj+64,mut cookie) >= 0 {
+            tsf_store(obj+TSF_EVENTS,events)
+            tsf_store(obj+TSF_COOKIE,cookie.to_u64())
+        } else {tsf_release(events)}
+    }
+    0
+}
+@export("tsf_activate") pub fn tsf_cb_activate(obj:u64,mgr:u64,client:u32) -> i32 {
+    provide {std.Unsafe,WinTsf,WinHost,std.os.Libc} {tsf_activate(obj,mgr,client)}
+}
+@export("tsf_activate_ex") pub fn tsf_cb_activate_ex(obj:u64,mgr:u64,client:u32,flags:u32) -> i32 {
+    provide {std.Unsafe,WinTsf,WinHost,std.os.Libc} {tsf_activate(obj,mgr,client)}
+}
+@export("tsf_deactivate") pub fn tsf_cb_deactivate(obj:u64) -> i32 {
+    provide {std.Unsafe,WinTsf,WinHost,std.os.Libc} {
+        let keys=tsf_load(obj+TSF_KEY_HANDLE)
+        if keys == 0 {return 0}
+        if tsf_load(obj+TSF_THREAD) != WinTsf.thread().to_u64() {return TSF_FAIL}
+        tsf_store(obj+TSF_KEY_HANDLE,0)
+        tsf_reset(obj)
+        tsf_release(tsf_load(obj+TSF_COMPARTMENT))
+        tsf_store(obj+TSF_COMPARTMENT,0)
+        let events = tsf_load(obj+TSF_EVENTS)
+        if events != 0 {
+            tsf_store(obj+TSF_EVENTS,0)
+            let _ = WinTsf.one(tsf_slot(events,4),events,tsf_load(obj+TSF_COOKIE))
+            tsf_release(events)
+        }
+        if tsf_load(obj+232) != 0 {let _ = WinTsf.one(tsf_slot(keys,4),keys,tsf_load(obj+TSF_CLIENT))}
+        tsf_release(keys)
+        tsf_recycle(obj)
+        0
+    }
+}
+@export("tsf_notify") pub fn tsf_cb_notify(obj:u64,doc:u64) -> i32 {0}
+@export("tsf_document") pub fn tsf_cb_document(obj:u64,doc:u64,old:u64) -> i32 {
+    provide {std.Unsafe,WinTsf,WinHost,std.os.Libc} {
+        if doc != old {tsf_reset(tsf_load(obj+8))}
+        0
+    }
+}
+@export("tsf_focus") pub fn tsf_cb_focus(obj:u64,on:u32) -> i32 {
+    provide {std.Unsafe,WinTsf,WinHost,std.os.Libc} {
+        if on == 0 {tsf_reset(tsf_load(obj+8))}
+        0
+    }
+}
+@export("tsf_up") pub fn tsf_cb_up(obj:u64,ctx:u64,vk:u64,lp:u64,eaten:u64) -> i32 {
+    provide {std.Unsafe} {tsf_bool(eaten,false)}
+    0
+}
+@export("tsf_preserved") pub fn tsf_cb_preserved(obj:u64,ctx:u64,id:u64,eaten:u64) -> i32 {
+    provide {std.Unsafe} {tsf_bool(eaten,false)}
+    0
+}

@@ -1,0 +1,130 @@
+namespace aun
+
+// ITfReadOnlyProperty::GetValue may be unavailable on ordinary, editable
+// fields. Treat that case as private. Malformed scopes disable conversion.
+priv fn tsf_clear_variant(v:u64) needs {WinTsf} {let _ = WinTsf.clear(v)}
+priv fn tsf_scope(ctx:u64,ec:u64,range:u64,tmp:u64) -> u64 needs {WinTsf,std.Unsafe} {
+    let prop:u64=0
+    if WinTsf.query(tsf_slot(ctx,13),ctx,TSF_INPUTSCOPE,mut prop) < 0 || prop == 0 {return 2}
+    defer tsf_release(prop)
+    if WinTsf.three(tsf_slot(prop,5),prop,ec,range,tmp) < 0 {return 1}
+    defer tsf_clear_variant(tmp)
+    let vt=tsf_load(tmp)&65535
+    if vt == 0 {return 0}
+    if vt != 13 {return 2}
+    let scope=tsf_get(tsf_load(tmp+8),TSF_SCOPE)
+    if scope == 0 {return 2}
+    defer tsf_release(scope)
+    if WinTsf.two(tsf_slot(scope,3),scope,tmp+24,tmp+32) < 0 {return 2}
+    let values=tsf_load(tmp+24)
+    defer WinTsf.free_array(values)
+    let count=tsf_load(tmp+32)
+    if count > 1024 || (count > 0 && values == 0) {return 2}
+    let policy:u64=0
+    for i in 0..count {
+        let tag=std.ffi.Ptr.from_raw<u32>(values+4*i).read()
+        if tag == 31 || (tag >= 63 && tag <= 66) {return 2}
+        if tag == 61 {policy=1}
+    }
+    policy
+}
+// A mouse click can move the caret without changing the TSF context.
+priv fn tsf_inside(comp:u64,range:u64,ec:u64,tmp:u64) -> bool needs {WinTsf,std.Unsafe} {
+    let whole:u64=0
+    if WinTsf.out(tsf_slot(comp,3),comp,mut whole) < 0 || whole == 0 {return false}
+    defer tsf_release(whole)
+    if WinTsf.four(tsf_slot(range,18),range,ec,whole,0,tmp) < 0 || tsf_coord(tmp) < 0 {return false}
+    WinTsf.four(tsf_slot(range,19),range,ec,whole,1,tmp) >= 0 && tsf_coord(tmp) <= 0
+}
+priv fn tsf_before(ctx:u64,ec:u64,range:u64,tmp:u64) -> str needs {WinTsf,std.Unsafe} {
+    if WinTsf.two(tsf_slot(range,15),range,ec,0) < 0 {return "\0"}
+    if WinTsf.four(tsf_slot(range,8),range,ec,4294967096,tmp,0) < 0 {return "\0"}
+    let text:[u16;200]=[0;200]
+    let got:u32=0
+    if WinTsf.read(tsf_slot(range,3),range,ec.to_u32(),0,mut text,200,mut got) < 0 || got > 200 {return "\0"}
+    if got == 0 && WinTsf.one(tsf_slot(ctx,11),ctx,tmp) >= 0 && (tsf_load(tmp) >> 32)&4 != 0 {return "\0"}
+    let out=""
+    let high:u32=0
+    for i in 0..got.to_u64() {
+        let c=text[i].to_u32()
+        if c >= 0xd800 && c <= 0xdbff {high=c; continue}
+        if c >= 0xdc00 && c <= 0xdfff {
+            if high != 0 {std.text.push_scalar(mut out,0x10000+1024*(high-0xd800)+(c-0xdc00))}
+        } else {std.text.push_scalar(mut out,c)}
+        high=0
+    }
+    out
+}
+priv fn tsf_units(text:str) -> Vec<u16> {
+    let units:Vec<u16>=[]
+    for c in text.chars() {
+        if c <= 65535 {units.push(c.to_u16())}
+        else {
+            units.push((0xd800+((c-65536)>>10)).to_u16())
+            units.push((0xdc00+((c-65536)&1023)).to_u16())
+        }
+    }
+    units
+}
+priv fn tsf_start(p:u64,ctx:u64,ec:u64,tmp:u64) -> bool needs {WinTsf,std.Unsafe} {
+    let insert=tsf_get(ctx,TSF_INSERT)
+    if insert == 0 {return false}
+    defer tsf_release(insert)
+    let compositions=tsf_get(ctx,TSF_COMPMGR)
+    if compositions == 0 {return false}
+    defer tsf_release(compositions)
+    tsf_store(tmp,0)
+    tsf_store(tmp+8,0)
+    if WinTsf.five(tsf_slot(insert,3),insert,ec,2,0,0,tmp) < 0 {return false}
+    let range=tsf_load(tmp)
+    if range == 0 {return false}
+    defer tsf_release(range)
+    if WinTsf.four(tsf_slot(compositions,3),compositions,ec,range,p+48,tmp+8) < 0 || tsf_load(tmp+8) == 0 {return false}
+    let _ = WinTsf.call(tsf_slot(ctx,1),ctx)
+    tsf_store(p+TSF_DOCUMENT,ctx)
+    tsf_store(p+TSF_ACTIVE,tsf_load(tmp+8))
+    true
+}
+priv fn tsf_end(p:u64,ec:u64,finish:bool) needs {WinTsf,std.Unsafe} {
+    let comp=tsf_load(p+TSF_ACTIVE)
+    if comp == 0 {return}
+    let ctx=tsf_load(p+TSF_DOCUMENT)
+    tsf_hide(p)
+    tsf_store(p+TSF_ACTIVE,0)
+    tsf_store(p+TSF_DOCUMENT,0)
+    if finish {
+        tsf_clear_lines(comp,ctx,ec)
+        let _ = WinTsf.one(tsf_slot(comp,6),comp,ec)
+    }
+    tsf_release(comp)
+    tsf_release(ctx)
+}
+priv fn tsf_show(p:u64,ctx:u64,ec:u64,tmp:u64,text:str,phrases:[PhraseView]) -> bool needs {WinTsf,std.Unsafe} {
+    if tsf_load(p+TSF_ACTIVE) == 0 && !tsf_start(p,ctx,ec,tmp) {return false}
+    let comp=tsf_load(p+TSF_ACTIVE)
+    let range:u64=0
+    if WinTsf.out(tsf_slot(comp,3),comp,mut range) < 0 || range == 0 {return false}
+    defer tsf_release(range)
+    let units=tsf_units(text)
+    if WinTsf.put(tsf_slot(range,4),range,ec.to_u32(),0,units,units.len().to_i32()) < 0 {return false}
+    if !phrases.is_empty() {tsf_underline(p,ctx,ec,range,tmp,phrases)}
+    if WinTsf.two(tsf_slot(range,15),range,ec,1) >= 0 {
+        tsf_store(tmp,range)
+        tsf_store(tmp+8,0)
+        let _ = WinTsf.three(tsf_slot(ctx,6),ctx,ec,1,tmp)
+    }
+    true
+}
+priv fn tsf_render(p:u64,ctx:u64,ec:u64,tmp:u64,d:Display) -> bool needs {WinTsf,std.Unsafe} {
+    if d.commit != "" || (d.keys == "" && tsf_load(p+TSF_ACTIVE) != 0) {
+        let written = tsf_show(p,ctx,ec,tmp,d.commit,[])
+        tsf_end(p,ec,true)
+        if !written {return false}
+    }
+    if d.keys != "" {
+        let text=""
+        for phrase in d.phrases {text.push(phrase.text)}
+        if !tsf_show(p,ctx,ec,tmp,text,d.phrases) {tsf_end(p,ec,true); return false}
+    }
+    true
+}

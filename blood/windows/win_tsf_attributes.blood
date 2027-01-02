@@ -1,0 +1,159 @@
+namespace aun
+
+// The attribute GUIDs are shared with the Rust TIP. A process-local TfGuidAtom
+// is written into the document, and the app resolves it through the provider.
+priv const TSF_PROVIDER:TsfId = TsfId {lo:0x4769163cfee47777,hi:0x548fad509c6e6a99}
+priv const TSF_INFO:TsfId = TsfId {lo:0x4aea2f2670528852,hi:0x328957505121968c}
+priv const TSF_ENUM:TsfId = TsfId {lo:0x4e80cb757cef04d7,hi:0xde32d3c75b5faba7}
+priv const TSF_PHRASE:TsfId = TsfId {lo:0x4937a54bf1f4ea6b,hi:0xc4b5493996b8e183}
+priv const TSF_FOCUSED:TsfId = TsfId {lo:0x41137b4068860d41,hi:0xbed98a8800381cb7}
+priv const TSF_ATTRIBUTE:TsfId = TsfId {lo:0x11d2752634b45670,hi:0xb599275a100047a1}
+priv const TSF_INDEX:u64=344
+priv const TSF_THIN:u64=368
+priv const TSF_BOLD:u64=376
+priv const TSF_INVALID:i32=-2147024809
+
+priv fn tsf_atoms(p:u64) needs {std.Unsafe,WinTsf} {
+    let mgr:u64=0
+    let cls=TsfId {lo:0x4b41438da4b544a1,hi:0xc7d6e22395862593}
+    let iid=TsfId {lo:0x4905f69dc3acefb5,hi:0x30e84bcfadfc8f93}
+    if WinTsf.create(cls,0,1,iid,mut mgr) < 0 || mgr == 0 {return}
+    defer tsf_release(mgr)
+    let normal:u64=0
+    let bold:u64=0
+    if WinTsf.query(tsf_slot(mgr,14),mgr,TSF_PHRASE,mut normal) < 0 {return}
+    if WinTsf.query(tsf_slot(mgr,14),mgr,TSF_FOCUSED,mut bold) < 0 {return}
+    tsf_store(p+TSF_THIN,normal)
+    tsf_store(p+TSF_BOLD,bold)
+}
+
+priv fn tsf_underline(p:u64,ctx:u64,ec:u64,whole:u64,tmp:u64,phrases:[PhraseView]) needs {std.Unsafe,WinTsf} {
+    if tsf_load(p+TSF_THIN) == 0 {return}
+    let prop:u64=0
+    if WinTsf.query(tsf_slot(ctx,12),ctx,TSF_ATTRIBUTE,mut prop) < 0 || prop == 0 {return}
+    defer tsf_release(prop)
+    let rest:u64=0
+    if WinTsf.out(tsf_slot(whole,23),whole,mut rest) < 0 || rest == 0 {return}
+    defer tsf_release(rest)
+    if WinTsf.two(tsf_slot(rest,15),rest,ec,0) < 0 {return}
+    for phrase in phrases {
+        let n=tsf_units(phrase.text).len()
+        if WinTsf.four(tsf_slot(rest,9),rest,ec,n,tmp,0) < 0 || tsf_coord(tmp) != n.to_i32() {return}
+        tsf_store(tmp,3)
+        tsf_store(tmp+8,tsf_load(p+if phrase.focused {TSF_BOLD} else {TSF_THIN}))
+        tsf_store(tmp+16,0)
+        if WinTsf.three(tsf_slot(prop,9),prop,ec,rest,tmp) < 0 {return}
+        if WinTsf.two(tsf_slot(rest,15),rest,ec,1) < 0 {return}
+    }
+}
+priv fn tsf_clear_lines(comp:u64,ctx:u64,ec:u64) needs {std.Unsafe,WinTsf} {
+    let range:u64=0
+    if WinTsf.out(tsf_slot(comp,3),comp,mut range) < 0 || range == 0 {return}
+    defer tsf_release(range)
+    let prop:u64=0
+    if WinTsf.query(tsf_slot(ctx,12),ctx,TSF_ATTRIBUTE,mut prop) < 0 || prop == 0 {return}
+    defer tsf_release(prop)
+    let _ = WinTsf.two(tsf_slot(prop,10),prop,ec,range)
+}
+
+// The enumerator owns its position. An info object owns only the selected
+// attribute number. Both must remain valid after the TIP is deactivated.
+priv fn tsf_attr_object(list:bool,index:u64,dst:u64) -> i32 needs {std.Unsafe,WinTsf} {
+    if dst == 0 {return TSF_INVALID}
+    tsf_store(dst,0)
+    let h:u64=0
+    if WinTsf.module(6,tsf_anchor,mut h) == 0 {return TSF_FAIL}
+    let p=WinTsf.alloc(WinTsf.heap(),8,592)
+    if p == 0 {return -2147024882}
+    let valid = if list {
+        tsf_table(p,0,h,[WinTsf.symbol(h,c"tsf_clone"),WinTsf.symbol(h,c"tsf_next"),WinTsf.symbol(h,c"tsf_rewind"),WinTsf.symbol(h,c"tsf_skip")])
+    } else {
+        tsf_table(p,0,h,[WinTsf.symbol(h,c"tsf_guid"),WinTsf.symbol(h,c"tsf_description"),WinTsf.symbol(h,c"tsf_line"),WinTsf.symbol(h,c"tsf_set_line"),WinTsf.symbol(h,c"tsf_reset_line")])
+    }
+    if !valid {tsf_free(p); return TSF_FAIL}
+    tsf_store(p+TSF_KIND,if list {2} else {3})
+    tsf_store(p+TSF_INDEX,index)
+    tsf_store(p+TSF_REFS,1)
+    tsf_store(dst,p)
+    0
+}
+@export("tsf_enum") pub fn tsf_cb_enum(obj:u64,dst:u64) -> i32 {
+    provide {std.Unsafe,WinTsf} {tsf_attr_object(true,0,dst)}
+}
+@export("tsf_info") pub fn tsf_cb_info(obj:u64,id:u64,dst:u64) -> i32 {
+    provide {std.Unsafe,WinTsf} {
+        if dst == 0 {return TSF_INVALID}
+        tsf_store(dst,0)
+        if tsf_is(id,TSF_PHRASE) {return tsf_attr_object(false,0,dst)}
+        if tsf_is(id,TSF_FOCUSED) {return tsf_attr_object(false,1,dst)}
+        TSF_INVALID
+    }
+}
+@export("tsf_clone") pub fn tsf_cb_clone(obj:u64,dst:u64) -> i32 {
+    provide {std.Unsafe,WinTsf} {tsf_attr_object(true,tsf_load(obj+TSF_INDEX),dst)}
+}
+@export("tsf_next") pub fn tsf_cb_next(obj:u64,count:u32,dst:u64,fetched:u64) -> i32 {
+    provide {std.Unsafe,WinTsf} {
+        if dst == 0 {return TSF_INVALID}
+        if fetched != 0 {std.ffi.MutPtr.from_raw<u32>(fetched).write(0)}
+        let start=tsf_load(obj+TSF_INDEX)
+        let n:u64=0
+        while n < count.to_u64() && start+n < 2 {
+            let hr=tsf_attr_object(false,start+n,dst+8*n)
+            if hr < 0 {
+                if n != 0 {tsf_release(tsf_load(dst)); tsf_store(dst,0)}
+                return hr
+            }
+            n=n+1
+        }
+        tsf_store(obj+TSF_INDEX,start+n)
+        if fetched != 0 {std.ffi.MutPtr.from_raw<u32>(fetched).write(n.to_u32())}
+        if n == count.to_u64() {0} else {1}
+    }
+}
+@export("tsf_rewind") pub fn tsf_cb_rewind(obj:u64) -> i32 {
+    provide {std.Unsafe} {tsf_store(obj+TSF_INDEX,0)}
+    0
+}
+@export("tsf_skip") pub fn tsf_cb_skip(obj:u64,count:u32) -> i32 {
+    provide {std.Unsafe} {
+        let end=tsf_load(obj+TSF_INDEX)+count.to_u64()
+        tsf_store(obj+TSF_INDEX,if end <= 2 {end} else {2})
+        if end <= 2 {0} else {1}
+    }
+}
+
+priv fn tsf_u32(p:u64,v:u32) needs {std.Unsafe} {std.ffi.MutPtr.from_raw<u32>(p).write(v)}
+@export("tsf_guid") pub fn tsf_cb_guid(obj:u64,dst:u64) -> i32 {
+    provide {std.Unsafe} {
+        if dst == 0 {return TSF_INVALID}
+        let id=if tsf_load(obj+TSF_INDEX) == 0 {TSF_PHRASE} else {TSF_FOCUSED}
+        tsf_u32(dst,(id.lo&4294967295).to_u32())
+        tsf_u32(dst+4,(id.lo>>32).to_u32())
+        tsf_u32(dst+8,(id.hi&4294967295).to_u32())
+        tsf_u32(dst+12,(id.hi>>32).to_u32())
+        0
+    }
+}
+@export("tsf_description") pub fn tsf_cb_description(obj:u64,dst:u64) -> i32 {
+    provide {std.Unsafe,WinTsf} {
+        if dst == 0 {return TSF_INVALID}
+        let name=if tsf_load(obj+TSF_INDEX) == 0 {"aun 文節"} else {"aun 選んでいる文節"}
+        let b=WinTsf.bstr(std.sys.utf8_to_utf16_nul(name))
+        tsf_store(dst,b)
+        if b == 0 {-2147024882} else {0}
+    }
+}
+@export("tsf_line") pub fn tsf_cb_line(obj:u64,dst:u64) -> i32 {
+    provide {std.Unsafe} {
+        if dst == 0 {return TSF_INVALID}
+        let bold=tsf_load(obj+TSF_INDEX).to_u32()
+        for i in 0..9 {tsf_u32(dst+4*i,0)}
+        tsf_u32(dst+16,1)
+        tsf_u32(dst+20,bold)
+        tsf_u32(dst+32,bold)
+        0
+    }
+}
+@export("tsf_set_line") pub fn tsf_cb_set_line(obj:u64,value:u64) -> i32 {-2147467263}
+@export("tsf_reset_line") pub fn tsf_cb_reset_line(obj:u64) -> i32 {0}

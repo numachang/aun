@@ -1,0 +1,220 @@
+namespace aun
+
+// Thread timers need no window. Keep one pending timer in the private TSF
+// compartment and use a window for popups or additional simultaneous timers.
+priv const TSF_WAITER:u64=400
+priv const TSF_STARTED:u64=408
+priv fn tsf_thread_cache() -> u64 needs {WinTsf,std.Unsafe} {
+    let name=tsf_units("msctf.dll")
+    name.push(0)
+    let h=WinTsf.loaded(name)
+    if h == 0 {return 0}
+    let f=WinTsf.symbol(h,c"TF_GetThreadMgr")
+    if f == 0 {return 0}
+    let mgr:u64=0
+    if WinTsf.manager(f,mut mgr) < 0 || mgr == 0 {return 0}
+    defer tsf_release(mgr)
+    let v=WinTsf.alloc(WinTsf.heap(),8,24)
+    if v == 0 {return 0}
+    defer tsf_free(v)
+    tsf_cache(v,mgr,0,false)
+}
+priv fn tsf_thread_timer(p:u64,h:u64,delay:u32) -> bool needs {WinTsf,std.Unsafe} {
+    let owner=tsf_load(p+TSF_PARENT)
+    if owner == 0 || tsf_load(owner+TSF_WAITER) != 0 {return false}
+    let active=tsf_thread_cache()
+    defer tsf_release(active)
+    if active != owner {return false}
+    let proc=WinTsf.symbol(h,c"tsf_idle")
+    if proc == 0 {return false}
+    let started=WinTsf.ticks()
+    let id=WinTsf.timer(0,0,delay,proc)
+    if id == 0 {return false}
+    let _=tsf_add(p)
+    tsf_store(owner+TSF_WAITER,p)
+    tsf_store(p+TSF_STARTED,started.to_u64())
+    tsf_store(p+TSF_TIMER,id)
+    true
+}
+
+// KillTimer cannot revoke an already queued WM_TIMER, so check its generation too.
+priv const TSF_WINDOW:u64=304
+priv const TSF_TIMER:u64=312
+priv const TSF_GENERATION:u64=320
+priv const TSF_POLLS:u64=328
+priv const TSF_POPUP:u64=384
+priv fn tsf_cancel(p:u64,hwnd:u64) needs {WinTsf,std.Unsafe} {
+    let id=tsf_load(p+TSF_TIMER)
+    if id != 0 {
+        tsf_store(p+TSF_TIMER,0)
+        let _ = WinTsf.cancel(hwnd,id)
+        if hwnd == 0 {
+            tsf_store(tsf_load(p+TSF_PARENT)+TSF_WAITER,0)
+            tsf_release(p)
+        }
+    }
+}
+priv fn tsf_hide(p:u64) needs {WinTsf,std.Unsafe} {
+    let hwnd=tsf_load(p+TSF_WINDOW)
+    tsf_cancel(p,hwnd)
+    if tsf_load(p+TSF_POPUP) == 2 {
+        tsf_store(p+TSF_POPUP,1)
+        let _ = WinTsf.show(hwnd,0)
+        let _ = WinTsf.title(hwnd,[0])
+    }
+}
+priv fn tsf_destroy(p:u64) needs {WinTsf,std.Unsafe} {
+    let hwnd=tsf_load(p+TSF_WINDOW)
+    if hwnd == 0 {return}
+    tsf_hide(p)
+    tsf_store(p+TSF_WINDOW,0)
+    tsf_store(p+TSF_POPUP,0)
+    let _ = WinTsf.remove_data(hwnd,c"aun.TsfOwner")
+    let _ = WinTsf.destroy(hwnd)
+}
+priv fn tsf_location(ctx:u64,ec:u64,comp:u64,rect:u64) -> bool needs {WinTsf,std.Unsafe} {
+    let view:u64=0
+    if WinTsf.out(tsf_slot(ctx,9),ctx,mut view) == 0 && view != 0 {
+        defer tsf_release(view)
+        let range:u64=0
+        if WinTsf.out(tsf_slot(comp,3),comp,mut range) == 0 && range != 0 {
+            defer tsf_release(range)
+            if WinTsf.four(tsf_slot(view,4),view,ec,range,rect,rect+16) == 0 && tsf_load(rect+8) != 0 {return true}
+        }
+    }
+    let focus=WinTsf.focus()
+    if focus == 0 || WinTsf.caret(rect) == 0 || WinTsf.screen(focus,rect) == 0 {return false}
+    tsf_store(rect+8,tsf_load(rect))
+    true
+}
+priv fn tsf_coord(addr:u64) -> i32 needs {std.Unsafe} {
+    std.ffi.Ptr.from_raw<i32>(addr).read()
+}
+priv fn tsf_label(d:Display) -> str {
+    let keys = if d.candidates.is_empty() { d.keys } else { d.focus_keys }
+    let label = "  "
+    if keys.len() > 60 {label.push(keys[keys.len()-60..])} else {label.push(keys)}
+    let start=(d.selected/9)*9
+    let count=if d.candidates.len()-start < 9 {d.candidates.len()-start} else {9}
+    for i in start..start+count {
+        label.push("\r\n")
+        label.push(if i == d.selected {" ▶ "} else {"　 "})
+        std.text.push_scalar(mut label,(49+i-start).to_u32())
+        label.push("  ")
+        label.push(d.candidates[i])
+    }
+    if count > 0 {
+        for i in 0..d.meaning.len() {
+            if i == 3 {break}
+            label.push("\r\n  ・")
+            let n:u64=0
+            for c in d.meaning[i].chars() {
+                if n == 60 {break}
+                if n == 28 || n == 56 {label.push("\r\n    ")}
+                std.text.push_scalar(mut label,c)
+                n=n+1
+            }
+        }
+    }
+    label
+}
+
+priv fn tsf_candidates(hwnd:u64,tmp:u64,d:Display) needs {WinTsf,std.Unsafe} {
+    let label=tsf_label(d)
+    let lines:i32=1
+    for c in label.chars() {if c == 10 {lines=lines+1}}
+    let title=tsf_units(label)
+    title.push(0)
+    let _ = WinTsf.title(hwnd,title)
+    let width:i32=if lines == 1 {label.len().to_i32()*10+16} else if d.meaning.is_empty() {320} else {520}
+    let height:i32=lines*20+6
+    let x=tsf_coord(tmp)
+    let y=tsf_coord(tmp+12)+4
+    if tsf_coord(tmp+4) == tsf_coord(tmp+12) {y=y+20}
+    let info=tmp+24
+    tsf_store(info,40)
+    let monitor=WinTsf.monitor(tmp,2)
+    if monitor != 0 && WinTsf.info(monitor,info) != 0 {
+        if x+width > tsf_coord(info+28) {x=tsf_coord(info+28)-width}
+        if x < tsf_coord(info+20) {x=tsf_coord(info+20)}
+        if y+height > tsf_coord(info+32) {y=tsf_coord(tmp+4)-height-4}
+        if y < tsf_coord(info+24) {y=tsf_coord(info+24)}
+    }
+    let _ = WinTsf.place(hwnd,0,x,y,width,height,0x0054)
+}
+priv fn tsf_present(p:u64,ctx:u64,ec:u64,tmp:u64,d:Display,consult:bool) needs {WinTsf,std.Unsafe} {
+    tsf_hide(p)
+    let idle=consult && d.typing
+    tsf_store(p+TSF_POLLS,0)
+    let visible=(!d.candidates.is_empty() || consult) && tsf_location(ctx,ec,tsf_load(p+TSF_ACTIVE),tmp)
+    if !idle && !visible {return}
+    let h:u64=0
+    if WinTsf.module(6,tsf_anchor,mut h) == 0 {return}
+    if visible && tsf_load(p+TSF_POPUP) == 0 {tsf_destroy(p)}
+    let hwnd=tsf_load(p+TSF_WINDOW)
+    if hwnd == 0 {
+        if !visible && tsf_thread_timer(p,h,80) {return}
+        let name=tsf_units("STATIC")
+        name.push(0)
+        if !visible {
+            hwnd=WinTsf.window(0,name,0,0,0,0,0,0,0xfffffffffffffffd,0,h,0)
+        } else {
+            hwnd=WinTsf.window(0x080000a8,name,0,0x80800080,0,0,0,0,0,0,h,0)
+        }
+        if hwnd == 0 {return}
+        if WinTsf.set_data(hwnd,c"aun.TsfOwner",p) == 0 {
+            let _ = WinTsf.destroy(hwnd)
+            return
+        }
+        tsf_store(p+TSF_WINDOW,hwnd)
+        if visible {tsf_store(p+TSF_POPUP,1)}
+    }
+    if idle {
+        tsf_schedule(p,h,hwnd,80)
+    }
+    if visible {
+        tsf_store(p+TSF_POPUP,2)
+        tsf_candidates(hwnd,tmp,d)
+    }
+}
+
+test "the popup includes the selected phrase keys and its dictionary senses" {
+    let d=Display {keys:"kouen",focus_keys:"kouen",candidates:["公園","講演"],selected:1,meaning:["大勢の前で話すこと。"]}
+    assert tsf_label(d) == "  kouen\r\n　 1  公園\r\n ▶ 2  講演\r\n  ・大勢の前で話すこと。"
+}
+priv fn tsf_schedule(p:u64,h:u64,hwnd:u64,delay:u32) needs {WinTsf,std.Unsafe} {
+    let proc=WinTsf.symbol(h,c"tsf_idle")
+    let id=tsf_load(p+TSF_GENERATION)+1
+    tsf_store(p+TSF_GENERATION,id)
+    if proc != 0 && WinTsf.timer(hwnd,id,delay,proc) != 0 {tsf_store(p+TSF_TIMER,id)}
+}
+priv fn tsf_again(p:u64) needs {WinTsf,std.Unsafe} {
+    let polls=tsf_load(p+TSF_POLLS)
+    let h:u64=0
+    if polls < 20 && WinTsf.module(6,tsf_anchor,mut h) != 0 {
+        tsf_store(p+TSF_POLLS,polls+1)
+        let hwnd=tsf_load(p+TSF_WINDOW)
+        if hwnd != 0 {tsf_schedule(p,h,hwnd,15)}
+        else {let _=tsf_thread_timer(p,h,15)}
+    }
+}
+@export("tsf_idle") pub fn tsf_cb_idle(hwnd:u64,message:u32,id:u64,time:u32) {
+    provide {std.Unsafe,WinTsf} {
+        let owner=if hwnd == 0 {tsf_thread_cache()} else {0}
+        defer tsf_release(owner)
+        if hwnd == 0 && owner == 0 {return}
+        let p=if hwnd == 0 {tsf_load(owner+TSF_WAITER)} else {WinTsf.data(hwnd,c"aun.TsfOwner")}
+        if p != 0 && tsf_load(p+TSF_TIMER) == id && tsf_load(p+TSF_WINDOW) == hwnd {
+            // A system-assigned ID can be recycled. Reject a message posted
+            // before this timer was armed, including across the 32-bit tick wrap.
+            if hwnd == 0 && ((time.to_u64()+4294967296-tsf_load(p+TSF_STARTED)) & 2147483648) != 0 {return}
+            let _ = tsf_add(p)
+            defer tsf_release(p)
+            tsf_cancel(p,hwnd)
+            let ctx=tsf_load(p+TSF_DOCUMENT)
+            if ctx != 0 && tsf_enabled(p,"") && !tsf_disabled(p,ctx) {
+                let _ = tsf_request(p,ctx,3,0,0)
+            }
+        }
+    }
+}

@@ -1,0 +1,115 @@
+namespace aun
+
+priv fn valid_dictionary(d:[u8]) -> bool {
+    d.len() >= 212 && std.bytes.starts_with(d,"aundict\n")
+        && std.bytes.load_u32_le(d,8) == 3 && std.bytes.load_u64_le(d,12) == d.len()
+}
+
+// aun.dict v3, trusted local file. All offsets here are byte offsets.
+@derive(Copy)
+priv struct Dict {
+    strings: u64, words: u64, count: u64, matrix: u64, size: u64, en: u64, n_en: u64
+}
+priv fn le(d: [u8], p: u64) -> u64 { std.bytes.load_u64_le(d, p) }
+priv fn pos(d: [u8], p: u64) -> u64 { std.bytes.load_u16_le(d, p).to_u64() }
+priv fn signed(d: [u8], p: u64) -> i32 {
+    let x = pos(d, p).to_i32()
+    if x < 32768 { x } else { x - 65536 }
+}
+priv fn header(d: [u8]) -> Dict {
+    Dict { strings: le(d, 36), words: le(d, 52), count: le(d, 60) / 19,
+        matrix: le(d, 68), size: std.bytes.load_u32_le(d, le(d, 20)).to_u64(),
+        en: le(d, 84), n_en: le(d, 92) / 12 }
+}
+priv fn field(d: [u8], dict: Dict, p: u64) -> [u8] {
+    let a = dict.strings + std.bytes.load_u32_le(d, p).to_u64()
+    d[a..a+d[p+4].to_u64()]
+}
+priv fn before(s: [u8], goal: [u8]) -> bool {
+    std.bytes.cmp(s, goal) is .Less
+}
+priv fn lookup_en(d: [u8], dict: Dict, key: [u8]) -> u64 {
+    english_prefix(d,dict,key).0
+}
+
+// No longer word can match once the first word >= key lacks this prefix.
+priv fn english_prefix(d: [u8], dict: Dict, key: [u8]) -> (u64,bool) {
+    let lo: u64 = 0
+    let hi = dict.n_en
+    while lo < hi {
+        let mid = (lo+hi)/2
+        if before(field(d, dict, dict.en + mid*12), key) { lo = mid+1 } else { hi = mid }
+    }
+    let p = dict.en + lo*12
+    if lo == dict.n_en { return (0,false) }
+    let found = field(d,dict,p)
+    if !std.bytes.starts_with(found,key) { return (0,false) }
+    (if found.len() == key.len() { p } else { 0 },true)
+}
+
+priv fn symbols(d: [u8], reading: str) -> Vec<str> {
+    let dict = header(d)
+    let table = le(d,196)
+    let count = le(d,204)/10
+    let lo: u64 = 0
+    let hi = count
+    while lo < hi {
+        let m = (lo+hi)/2
+        if before(field(d,dict,table+m*10),reading) { lo = m+1 } else { hi = m }
+    }
+    let out = Vec.new<str>()
+    for i in lo..count {
+        let row = table+i*10
+        if !(std.bytes.cmp(field(d,dict,row),reading) is .Equal) { break }
+        if d[row+9] != 0 { out.push(std.text.from_utf8_lossy(field(d,dict,row+5))) }
+    }
+    out
+}
+
+priv fn link(d: [u8], dict: Dict, right: u64, left: u64) -> i32 {
+    if left >= dict.size || right >= dict.size { return 0 }
+    signed(d, dict.matrix + 2*(right * dict.size + left))
+}
+
+priv struct Word {
+    start: u64, left: u64, right: u64, cost: i32, text: str, kind: u8,
+    reading: str, id: u64 = NONE, discount: i32 = 0, listed: bool = false,
+    after_wall: bool = false, recased: bool = false, follows_japanese: Option<bool> = .None
+}
+priv fn word(start: u64, id: u64, cost: i32, text: str, kind: u8) -> Word {
+    Word { start, left: id, right: id, cost, text: text.clone(), reading: text.clone(), kind }
+}
+
+priv fn japanese(d: [u8], dict: Dict, kana_at: Vec<Vec<Kana>>, start: u64, at: u64,
+                 first: u64, last: u64, used: u64, mut nodes: Vec<Vec<Word>>) {
+    if at == kana_at.len() { return }
+    for part in kana_at[at] {
+        let lo = first
+        let hi = last
+        while lo < hi {
+            let m = (lo+hi)/2
+            let s = field(d, dict, dict.words + m*19)
+            if before(s[used..], part.text) { lo = m+1 } else { hi = m }
+        }
+        let begin = lo
+        hi = last
+        while lo < hi {
+            let m = (lo+hi)/2
+            let s = field(d, dict, dict.words + m*19)
+            if std.bytes.starts_with(s[used..], part.text) { lo = m+1 } else { hi = m }
+        }
+        let next = at + part.width
+        let n = used + part.text.len()
+        let p = begin
+        while p < lo {
+            let offset = dict.words + p*19
+            if d[offset+4].to_u64() != n { break }
+            let text = std.text.from_utf8_lossy(field(d, dict, offset+5))
+            nodes[next].push(Word { start, left: pos(d,offset+10), right: pos(d,offset+12),
+                cost: signed(d,offset+14), text, listed:true,
+                reading:std.text.from_utf8_lossy(field(d,dict,offset)), kind: 'J', id: u24(d,offset+16) })
+            p = p+1
+        }
+        if p < lo { japanese(d, dict, kana_at, start, next, p, lo, n, mut nodes) }
+    }
+}

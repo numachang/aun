@@ -1,0 +1,160 @@
+namespace aun
+
+priv fn letter(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') }
+
+priv fn follows_kana(keys: [u8], at: u64) -> bool {
+    let i = at
+    while i > 0 && keys[i-1] == '-' { i = i-1 }
+    i != 0 && has("aiueon",keys[i-1])
+}
+
+priv fn word_kind(k: u8) -> str {
+    match k { 'J' => "japanese", 'E' => "english", 'B' => "space", _ => "symbol" }
+}
+priv fn word_tag(k: str) -> u8 {
+    match k { "japanese" => 'J', "english" => 'E', "space" => 'B', _ => 'S' }
+}
+
+priv fn lattice(d: [u8], dict: Dict, keys: [u8], fixed: Vec<Fixed>, prefs: Vec<Preference>) -> Vec<Vec<Word>> {
+    let nodes = Vec.new<Vec<Word>>()
+    let parts = Vec.new<Vec<Kana>>()
+    let walls = Vec.filled<bool>(keys.len()+1,false)
+    for range in fixed {
+        walls[range.start] = true
+        walls[range.end] = true
+        let at = range.start
+        for segment in range.words {
+            at = at+segment.keys.len()
+            walls[at] = true
+        }
+    }
+    nodes.push(Vec.new<Word>())
+    for i in 0..keys.len() {
+        nodes.push(Vec.new<Word>())
+        if keys[i] == '-' && !follows_kana(keys,i) { parts.push(Vec.new<Kana>()) }
+        else { parts.push(kana(keys[i..])) }
+    }
+    let wall: u64 = 0
+    for i in 0..keys.len() {
+        if i == wall {
+            wall = i+1
+            while wall < keys.len() && !walls[wall] { wall = wall+1 }
+        }
+        japanese(d, dict, parts, i, i, 0, dict.count, 0, mut nodes)
+        for k in parts[i] { nodes[i+k.width].push(word(i,1851,12000,k.text,'J')) }
+        latin(d,dict,keys[..wall],i,mut nodes)
+        special(d,dict,keys[..wall],i,mut nodes)
+        let c = keys[i]
+        if digit(c) {
+            let end = i+1
+            while end < wall && (digit(keys[end]) || (keys[end] == '.' && end+1 < wall && digit(keys[end+1]))) { end = end+1 }
+            nodes[end].push(word(i,2043,0,std.text.from_utf8_lossy(keys[i..end]),'S'))
+        } else if !letter(c) {
+            let id: u64 = if c == '.' { 2652 } else if c == ',' { 2658 } else { 2644 }
+            let value = if c == '.' { "。" } else if c == ',' { "、" } else { std.text.from_utf8_lossy(keys[i..i+1]) }
+            nodes[i+1].push(word(i,id,0,value,if c == ' ' { 'B' } else { 'S' }))
+        }
+        if prefs.len() != 0 { favor(keys,i,prefs,parts,mut nodes) }
+    }
+    if fixed.len() != 0 { apply_fixed(fixed,walls,mut nodes) }
+    nodes
+}
+
+priv fn apply_fixed(fixed: Vec<Fixed>, walls: Vec<bool>, mut nodes: Vec<Vec<Word>>) {
+    let boundary: u64 = 0
+    for end in 1..nodes.len() {
+        let keep = Vec.new<Word>()
+        for w in nodes[end] {
+            if w.start >= boundary {
+                keep.push(Word { after_wall:walls[w.start], ..w.clone() })
+            }
+        }
+        nodes[end] = move keep
+        if walls[end] { boundary = end }
+    }
+    for range in fixed {
+        let start = range.start
+        for s in range.words {
+            let end = start+s.keys.len()
+            for i in start+1..end { nodes[i].clear() }
+            let keep = Vec.new<Word>()
+            let kind = word_tag(s.kind)
+            for w in nodes[end] {
+                if w.start == start && w.text == s.surface && w.reading == s.reading && w.kind == kind {
+                    keep.push(Word { recased:false, follows_japanese:.None, ..w.clone() })
+                }
+            }
+            if keep.len() == 0 {
+                keep.push(Word { start,left:1851,right:1851,cost:0,text:s.surface.clone(),
+                    reading:s.reading.clone(),kind,after_wall:true })
+            }
+            nodes[end] = move keep
+            start = end
+        }
+    }
+}
+
+priv fn valid_input(keys: str, fixed: Vec<Fixed>) -> bool {
+    for i in 0..keys.len() {
+        if keys.byte(i) < 32 || keys.byte(i) > 126 { return false }
+    }
+    let last: u64 = 0
+    for range in fixed {
+        if range.start < last || range.start > range.end || range.end > keys.len() { return false }
+        let at = range.start
+        for segment in range.words {
+            if segment.keys.is_empty() || !std.bytes.starts_with(keys[at..],segment.keys) { return false }
+            at = at+segment.keys.len()
+        }
+        if range.words.len() > 0 && at != range.end { return false }
+        last = range.end
+    }
+    true
+}
+
+priv fn best_path(d: [u8], dict: Dict, nodes: Vec<Vec<Word>>, mut cache: Pass) -> (Vec<Word>,i32) {
+    search(d,dict,nodes,false,mut cache)
+    let ends = endings(d,dict,cache.paths[cache.paths.len()-1])
+    if ends.len() == 0 { return (Vec.new<Word>(),0) }
+    (trace(nodes,cache.paths,ends[0].1),ends[0].0)
+}
+priv fn conversion_text(result: Conversion) -> str {
+    let text = ""
+    for s in result.segments { text.push(s.surface) }
+    text
+}
+
+priv fn conversions(d: [u8], keys: str, context: str, fixed: Vec<Fixed>, prefs: Vec<Preference>, all: bool) -> Vec<Conversion> {
+    let recent = Recent {}
+    conversions_cached(d,keys,context,fixed,prefs,all,mut recent)
+}
+
+priv fn conversions_cached(d: [u8], keys: str, context: str, fixed: Vec<Fixed>, prefs: Vec<Preference>,
+                           all: bool, mut recent: Recent) -> Vec<Conversion> {
+    let out = Vec.new<Conversion>()
+    if !valid_input(keys,fixed) { return out }
+    let dict = header(d)
+    let nodes = lattice(d,dict,keys,fixed,prefs)
+    let best = best_path(d,dict,nodes,mut recent.first)
+    if keys.len() != 0 && best.0.len() == 0 { return out }
+    let first = render(keys,context,best.0,best.1)
+    let replaced = favor_single(keys,first,prefs,mut nodes)
+    if discount(d,dict,keys,context,first,mut nodes) || replaced {
+        let second = best_path(d,dict,nodes,mut recent.second)
+        first = render(keys,context,second.0,second.1)
+    }
+    out.push(move first)
+    if !all { return out }
+    search(d,dict,nodes,true,mut recent.texts)
+    let last = recent.texts.paths[keys.len()]
+    let seen = Set.new<str>()
+    let hashes = Set.new<u64>()
+    let _ = seen.insert(conversion_text(out[0]))
+    for pair in endings(d,dict,last) {
+        if !hashes.insert(last[pair.1].hash) { continue }
+        let chosen = trace(nodes,recent.texts.paths,pair.1)
+        let result = render(keys,context,chosen,pair.0)
+        if seen.insert(conversion_text(result)) { out.push(move result) }
+    }
+    out
+}

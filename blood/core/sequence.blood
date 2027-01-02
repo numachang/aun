@@ -1,0 +1,36 @@
+namespace aun
+
+priv const NONE: u64 = 16777215
+priv const EMPTY_PAIR: u64 = 4294967295
+priv fn u24(d: [u8], p: u64) -> u64 { pos(d,p) + 65536*d[p+2].to_u64() }
+priv fn idx(d: [u8], p: u64) -> u64 { std.bytes.load_u32_le(d,p).to_u64() }
+priv fn find_row(d: [u8], table: u64, a: u64, b: u64, id: u64) -> u64 {
+    let lo = a
+    let hi = b
+    while lo < hi {
+        let m = (lo+hi)/2
+        let current = u24(d, table + 5*m)
+        if current == id { return m }
+        if current < id { lo = m+1 } else { hi = m }
+    }
+    EMPTY_PAIR
+}
+
+priv fn follow(d: [u8], a: Path, id: u64, cost: i32) -> (u64, i32) {
+    if id == NONE || a.last == NONE { return (EMPTY_PAIR, cost) }
+    let start = le(d,132) + 5*a.last
+    let pairs = le(d,148)
+    let pair = find_row(d,pairs,idx(d,start),idx(d,start+5),id)
+    if pair == EMPTY_PAIR { return (EMPTY_PAIR, cost) }
+    let offsets = le(d,164)
+    let triples = le(d,180)
+    let n = offsets + 4*pair
+    let saved = if idx(d,n) == idx(d,n+4) { EMPTY_PAIR } else { pair }
+    let penalty = signed(d,pairs+5*pair+3)+1500
+    if a.pair != EMPTY_PAIR {
+        let p = offsets + 4*a.pair
+        let triple = find_row(d,triples,idx(d,p),idx(d,p+4),id)
+        if triple != EMPTY_PAIR { penalty = signed(d,triples+5*triple+3)+1000 }
+    }
+    (saved, if cost < penalty { cost } else { penalty })
+}

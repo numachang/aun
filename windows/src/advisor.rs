@@ -33,7 +33,17 @@ impl Model for InstalledModel {
     fn choose(&self, converter: &Converter, question: &Question) -> Option<Conversion> {
         // 候補を作るのには時間がかかるので、先につなぐ。
         let connection = Connection::open(&self.pipe, &self.folder)?;
+        #[cfg(feature = "blood")]
+        let aun::blood::Ranking {
+            items: mut candidates,
+            comparison,
+            close,
+        } = question.rank(converter);
+        #[cfg(feature = "blood")]
+        let comparison = comparison?;
+        #[cfg(not(feature = "blood"))]
         let mut candidates = question.candidates(converter);
+        #[cfg(not(feature = "blood"))]
         let (comparison, close) = Comparison::new(&question.context, &candidates)?;
         let chosen = *close.get(connection.choose(comparison)?)?;
         Some(candidates.swap_remove(chosen))

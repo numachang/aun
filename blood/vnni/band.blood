@@ -1,0 +1,63 @@
+namespace model
+
+priv const LANES: u64 = 16
+@derive(Copy)
+priv struct Band { values: [f32;16] = [0.0;16] }
+
+@align(64) priv struct Tile {
+    weights: [i8;256] = [0;256]
+    factors: [f32;16] = [0.0;16]
+    offsets: [f32;16] = [0.0;16]
+    // usdot treats inputs as unsigned. Subtract the excess 128 in each high byte once.
+    adjust: [i32;16] = [0;16]
+}
+
+priv fn pack_weight(mut t: Tile, lane: u64, w: Packed) {
+    t.factors[lane] = w.factor
+    t.offsets[lane] = w.offset
+    for j in 0..16u64 {
+        t.weights[(j/4)*64+lane*4+j%4] = w.values[j]
+        t.adjust[lane] = t.adjust[lane]-128*w.values[j].to_i32()
+    }
+}
+
+@inline(always) @overflow(wrap)
+priv fn pack_inputs(a: [i32;8], b: [i32;8], scale: f32) -> Inputs {
+    let v: [i32;16] = [0;16]
+    for i in 0..8u64 { v[i] = a[i]; v[i+8] = b[i] }
+    let q = std.simd.i32x16.from_array(v)
+    let sum = std.simd.i32x16.reduce_add(q)
+    let biased = std.simd.i32x16.wrapping_add(q,std.simd.i32x16.splat(32768))
+    let src = std.simd.u8x64.to_array(std.simd.i32x16.to_u8_bits(biased))
+    // One byte shuffle gives adjacent low and high words for each dot product.
+    let bytes: [u8;32] = [0;32]
+    for i in 0..16u64 {
+        let pos = (i/4)*8 + i%4
+        bytes[pos] = src[4*i]
+        bytes[pos+4] = src[4*i+1]
+    }
+    let words = std.simd.i32x8.to_array(std.simd.i32x8.from_u8_bits(std.simd.u8x32.from_array(bytes)))
+    Inputs { words, scale, sum: sum.to_f32() }
+}
+
+@inline(always)
+priv fn quad(x: i32) -> simd<u8,64> { std.simd.i32x16.to_u8_bits(std.simd.i32x16.splat(x)) }
+
+@inline(always) @overflow(wrap)
+priv fn product(t: Tile, x: Inputs) -> Band {
+    let lo = std.simd.i32x16.splat(0)
+    let hi = std.simd.i32x16.from_array(t.adjust)
+    for i in 0..4u64 {
+        let w = std.simd.i8x64.load_slice(t.weights,i*64)
+        lo = std.simd.u8x64.usdot(lo,quad(x.words[2*i]),w)
+        hi = std.simd.u8x64.usdot(hi,quad(x.words[2*i+1]),w)
+    }
+    let l = std.simd.i32x16.to_array(lo)
+    let h = std.simd.i32x16.to_array(hi)
+    let out: [f32;16] = [0.0;16]
+    for i in 0..16u64 {
+        let total = l[i]+(h[i] << 8)
+        out[i] = x.scale*(total.to_f32()*t.factors[i]-x.sum*t.offsets[i])
+    }
+    Band { values: out }
+}

@@ -1,0 +1,135 @@
+namespace model
+
+// GPT-2 byte alphabet skips ASCII control characters and a few Latin-1 gaps.
+priv fn symbol(byte: u8) -> str {
+    let b = byte.to_u32()
+    let cp = if b <= 32 { 256+b }
+             else if b >= 127 && b <= 160 { 256+33+b-127 }
+             else if b == 173 { 323u32 }
+             else { b }
+    std.text.from_scalar(cp)
+}
+
+priv fn character(m: Model, cp: u32, mut out: Vec<u64>) {
+    let utf8 = std.text.from_scalar(cp)
+    let bytes: [u8] = utf8
+    let pieces = Vec.with_capacity<str>(4)
+    for b in bytes { pieces.push(symbol(b)) }
+    while pieces.len() > 1 {
+        let rank = ROOT
+        let at: u64 = 0
+        for j in 0..pieces.len()-1 {
+            let pair = "${pieces[j]} ${pieces[j+1]}"
+            if m.ranks.get_cloned(pair) is .Some(r) {
+                if r < rank { rank = r; at = j }
+            }
+        }
+        if rank == ROOT { break }
+        let right = pieces.remove(at+1) catch { std.NotFound {} => { return } }
+        pieces[at].push(right)
+    }
+    for piece in pieces { out.push(m.ids.get_cloned(piece) ?? 0) }
+}
+
+priv fn tokens(m: Model, text: str, katakana: bool, mut out: Vec<u64>) {
+    for c in text.chars() {
+        if out.len() > m.context { break }
+        let cp: u32 = if c == 32 { 0x3000 }
+                      else if katakana && c >= 0x3041 && c <= 0x3096 { c+0x60 }
+                      else { c }
+        character(m,cp,mut out)
+    }
+}
+
+priv struct Sequence {
+    at: u64, cost: i64, ids: Vec<u64>, start: u64
+}
+
+@derive(Copy)
+priv struct Score { cost: i64, exact: bool }
+
+priv fn score(nodes: Vec<Node>, s: Sequence) -> Score {
+    let parent = ROOT
+    let total: f64 = 0.0
+    let exact = for i in 0..s.ids.len()-1 {
+        let at = child(nodes,parent,s.ids[i])
+        if at == ROOT { break false }
+        if i+1 >= s.start {
+            if nodes[at].next.len() == 0 { break false }
+            total = total+nodes[at].next[s.ids[i+1]].to_f64()
+        }
+        parent = at
+    } else { true }
+    Score { cost: s.cost-(total*1000.0).round().to_i64(), exact }
+}
+
+priv fn compare(m: Model, mut nodes: Vec<Node>, c: Comparison) -> i64 needs { std.tasks.Tasks } {
+    let opening = Vec.new<u64>()
+    if c.context.len() != 0 {
+        character(m,0xee02,mut opening)
+        tokens(m,c.context,false,mut opening)
+    }
+    if opening.len() > m.context { return -1 }
+    if c.candidates.len() == 0 {
+        opening.push(3)
+        keep(mut nodes,opening)
+        let known = nodes.len()
+        let wanted = Vec.new<u64>()
+        insert(m,mut nodes,opening,opening.len(),mut wanted)
+        read(m,mut nodes,known,wanted)
+        return -1
+    }
+    let small = m.blocks.len() < 12
+    let limit = c.candidates[0].cost.to_i64()+1000
+    let sequences = Vec.new<Sequence>()
+    character(m,0xee00,mut opening)
+    for at in 0..c.candidates.len() {
+        let candidate = c.candidates[at]
+        let cost = candidate.cost.to_i64()
+        if small && cost > limit { continue }
+        let ids = opening.clone()
+        tokens(m,candidate.reading,true,mut ids)
+        character(m,0xee01,mut ids)
+        let start = ids.len()
+        tokens(m,candidate.surface,false,mut ids)
+        ids.push(3)
+        if ids.len() > m.context { return -1 }
+        sequences.push(Sequence { at, cost, ids, start })
+        if small && sequences.len() == 5 { break }
+    }
+    if sequences.len() < 2 { return -1 }
+    keep(mut nodes,sequences[0].ids)
+    // Unread tokens can only increase the cost. Scores are stable by original index.
+    loop {
+        let best = ROOT
+        let first = ROOT
+        let second = ROOT
+        let scores = Vec.with_capacity<Score>(sequences.len())
+        for i in 0..sequences.len() {
+            let rank = score(nodes,sequences[i])
+            if best == ROOT || rank.cost < scores[best].cost { best = i }
+            if !rank.exact {
+                if first == ROOT || rank.cost < scores[first].cost {
+                    second = first
+                    first = i
+                } else if second == ROOT || rank.cost < scores[second].cost {
+                    second = i
+                }
+            }
+            scores.push(rank)
+        }
+        if scores[best].exact { return sequences[best].at.to_i64() }
+        let known = nodes.len()
+        let wanted = Vec.new<u64>()
+        insert(m,mut nodes,sequences[first].ids,sequences[first].start,mut wanted)
+        if second != ROOT {
+            insert(m,mut nodes,sequences[second].ids,sequences[second].start,mut wanted)
+        }
+        read(m,mut nodes,known,wanted)
+    }
+}
+
+priv fn request(m: Model, mut nodes: Vec<Node>, line: [u8]) -> i64 needs { std.tasks.Tasks } {
+    let c = std.json.decode_bytes<Comparison>(line) catch { std.json.Bad { .. } => { return -2 } }
+    compare(m,mut nodes,c)
+}

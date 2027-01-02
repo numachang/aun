@@ -1,0 +1,81 @@
+namespace aun
+
+priv fn wide_symbol(key: u8) -> str {
+    if key < 33 || key > 126 || letter(key) || digit(key) || has(".,\"'`*_@\\",key) { return "" }
+    let symbols = "！＂＃＄％＆＇（）＊＋，ー．／０１２３４５６７８９：；＜＝＞？＠ＡＢＣＤＥＦＧＨＩＪＫＬＭＮＯＰＱＲＳＴＵＶＷＸＹＺ「＼」＾＿｀ａｂｃｄｅｆｇｈｉｊｋｌｍｎｏｐｑｒｓｔｕｖｗｘｙｚ｛｜｝～"
+    let i = (key.to_u64()-33)*3
+    std.text.from_utf8_lossy(symbols[i..i+3])
+}
+
+priv fn open_ascii(before: str, key: u8) -> Option<bool> {
+    let opening: u8 = match key { ']' => '[', ')' => '(', '}' => '{', '>' => '<', _ => 0 }
+    if opening == 0 { return .None }
+    let wide_open = wide_symbol(opening)
+    let wide_close = wide_symbol(key)
+    let at = before.len()
+    let depth: u64 = 0
+    while at > 0 {
+        let end = at
+        at = before.floor_char_boundary(at-1)
+        let c = before[at..end]
+        let ascii = before.byte(at) == opening
+        if ascii || c == wide_open {
+            if depth == 0 { return .Some(ascii) }
+            depth = depth-1
+        } else if before.byte(at) == key || c == wide_close {
+            if before.byte(at) == '>' && at > 0 && has("-=",before.byte(at-1)) { continue }
+            depth = depth+1
+        }
+    }
+    .None
+}
+
+priv fn ascii_symbol(before: str, key: u8, arrow: bool, jp: bool, en: bool) -> bool {
+    if arrow || (key == '>' && (before.ends_with("-") || before.ends_with("="))) { return true }
+    if open_ascii(before,key) is .Some(typed) { return typed }
+    if has("?!",key) && jp { return false }
+    let quote = has("[]",key)
+    let at = before.len()
+    while at > 0 {
+        let end = at
+        at = before.floor_char_boundary(at-1)
+        let c = before[at..end]
+        if c == "\n" || c == "\r" || c == "\u{b}" || c == "\u{c}" || c == "\u{85}"
+            || c == "\u{2028}" || c == "\u{2029}" { break }
+        if quote && c.trim().is_empty() { continue }
+        return before.byte(at) < 128
+    }
+    !quote || (en && !jp)
+}
+
+priv fn render(keys: str, context: str, chosen: Vec<Word>, cost: i32) -> Conversion {
+    let jp = false
+    let en = false
+    for w in chosen { jp = jp || w.kind == 'J'; en = en || w.kind == 'E' }
+    let before = context.clone()
+    let segments = Vec.with_capacity<Segment>(chosen.len())
+    for i in 0..chosen.len() {
+        let index = chosen.len()-1-i
+        let w = chosen[index]
+        let end = if index == 0 { keys.len() } else { chosen[index-1].start }
+        let typed = keys[w.start..end].clone()
+        let surface = if !jp && w.recased { w.reading.clone() } else { w.text.clone() }
+        let reading = w.reading.clone()
+        if !jp && en && ((typed == "." && surface == "。") || (typed == "," && surface == "、")) {
+            surface = typed.clone()
+            reading = typed.clone()
+        }
+        if w.kind == 'S' && typed.len() == 1 {
+            let c = typed.byte(0)
+            let wide = wide_symbol(c)
+            if !wide.is_empty() {
+                let arrow = has("-=",c) && end < keys.len() && keys.byte(end) == '>'
+                surface = if ascii_symbol(before,c,arrow,jp,en) { typed.clone() } else { move wide }
+                reading = surface.clone()
+            }
+        }
+        before.push(surface)
+        segments.push(Segment { keys:typed, reading, surface, kind:word_kind(w.kind) })
+    }
+    Conversion {segments,cost}
+}

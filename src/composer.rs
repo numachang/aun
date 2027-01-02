@@ -90,8 +90,8 @@ pub struct CandidatesView<'a> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Question {
     pub context: String,
-    keys: String,
-    fixed: Vec<Fixed>,
+    pub(crate) keys: String,
+    pub(crate) fixed: Vec<Fixed>,
 }
 
 impl Question {
@@ -106,6 +106,8 @@ impl Question {
 /// 1つの入力欄の、確定前の入力。
 #[derive(Default)]
 pub struct Composer {
+    #[cfg(feature = "blood")]
+    remote: Option<crate::blood::Remote>,
     state: State,
     committed: String,
 }
@@ -188,6 +190,10 @@ struct Candidate {
 
 impl Composer {
     pub fn is_empty(&self) -> bool {
+        #[cfg(feature = "blood")]
+        if let Some(remote) = &self.remote {
+            return remote.is_empty();
+        }
         matches!(self.state, State::Empty)
     }
 
@@ -200,6 +206,35 @@ impl Composer {
     /// `context`は、カーソルの直前にある文章。入力がないところから始めるときにだけ呼ぶ。
     /// アプリから取れなければ`None`を返すと、直近の確定文を使う。
     pub fn press(
+        &mut self,
+        converter: &Converter,
+        context: impl FnOnce() -> Option<String>,
+        key: Key,
+    ) -> Response {
+        #[cfg(feature = "blood")]
+        if self.remote.is_some() || (matches!(self.state, State::Empty) && converter.blood_active())
+        {
+            let before = self.is_empty().then(context).flatten();
+            if self.remote.is_none() {
+                self.remote = crate::blood::Remote::start(converter);
+            }
+            if let Some(remote) = &mut self.remote {
+                if let Some(response) = remote.press(converter, key, before.as_deref()) {
+                    return response;
+                }
+                // 前回の表示が残っているときは、消さずに確定して入力先にキーを返す。
+                let text = remote.text();
+                self.remote = None;
+                if !text.is_empty() {
+                    return commit(text, vec![], !matches!(key, Key::Enter));
+                }
+            }
+            return self.press_local(converter, || before, key);
+        }
+        self.press_local(converter, context, key)
+    }
+
+    fn press_local(
         &mut self,
         converter: &Converter,
         context: impl FnOnce() -> Option<String>,
@@ -228,6 +263,10 @@ impl Composer {
     }
 
     pub fn view(&self) -> View<'_> {
+        #[cfg(feature = "blood")]
+        if let Some(remote) = &self.remote {
+            return remote.view();
+        }
         let (input, choice) = match &self.state {
             State::Empty => return View::default(),
             State::Typing(input) => (input, None),
@@ -255,6 +294,10 @@ impl Composer {
 
     /// 打っている途中で、まだ答えをもらっていない入力。
     pub fn question(&self) -> Option<Question> {
+        #[cfg(feature = "blood")]
+        if let Some(remote) = &self.remote {
+            return remote.question();
+        }
         match &self.state {
             State::Typing(input) if !input.is_answered => Some(Question {
                 context: input.before.context.clone(),
@@ -276,6 +319,10 @@ impl Composer {
         if self.question().as_ref() != Some(question) {
             return false;
         }
+        #[cfg(feature = "blood")]
+        if let Some(remote) = &mut self.remote {
+            return remote.answer(converter, answer);
+        }
         let State::Typing(input) = &mut self.state else {
             return false;
         };
@@ -286,6 +333,10 @@ impl Composer {
 
     /// 表示を見て決めるキーか。答えを待ってから渡すと、速く打っても同じ結果になる。
     pub fn waits_for_answer(&self, key: Key) -> bool {
+        #[cfg(feature = "blood")]
+        if let Some(remote) = &self.remote {
+            return remote.waits_for_answer(key);
+        }
         match (&self.state, key) {
             (State::Typing(input), Key::Space) => !input.takes_space(),
             (
@@ -298,6 +349,13 @@ impl Composer {
 
     /// アプリが入力を打ち切った。表示していた文字は確定したことになる。
     pub fn terminated(&mut self) {
+        #[cfg(feature = "blood")]
+        if let Some(remote) = &mut self.remote {
+            if !remote.notify("Terminated") {
+                self.remote = None;
+            }
+            return;
+        }
         match mem::take(&mut self.state) {
             State::Empty => {}
             State::Typing(input) | State::Choosing(input, _) => self.remember(&input.text()),
@@ -306,6 +364,12 @@ impl Composer {
 
     /// 確定した文を忘れる。入力の途中のものは残す。
     pub fn forget(&mut self) {
+        #[cfg(feature = "blood")]
+        if let Some(remote) = &mut self.remote
+            && !remote.notify("Forget")
+        {
+            self.remote = None;
+        }
         self.committed.clear();
     }
 
