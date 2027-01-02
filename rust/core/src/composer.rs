@@ -793,7 +793,7 @@ impl Input {
                 lessons.push(lesson);
                 continue;
             }
-            let Some(lesson) = Lesson::learn(&words, &chosen) else {
+            let Some(lesson) = Lesson::learn(&self.before.context, &words, &chosen) else {
                 continue;
             };
             let keys = new[chosen.start].0.start..new[chosen.end - 1].0.end;
@@ -2069,6 +2069,72 @@ mod tests {
         let session = session.enter("hanasukouen").then(&[Key::Left, Key::Space]);
         let session = session.choose("話す|[公園]").learn();
         assert_eq!(session.retyped("makenokouen").1, "負けの|公園");
+    }
+
+    /// `context`の後に`keys`を打つ。
+    fn after(mut session: Session, context: &str, keys: &str) -> Session {
+        session.context = Some(context.to_owned());
+        session.enter(keys)
+    }
+
+    #[test]
+    fn a_word_is_learned_for_the_word_committed_before_it() {
+        let choose = |session, context, shown: &str| {
+            let session = after(session, context, "kouen").then(&[Key::Space]);
+            session.choose(shown).learn()
+        };
+        let session = choose(learner(), "教授の", "[講演]");
+        let mut session = choose(session, "負けの", "[公園]");
+        for (context, keys, expected) in [
+            ("教授の", "kouen", "講演"),
+            ("昨日の教授の", "kouen", "講演"),
+            ("負けの", "kouen", "公園"),
+            ("", "kyoujunokouen", "教授の|講演"),
+            ("", "makenokouen", "負けの|公園"),
+        ] {
+            session.context = Some(context.to_owned());
+            let shown;
+            (session, shown) = session.retyped(keys);
+            assert_eq!(shown, expected, "{context}|{keys}");
+        }
+    }
+
+    #[test]
+    fn a_word_learned_within_an_input_returns_after_a_commit() {
+        let session = after(learner(), "", "kyoujunokouen").then(&[Key::Left, Key::Space]);
+        let session = session.choose("教授の|[講演]").learn();
+        assert_eq!(after(session, "教授の", "kouen").shown(), "講演");
+    }
+
+    #[test]
+    fn a_learned_word_is_the_place_of_the_next_one() {
+        let words = "ひる 1 1 100 昼\nに 1 1 100 に\nはし 1 1 100 橋\nはし 1 1 500 箸\n\
+                     を 1 1 100 を\nとる 1 1 100 撮る\nとる 1 1 500 取る";
+        let choose = |session, context, keys, shown: &str| {
+            let session = after(session, context, keys).then(&[Key::Space]);
+            session.choose(shown).learn()
+        };
+        let session = choose(Session::of(words), "昼に", "hashi", "[箸]");
+        let session = choose(session, "箸を", "toru", "[取る]");
+        let session = choose(session, "川に", "hashi", "[橋]");
+        let session = choose(session, "川を", "toru", "[撮る]");
+        assert_eq!(
+            after(session, "", "hirunihashiwotoru").shown(),
+            "昼に|箸を|取る"
+        );
+    }
+
+    #[test]
+    fn a_word_learned_at_the_start_of_a_sentence_is_only_favored_after_a_word() {
+        let session = learner().enter("kouen").then(&[Key::Space]);
+        let mut session = session.choose("[講演]").learn();
+        for (context, expected) in [("", "講演"), ("負けた。", "講演"), ("負けの", "公園")]
+        {
+            session.context = Some(context.to_owned());
+            let shown;
+            (session, shown) = session.retyped("kouen");
+            assert_eq!(shown, expected, "{context}");
+        }
     }
 
     #[test]

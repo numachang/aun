@@ -15,7 +15,7 @@ priv fn word_tag(k: str) -> u8 {
     match k { "japanese" => 'J', "english" => 'E', "space" => 'B', _ => 'S' }
 }
 
-priv fn lattice(d: [u8], dict: Dict, keys: [u8], fixed: Vec<Fixed>, prefs: Vec<Preference>, literals: Vec<Span>) -> Vec<Vec<Word>> {
+priv fn lattice(d: [u8], dict: Dict, keys: [u8], fixed: Vec<Fixed>, prefs: Vec<Preference>, places: Vec<str>, literals: Vec<Span>) -> Vec<Vec<Word>> {
     let nodes = Vec.new<Vec<Word>>()
     let parts = Vec.new<Vec<Kana>>()
     let walls = Vec.filled<bool>(keys.len()+1,false)
@@ -69,7 +69,7 @@ priv fn lattice(d: [u8], dict: Dict, keys: [u8], fixed: Vec<Fixed>, prefs: Vec<P
             if c == ' ' && restarts { mark.right = 0 }
             nodes[i+1].push(move mark)
         }
-        if prefs.len() != 0 { favor(keys,i,prefs,parts,mut nodes) }
+        if prefs.len() != 0 { favor(keys,places,i,prefs,parts,mut nodes) }
     }
     if fixed.len() != 0 || literals.len() != 0 { apply_fixed(fixed,walls,mut nodes) }
     nodes
@@ -155,16 +155,29 @@ priv fn conversions_cached(d: [u8], keys: str, context: str, fixed: Vec<Fixed>, 
         let corrected = for f in fixed { if f.start < span.end && span.start < f.end { break true } } else { false }
         if !corrected { kept.push(span) }
     }
-    let nodes = lattice(d,dict,keys,fixed,prefs,kept)
+    let places = places_before(context,keys.len(),[])
+    let nodes = lattice(d,dict,keys,fixed,prefs,places,kept)
     let best = best_path(d,dict,nodes,mut recent.first)
     if keys.len() != 0 && best.0.len() == 0 { return out }
     let first = render(keys,context,best.0,best.1)
-    let replaced = favor_single(keys,first,prefs,mut nodes)
-    if discount(d,dict,keys,context,first,mut nodes) || replaced {
-        let second = best_path(d,dict,nodes,mut recent.second)
-        first = render(keys,context,second.0,second.1)
+    places = places_before(context,keys.len(),first.segments)
+    let within = places_within(prefs,places)
+    let none = Vec.filled<str>(places.len(),"")
+    // A learned word is the place of the next one, so solve again until the places settle.
+    for pass in 0..4 {
+        let moved = pass > 0 || within != none
+        if moved { nodes = lattice(d,dict,keys,fixed,prefs,places,kept) }
+        let replaced = favor_single(keys,places,first,prefs,mut nodes)
+        if !discount(d,dict,keys,context,first,mut nodes) && !replaced && !moved { break }
+        let solved = best_path(d,dict,nodes,mut recent.second)
+        let best = render(keys,context,solved.0,solved.1)
+        places = places_before(context,keys.len(),best.segments)
+        if out.is_empty() { out.push(move best) } else { out[0] = move best }
+        let next = places_within(prefs,places)
+        if next == within { break }
+        within = move next
     }
-    out.push(move first)
+    if out.is_empty() { out.push(move first) }
     if !all { return out }
     search(d,dict,nodes,true,mut recent.texts)
     let last = recent.texts.paths[keys.len()]
