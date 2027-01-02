@@ -107,7 +107,14 @@ fn complete(engines: [&Converter; 2]) {
         "statusde",
         "cd docum",
         "kyouha",
+        "tanaka@example.com",
+        "tanaka@example.com.au",
+        "tanaka@example.com.arigatou",
+        "kyousrc/tanaka/main.rs",
+        "tanaka@|make.com",
+        "/|make",
     ] {
+        let (context, keys) = keys.split_once('|').unwrap_or(("", keys));
         for ending in [
             &[Key::Tab, Key::Enter, Key::Enter][..],
             &[Key::Tab, Key::Tab, Key::Down, Key::Up, Key::Enter],
@@ -117,12 +124,20 @@ fn complete(engines: [&Converter; 2]) {
             &[Key::Tab, Key::Char('n'), Key::Char('o'), Key::Enter],
             &[Key::Space, Key::Tab, Key::Other],
             &[Key::Backspace, Key::Tab, Key::Other],
+            &[
+                Key::Left,
+                Key::ShiftLeft,
+                Key::ShiftLeft,
+                Key::Backspace,
+                Key::Backspace,
+                Key::Other,
+            ],
         ] {
             for k in keys.chars().map(key).chain(ending.iter().copied()) {
                 let name = format!("{keys} {ending:?} {k:?}");
                 let [a, b] = [0, 1].map(|i| {
                     let waits = composers[i].waits_for_answer(k);
-                    let response = composers[i].press(engines[i], || Some(String::new()), k);
+                    let response = composers[i].press(engines[i], || Some(context.to_owned()), k);
                     (waits, response)
                 });
                 assert_eq!(a, b, "{name}");

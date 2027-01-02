@@ -27,12 +27,8 @@ priv fn special(d: [u8], dict: Dict, keys: [u8], start: u64, mut nodes: Vec<Vec<
         nodes[end].push(word(start,1851,cost,std.text.from_utf8_lossy(keys[start..end]),'E'))
     }
     if end == keys.len() || keys[end] != '.' { return }
-    let extensions = ["bat","c","cfg","conf","cpp","cs","css","csv","dll","docx","env","exe","gif",
-        "git","go","h","html","ini","java","jpg","js","json","jsonl","jsx","kt","lock","log","md",
-        "pdf","php","png","pptx","ps1","py","rb","rs","sh","sql","svg","swift","tar","toml","ts",
-        "tsv","tsx","txt","xlsx","xml","yaml","yml","zip"]
     let width: u64 = 0
-    for ext in extensions {
+    for ext in file_extensions() {
         if ext.len() > width && std.bytes.starts_with(keys[end+1..],ext) { width = ext.len() }
     }
     if width > 0 {
