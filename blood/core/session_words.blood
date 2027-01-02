@@ -15,6 +15,9 @@ priv struct Session {
     focus: u64 = 0
     choices: Vec<Candidate> = []
     selected: u64 = 0
+    completing: u64 = 0
+    completions: Vec<str> = []
+    spelling: bool = false
 }
 
 priv struct Candidate { text: str, words: Vec<Segment> }
@@ -27,6 +30,7 @@ pub struct Display {
     keys: str = ""
     phrases: Vec<PhraseView> = []
     candidates: Vec<str> = []
+    completions: Vec<str> = []
     selected: u64 = 0
     focus_keys: str = ""
     commit: str = ""

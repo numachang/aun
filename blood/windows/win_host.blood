@@ -101,7 +101,7 @@ priv fn win_drop(h:u64) needs {WinHost} {
 priv fn wants_answer(s:Session, key:str) -> bool {
     if s.keys.is_empty() || s.choosing || s.answered { return false }
     key == "Consult" || key == "Enter" || key == "ShiftSpace" || key == "Left"
-        || key == "Up" || key == "Down" || key == "Other" || (key == "Space" && !session_takes_space(s))
+        || key == "Up" || key == "Down" || key == "Other" || (key == "Tab" && s.completions.is_empty()) || (key == "Space" && !session_takes_space(s))
 }
 
 priv fn win_press(h:u64, key:str, context:str, is_private:bool) -> Display needs { WinHost, std.os.Libc } {

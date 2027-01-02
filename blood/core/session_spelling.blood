@@ -1,0 +1,304 @@
+namespace aun
+
+// Find the English word behind an unfinished or misspelled run of letters.
+priv const SPELLING_MAX:u64 = 20
+
+priv struct Spelling { distance: u64, unfinished: bool, level: u8, typed: str, surface: str }
+
+priv fn spelling_consonant(c: u8) -> bool { !has("aiueoAIUEO",c) }
+
+priv fn spelling_consonants(keys: [u8]) -> bool {
+    for c in keys { if !spelling_consonant(c) { return false } }
+    true
+}
+
+// "de", "k" and "desh" are kana or may still become kana.
+priv fn spelling_kana(keys: str) -> bool {
+    let n = keys.len()
+    while n > 0 && spelling_consonant(keys.byte(n-1)) { n = n-1 }
+    let tail = keys.len()-n
+    if tail > 2 { return false }
+    if tail == 2 {
+        let a = keys.byte(n)
+        let b = keys.byte(n+1)
+        if !(a == b || b == 'y' || (b == 'h' && has("cstd",a)) || (a == 't' && b == 's')) { return false }
+    }
+    n == 0 || !session_read(keys[..n]).is_empty()
+}
+
+priv fn spelling_level(d: [u8], dict: Dict, word: str) -> bool {
+    lookup_en(d,dict,word) != 0 || lookup_en(d,dict,std.text.ascii_lower_str(word)) != 0
+}
+
+// A finished word followed by a particle, such as "Slackd" on the way to "Slackで".
+priv fn spelling_then_kana(d: [u8], dict: Dict, typed: str) -> bool {
+    let at: u64 = if typed.len() > 7 { typed.len()-3 } else { 4 }
+    while at < typed.len() {
+        if spelling_kana(typed[at..].clone()) && spelling_level(d,dict,typed[..at].clone()) { return true }
+        at = at+1
+    }
+    false
+}
+
+priv fn spelling_lower(c: u8) -> u8 { if upper(c) { c+32 } else { c } }
+
+priv fn spelling_bit(letter: u8) -> u32 { 1u32 << (letter&31).to_u32() }
+
+// The end of the words whose letter at `at` comes before `letter`, or equals it.
+priv fn spelling_end(d: [u8], dict: Dict, from: u64, end: u64, at: u64, letter: u8, equal: bool) -> u64 {
+    let lo = from
+    let hi = end
+    while lo < hi {
+        let mid = (lo+hi)/2
+        let c = field(d,dict,dict.en+mid*12)[at]
+        if c < letter || (equal && c == letter) { lo = mid+1 } else { hi = mid }
+    }
+    lo
+}
+
+// rows[len*21+i] is the distance between the first i typed letters and the
+// first len letters of a word. Missing, extra, wrong and swapped letters each
+// count as one. Lengths that differ by more than `most` are too far.
+priv fn spelling_row(typed: [u8], most: u64, len: u64, letter: u8, previous: u8, mut rows: Vec<u64>) -> u64 {
+    let c = spelling_lower(letter)
+    let p = spelling_lower(previous)
+    let least: u64 = 100
+    for i in 0..21 { rows[len*21+i] = 100 }
+    for i in 0..typed.len()+1 {
+        if i+most < len || i > len+most { continue }
+        let n = len
+        if i > 0 {
+            n = rows[(len-1)*21+i-1]+(if typed[i-1] == c { 0 } else { 1 })
+            n = std.num.min(n,std.num.min(rows[(len-1)*21+i],rows[len*21+i-1])+1)
+            if i > 1 && len > 1 && typed[i-2] == c && typed[i-1] == p {
+                n = std.num.min(n,rows[(len-2)*21+i-2]+1)
+            }
+        }
+        rows[len*21+i] = n
+        least = std.num.min(least,n)
+    }
+    least
+}
+
+// The letters that can follow without exceeding `most`.
+priv fn spelling_next(typed: [u8], most: u64, len: u64, previous: u8, rows: Vec<u64>) -> u32 {
+    let bits: u32 = 0
+    for i in 0..typed.len()+1 {
+        if rows[len*21+i] < most { return 0xffffffff }
+        if i == typed.len() { break }
+        let swapped = len > 0 && i+1 < typed.len() && rows[(len-1)*21+i] < most &&
+            typed[i+1] == spelling_lower(previous)
+        if rows[len*21+i] == most || swapped { bits = bits | spelling_bit(typed[i]) }
+    }
+    bits
+}
+
+// The words are sorted, so skip every word whose beginning is already too far.
+// Words from..end share their first len letters. Allowing two typos among the
+// first four letters would leave too many words to visit.
+priv fn spelling_walk(d: [u8], dict: Dict, typed: [u8], most: u64, from: u64, end: u64, len: u64,
+                      unfinished: bool, mut rows: Vec<u64>, mut all: Vec<Spelling>) {
+    let distance = rows[len*21+typed.len()]
+    let starts = distance == 1 && !unfinished
+    if starts { for i in from..end { spelling_add(d,dict,dict.en+i*12,101,mut all) } }
+    let at = from
+    if field(d,dict,dict.en+at*12).len() == len {
+        if distance <= most { spelling_add(d,dict,dict.en+at*12,distance,mut all) }
+        at = at+1
+    }
+    if at >= end { return }
+    let limit: u64 = if len < 4 { 1 } else { most }
+    let previous: u8 = if len == 0 { 0 } else { field(d,dict,dict.en+at*12)[len-1] }
+    let bits = spelling_next(typed,limit,len,previous,rows)
+    while at < end {
+        let letter = field(d,dict,dict.en+at*12)[len]
+        if bits & spelling_bit(letter) == 0 {
+            let next = letter
+            while next <= 'z' && bits & spelling_bit(next) == 0 { next = next+1 }
+            if next > 'z' { return }
+            at = spelling_end(d,dict,at,end,len,next,false)
+            continue
+        }
+        let last = spelling_end(d,dict,at,end,len,letter,true)
+        if spelling_row(typed,most,len+1,letter,previous,mut rows) <= limit {
+            spelling_walk(d,dict,typed,most,at,last,len+1,unfinished || starts,mut rows,mut all)
+        }
+        at = last
+    }
+}
+
+priv fn spelling_typos(d: [u8], dict: Dict, typed: [u8], names: bool, mut all: Vec<Spelling>) {
+    if typed.len() < 6 { return }
+    let most: u64 = if typed.len() < 8 { 1 } else { 2 }
+    let rows = Vec.filled<u64>(24*21,100)
+    for i in 0..21 { rows[i] = i }
+    // Capitalized names come before every lowercase word.
+    let first = if names { 0 } else { spelling_end(d,dict,0,dict.n_en,0,'a',false) }
+    if first < dict.n_en { spelling_walk(d,dict,typed,most,first,dict.n_en,0,false,mut rows,mut all) }
+}
+
+priv fn spelling_case(typed: str, surface: str) -> str {
+    let all = true
+    for i in 0..typed.len() { let c = typed.byte(i); if !upper(c) { all = false } }
+    for i in 0..surface.len() { let c = surface.byte(i); if upper(c) { return surface.clone() } }
+    if all { return std.text.ascii_upper_str(surface) }
+    if upper(typed.byte(0)) {
+        let out = std.text.ascii_upper_str(surface[..1].clone())
+        out.push(surface[1..])
+        return out
+    }
+    surface.clone()
+}
+
+priv fn spelling_before(a: Spelling, b: Spelling) -> bool {
+    if a.distance != b.distance { return a.distance < b.distance }
+    if a.unfinished != b.unfinished { return b.unfinished }
+    if a.level != b.level { return a.level < b.level }
+    if a.typed.len() != b.typed.len() { return a.typed.len() < b.typed.len() }
+    before(a.typed,b.typed)
+}
+
+priv fn spelling_add(d: [u8], dict: Dict, p: u64, distance: u64, mut all: Vec<Spelling>) {
+    for c in field(d,dict,p) { if !letter(c) { return } }
+    let surface = if d[p+11] != 0 { field(d,dict,p+6) } else { field(d,dict,p) }
+    let item = Spelling {distance: distance%100, unfinished: distance >= 100, level: d[p+5],
+        typed: std.text.from_utf8_lossy(field(d,dict,p)), surface: std.text.from_utf8_lossy(surface)}
+    all.push(move item)
+}
+
+priv fn spelling_prefix(d: [u8], dict: Dict, prefix: str, mut all: Vec<Spelling>) {
+    let lo: u64 = 0
+    let hi = dict.n_en
+    while lo < hi {
+        let mid = (lo+hi)/2
+        if before(field(d,dict,dict.en+mid*12),prefix) { lo = mid+1 } else { hi = mid }
+    }
+    for i in lo..dict.n_en {
+        let p = dict.en+i*12
+        let word = field(d,dict,p)
+        if !std.bytes.starts_with(word,prefix) { break }
+        spelling_add(d,dict,p,0,mut all)
+    }
+}
+
+priv fn spellings(d: [u8], prefs: Vec<Preference>, typed: str, typos: bool) -> Vec<str> {
+    let dict = header(d)
+    let lower = std.text.ascii_lower_str(typed)
+    let capital = lower != typed
+    let found = Vec.new<Spelling>()
+    spelling_prefix(d,dict,lower,mut found)
+    if capital {
+        let name = std.text.ascii_upper_str(lower[..1].clone())
+        name.push(lower[1..])
+        spelling_prefix(d,dict,name,mut found)
+    }
+    if found.is_empty() && typos && !spelling_then_kana(d,dict,typed) {
+        spelling_typos(d,dict,lower,capital,mut found)
+    }
+    let chosen = ""
+    for p in prefs { if p.kind == "spelling" && p.reading == typed { chosen = p.surface.clone() } }
+    // Select the best few instead of sorting every word that starts the same way.
+    let out = Vec.new<str>()
+    let used = Vec.filled<bool>(found.len(),false)
+    if !chosen.is_empty() {
+        for item in found {
+            if spelling_case(typed,item.surface) == chosen { out.push(chosen.clone()); break }
+        }
+    }
+    while out.len() < 5 {
+        let best = found.len()
+        for i in 0..found.len() {
+            if !used[i] && (best == found.len() || spelling_before(found[i],found[best])) { best = i }
+        }
+        if best == found.len() { break }
+        used[best] = true
+        let text = spelling_case(typed,found[best].surface)
+        if !out.contains(text) { out.push(text) }
+    }
+    out
+}
+
+// A last "g" in "感g" may still become kana, so it is not English yet.
+priv fn spelling_has_english(words: Vec<Segment>, first: u64) -> bool {
+    for i in first..words.len() {
+        let waits = i > first && i+1 == words.len() && spelling_consonants(words[i].keys)
+        if words[i].kind == "english" && !waits { return true }
+    }
+    false
+}
+
+priv fn session_complete(d: [u8], mut s: Session, prefs: Vec<Preference>) {
+    s.completions.clear()
+    s.completing = 0
+    let words = session_flatten(s.phrases)
+    let japanese = for w in words { if w.kind == "japanese" { break true } } else { false }
+    // Leave Tab to the app while typing a command or an English sentence.
+    if !japanese && has(s.keys,' ') { return }
+    let first = s.keys.len()
+    while first > 0 && s.keys.len()-first < SPELLING_MAX && letter(s.keys.byte(first-1)) { first = first-1 }
+    for f in s.fixed { if f.end > first { first = f.end } }
+    let start: u64 = 0
+    for i in 0..words.len() {
+        let at = start
+        start = start+words[i].keys.len()
+        if at < first || s.keys.len()-at < 4 { continue }
+        if !spelling_has_english(words,i) { return }
+        let typed = s.keys[at..].clone()
+        if i+1 == words.len() && spelling_level(d,header(d),typed) { return }
+        // After Japanese, most apparent misspellings are particles joined to a word.
+        let found = spellings(d,prefs,typed,i == 0 || words[i].kind == "english")
+        if !found.is_empty() {
+            s.completing = at
+            s.completions = move found
+            return
+        }
+    }
+}
+
+priv fn session_choose_spelling(d: [u8], mut s: Session, prefs: Vec<Preference>) {
+    let start = s.completing
+    let end = s.keys.len()
+    let keys = s.keys[start..].clone()
+    s.restore = s.fixed.clone()
+    s.choices.clear()
+    for text in s.completions { s.choices.push(Candidate {text: text.clone(), words: [session_english(keys,text)]}) }
+    s.choosing = true
+    s.spelling = true
+    s.selected = 0
+    let words = s.choices[0].words.clone()
+    session_fix(d,mut s,prefs,Fixed {start,end,words})
+}
+
+priv fn without_spaces(text: str) -> str {
+    let out = ""
+    for c in text.chars() { if c != 32 { std.text.push_scalar(mut out, c) } }
+    out
+}
+
+// Changes of case, width or spaces alone are ordinary English choices.
+priv fn respelled(typed: str, surface: str) -> bool {
+    std.text.is_ascii(surface) &&
+        std.text.ascii_lower_str(without_spaces(typed)) != std.text.ascii_lower_str(without_spaces(surface))
+}
+
+test "one typo is a missing, extra, wrong or swapped letter" {
+    let word = "aesthetics"
+    for typed in ["aestetics","aestheticcs","aesthatics","aesthteics","easthetics"] {
+        let rows = Vec.filled<u64>(24*21,100)
+        for i in 0..21 { rows[i] = i }
+        for i in 0..word.len() {
+            let previous: u8 = if i == 0 { 0 } else { word.byte(i-1) }
+            let _ = spelling_row(typed,2,i+1,word.byte(i),previous,mut rows)
+        }
+        assert rows[word.len()*21+typed.len()] == 1
+    }
+}
+
+test "particles in progress are not misspellings" {
+    for keys in ["d","de","desh","dek","ts"] { assert spelling_kana(keys) }
+    for keys in ["cs","ly","ment"] { assert !spelling_kana(keys) || keys == "ly" }
+    assert spelling_case("Aesth","aesthetic") == "Aesthetic" && spelling_case("AESTH","aesthetic") == "AESTHETIC"
+    assert spelling_case("snowf","Snowflake") == "Snowflake"
+    assert respelled("recieve","receive") && !respelled("make","Make") && !respelled("ime","ｉｍｅ")
+    assert respelled("snowf","Snowflake Cortex") && !respelled("visualstudio","Visual Studio")
+}

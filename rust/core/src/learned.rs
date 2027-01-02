@@ -50,6 +50,8 @@ pub struct Learned {
     japanese: BTreeMap<String, Choices>,
     english: BTreeMap<String, Choices>,
     symbols: BTreeMap<String, ChosenSymbol>,
+    /// 書きかけか打ち間違いの綴りと、選んだ語。変換には使わず、候補の順だけを決める。
+    spellings: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -98,11 +100,20 @@ impl Word {
         (is_learnable && word.is_sound()).then_some(word)
     }
 
+    fn is_respelled(&self) -> bool {
+        self.kind == Kind::English && is_respelled(&self.reading, &self.surface)
+    }
+
     fn is_sound(&self) -> bool {
         let is_letters = |text: &str| !text.is_empty() && text.chars().all(|c| c.is_alphabetic());
         self.reading.chars().count() <= MAX_READING_CHARS
             && is_letters(&self.reading)
-            && is_letters(&self.surface)
+            && if self.is_respelled() {
+                // `Snowflake Cortex`のような名前もある。
+                is_letters(&self.surface.replace(' ', ""))
+            } else {
+                is_letters(&self.surface)
+            }
             && (!is_single_char(&self.reading)
                 || self.kind == Kind::Japanese && !self.surface.chars().all(is_kana))
     }
@@ -145,7 +156,20 @@ impl Site {
     }
 }
 
+/// 大文字と小文字、全角と半角、空白だけの違いは含まない。
+pub(crate) fn is_respelled(typed: &str, surface: &str) -> bool {
+    let letters = |text: &str| text.replace(' ', "");
+    surface.is_ascii() && !letters(surface).eq_ignore_ascii_case(&letters(typed))
+}
+
 impl Lesson {
+    /// 打った綴りと違う英単語を選んだこと。ほかの語なら`None`。
+    pub(crate) fn spelling(word: &Segment) -> Option<Self> {
+        let word = Word::joined(std::slice::from_ref(word))?;
+        let sites = Vec::new();
+        (word.is_respelled()).then_some(Self(Change::Learn { word, sites }))
+    }
+
     pub(crate) fn symbol(word: &Segment) -> Self {
         Self(Change::Symbol(Word {
             kind: word.kind,
@@ -195,6 +219,12 @@ impl Learned {
                 "site":"","before":"","after":"","count":symbol.streak
             }));
         }
+        for (reading, surface) in &self.spellings {
+            records.push(serde_json::json!({
+                "kind":"spelling","reading":reading,"surface":surface,
+                "site":"","before":"","after":"","count":1
+            }));
+        }
         records
     }
     pub(crate) fn has_symbol(&self, reading: &str, symbol: &str) -> bool {
@@ -220,6 +250,9 @@ impl Learned {
                 chosen.streak = chosen.streak.saturating_add(1);
             }
             Change::Learn { word, .. } | Change::Forget(word) if !word.is_sound() => {}
+            Change::Learn { word, .. } if word.is_respelled() => {
+                self.spellings.insert(word.reading, word.surface);
+            }
             Change::Learn { word, sites } => {
                 if let Some(symbol) = self.symbols.get_mut(&word.reading) {
                     symbol.streak = 0;
@@ -265,6 +298,10 @@ impl Learned {
         let is_learned = (choices.streak > 0 && choices.latest == old.surface)
             || at_sites.any(|surface| *surface == old.surface);
         (is_learned && !is_same_reading).then_some(Lesson(Change::Forget(old)))
+    }
+
+    pub(crate) fn spelling(&self, typed: &str) -> Option<&str> {
+        self.spellings.get(typed).map(String::as_str)
     }
 
     pub(crate) fn has_prefix(&self, kind: Kind, prefix: &str) -> bool {

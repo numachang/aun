@@ -99,10 +99,15 @@ priv fn session_key(d: [u8], mut s: Session, key: str, context: str, prefs: Vec<
         }
         return
     }
-    if key == "Space" || key == "ShiftSpace" || key == "Up" || key == "Down" {
+    if key == "Tab" && !s.choosing && !s.completions.is_empty() {
+        session_choose_spelling(d, mut s, prefs)
+        return
+    }
+    if key == "Space" || key == "ShiftSpace" || key == "Up" || key == "Down" || (key == "Tab" && s.choosing && s.spelling) {
         if !s.choosing {
             session_solve(d, mut s, prefs, true)
             s.choosing = true
+            s.spelling = false
             s.restore = s.fixed.clone()
             session_move(mut s, false, true)
         }
@@ -114,15 +119,17 @@ priv fn session_key(d: [u8], mut s: Session, key: str, context: str, prefs: Vec<
             session_select(d, mut s, prefs, at)
         }
     } else if key == "Left" || key == "Right" {
-        if s.choosing { session_move(mut s, key=="Left", false) }
+        if s.choosing { s.spelling = false; session_move(mut s, key=="Left", false) }
         else if key == "Left" {
             s.choosing = true
+            s.spelling = false
             s.restore = s.fixed.clone()
             session_move(mut s, true, true)
         }
     } else if key == "ShiftLeft" || key == "ShiftRight" {
-        if s.choosing { session_resize(d, mut s, prefs, key=="ShiftLeft") }
+        if s.choosing { s.spelling = false; session_resize(d, mut s, prefs, key=="ShiftLeft") }
     } else if key == "Hiragana" || key == "Katakana" || key == "HalfKatakana" || key == "WideLetters" || key == "Letters" {
+        s.spelling = false
         session_rewrite(d, mut s, prefs, key)
     } else if key == "Backspace" || key == "Escape" {
         if s.choosing {
@@ -148,6 +155,7 @@ priv fn session_key(d: [u8], mut s: Session, key: str, context: str, prefs: Vec<
 priv fn press(d: [u8], mut session: Session, key: str, context: str, prefs: Vec<Preference>, answer: Vec<Segment>) -> Display {
     let out = Display {}
     session_key(d, mut session, key, context, prefs, answer, mut out)
+    if key != "Answer" && !session.keys.is_empty() && !session.choosing { session_complete(d, mut session, prefs) }
     if out.pass_key && key.len() == 1 && has("[](){}<>", key.byte(0)) {
         session.remembered.push(key)
         session.remembered = session_recent(session.remembered)
@@ -161,6 +169,7 @@ priv fn session_display(session:Session, move out:Display) -> Display {
     out.context = session.context.clone()
     out.fixed = session.fixed.clone()
     out.typing = !session.choosing && !session.answered
+    if !session.choosing { out.completions = session.completions.clone() }
     out.wait_space = !session.choosing && !session_takes_space(session)
     for i in 0..session.phrases.len() {
         let phrase = session.phrases[i]

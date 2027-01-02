@@ -14,8 +14,9 @@ priv fn lesson_file() -> str needs {WinHost} {
 }
 
 priv fn remember(mut prefs:Vec<Preference>, word:LessonWord, site:str, before:str, after:str) {
-    let kind = if site == "symbol" { "symbol" } else { word.kind }
-    let name = if site == "symbol" { "" } else { site }
+    let own = site == "symbol" || site == "spelling"
+    let kind = if own { site } else { word.kind }
+    let name = if own { "" } else { site }
     let step:i32 = if kind == "symbol" {1} else if name == "" {1000} else {10000}
     let discount = step
     for i in 0..prefs.len() {
@@ -46,6 +47,10 @@ priv fn apply_lesson(mut prefs:Vec<Preference>, lesson:Lesson) {
     if lesson.learn is .Some(change) {
         let w = change.word
         if !learnable(w) { return }
+        if w.kind == "english" && respelled(w.reading,w.surface) {
+            remember(mut prefs,w,"spelling","","")
+            return
+        }
         for i in 0..prefs.len() {
             if prefs[i].kind == "symbol" && prefs[i].reading == w.reading { prefs[i].discount = 0 }
         }
@@ -109,4 +114,13 @@ test "replaying lessons retains sites and caps the global spelling discount" {
     assert log.waiting.is_empty() && log.prefs[0].discount == 1000
     replay(mut log,"")
     assert log.prefs.is_empty()
+}
+
+test "a chosen spelling only orders the offered words" {
+    let prefs = Vec.new<Preference>()
+    for surface in ["Snowflake","Snowflake Cortex"] {
+        let word = LessonWord {kind:"english",reading:"snowf",surface:surface.clone()}
+        apply_lesson(mut prefs,Lesson {learn:.Some(LessonChange {word,sites:[]})})
+    }
+    assert prefs.len() == 1 && prefs[0].kind == "spelling" && prefs[0].surface == "Snowflake Cortex"
 }

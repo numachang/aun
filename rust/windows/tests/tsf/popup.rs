@@ -177,6 +177,55 @@ fn the_keys_are_shown_below_the_input_until_the_list_opens() {
 }
 
 #[test]
+fn unfinished_english_lists_words_below_the_keys_and_tab_chooses_one() {
+    run(|app| {
+        let screen = screen(app, false);
+        app.field.owner.position.set(at(200, 100));
+        app.enter("rel");
+        app.settle();
+        let typing = area_of(window().unwrap());
+        app.enter("ea");
+        app.settle();
+        let offering = area_of(window().unwrap());
+        assert_eq!((offering.left, offering.top), (typing.left, typing.top));
+        assert!(offering.bottom > typing.bottom + 50);
+        assert_eq!(shown_keys(app, &screen).as_deref(), Some("relea"));
+
+        assert!(app.press(VK_TAB));
+        assert_eq!(app.shown(), "[release]");
+        let list: ITfCandidateListUIElement = element(app, &screen).unwrap();
+        assert_eq!(texts(&list), ["release", "released"]);
+        assert!(app.press(VK_TAB));
+        assert_eq!(app.shown(), "[released]");
+        assert!(app.press(VK_RETURN));
+        app.assert_ended("released");
+    });
+}
+
+#[test]
+fn tab_is_left_to_an_app_that_cannot_show_the_words() {
+    run(|app| {
+        let _screen = screen(app, true);
+        app.enter("relea");
+        assert!(!app.press(VK_TAB));
+        app.assert_ended("relea");
+    });
+}
+
+#[test]
+fn tab_chooses_the_next_word_in_a_list_that_the_app_draws() {
+    run(|app| {
+        let screen = screen(app, false);
+        app.enter("relea");
+        screen.draws.set(true);
+        assert!(app.press(VK_TAB));
+        assert_eq!(app.shown(), "[release]");
+        assert!(app.press(VK_TAB));
+        assert_eq!(app.shown(), "[released]");
+    });
+}
+
+#[test]
 fn an_app_that_draws_the_keys_itself_gets_them_and_no_window() {
     run(|app| unsafe {
         let screen = screen(app, true);
@@ -473,7 +522,32 @@ pub(crate) fn check_native(app: &App) {
     assert!(app.press(VK_ESCAPE));
     assert_eq!(screen.element.get(), None);
 
+    // アプリが打鍵だけを描くときは、見えない候補をTabで選ばない。
+    app.enter("aest");
+    assert!(!app.press(VK_TAB));
+    app.assert_ended("aest");
+
     screen.draws.set(false);
+    app.enter("aest");
+    assert!(app.press(VK_TAB));
+    let words: ITfCandidateListUIElement = element(app, &screen).unwrap();
+    unsafe { assert_eq!(words.GetSelection().unwrap(), 0) };
+    let chosen = texts(&words);
+    assert!(chosen.contains(&"aesthetics".to_owned()), "{chosen:?}");
+    assert!(app.press(VK_RETURN));
+    app.assert_ended(&format!("aest{}", chosen[0]));
+
+    // 一覧だけをアプリが描くときも、続けてTabで選べる。
+    app.enter("recieve");
+    screen.draws.set(true);
+    assert!(app.press(VK_TAB));
+    assert!(app.press(VK_TAB));
+    let words: ITfCandidateListUIElement = element(app, &screen).unwrap();
+    unsafe { assert_eq!(words.GetSelection().unwrap(), 1) };
+    assert!(app.press(VK_ESCAPE));
+    assert!(app.press(VK_ESCAPE));
+    screen.draws.set(false);
+
     app.enter("kouen");
     assert!(app.press(VK_SPACE));
     let list: ITfCandidateListUIElement = element(app, &screen).unwrap();

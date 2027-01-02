@@ -77,7 +77,8 @@ priv fn erase_last(mut word: Segment) -> bool {
         word.keys = keep_tsu(word.keys[..ends[0].prev].clone(), word.reading)
         word.surface = session_form(word.reading, form)
     } else {
-        let as_shown = word.kind == "english" && std.text.char_count(word.surface) == word.keys.len()
+        let as_shown = word.kind == "english" && std.text.char_count(word.surface) == word.keys.len() &&
+            !respelled(word.keys, word.surface)
         word.keys = session_pop(word.keys)
         word.reading = session_pop(word.reading)
         word.surface = if as_shown { session_pop(word.surface) } else { word.keys.clone() }
