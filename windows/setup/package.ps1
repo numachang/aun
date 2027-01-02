@@ -51,6 +51,7 @@ try {
         if ($Blood) { $build += '--features', 'aun-windows/blood' }
         Invoke-Checked cargo $build
     }
+    Invoke-Checked cargo 'build', '--release', '-p', 'aun-tray'
     if ($target32 -notin (Invoke-Checked rustup 'target', 'list', '--installed')) {
         Invoke-Checked rustup 'target', 'add', $target32
     }
@@ -83,6 +84,7 @@ Copy-Item -LiteralPath (Join-Path $release 'aun_entry.dll') -Destination $entry
 if (-not $Native) {
     Copy-Item -LiteralPath (Join-Path $release 'aun_windows.dll'), (Join-Path $release 'aun_model.exe') -Destination $files
 }
+Copy-Item -LiteralPath (Join-Path $release 'aun_tray.exe') -Destination $files
 Copy-Item -LiteralPath $dictionaries -Destination $files
 foreach ($name in $models.Keys) {
     Copy-Item -LiteralPath $models[$name] -Destination (Join-Path $files $name)

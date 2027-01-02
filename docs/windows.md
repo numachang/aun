@@ -17,6 +17,8 @@ flowchart LR
     end
     composer -->|mmapで読む| dict["aun.dictとmeanings.tsv<br>全アプリで共有"]
     dll <-->|名前付きパイプ| model["aun_model.exe<br>小型AIモデルで僅差の候補を選ぶ"]
+    tray["aun_tray.exe<br>タスクトレイと設定の窓"] -->|レジストリ| model
+    tray -->|レジストリ| dll
 ```
 
 TSF（Text Services Framework）は、WindowsがIMEとアプリをつなぐ仕組みです。WindowsはIMEのDLLを各アプリに読み込み、[アプリと同じ制限](https://learn.microsoft.com/en-us/windows/apps/develop/input/input-method-editor-requirements)の中で動かします。
@@ -170,6 +172,7 @@ DLLは`press`の後に、`commit`があれば書き込み、`view`を表示し�
 | `rust/windows/src/settings.rs` | 使う人の設定を、レジストリから読む |
 | `rust/windows/src/model.rs` | モデルのプロセスとのやり取り。両方の側を持つ |
 | `rust/windows/src/bin/aun_model.rs` | モデルのプロセス |
+| `windows/tray/` | タスクトレイのアイコンと設定の窓（`aun_tray.exe`）のクレート |
 | `windows/entry/` | 入口のDLLのクレート。変えるとアプリの開き直しが要るので、本体を替える仕組みと登録のほかは置かない |
 | `windows/entry/src/service.rs` | 本体の起動と入れ替え |
 | `windows/entry/src/installed.rs` | 使う版を選んで読み込む |
@@ -216,9 +219,17 @@ TSFを呼ぶと、その途中でDLLのどの入り口も呼ばれることが�
 
 [Microsoftの指針](https://learn.microsoft.com/en-us/windows/apps/develop/input/input-method-editor-requirements)に合わせ、阿吽の顔は白い箱に黒で描きます。「あ」と「A」は、タスクバーの色に合わせて黒と白を選びます。小さくすると口がつぶれるので、大きさごとに画素に合わせて描きます。
 
+## 設定の窓
+
+`aun_tray.exe`が、タスクトレイのアイコンと[設定の窓](spec.md#設定の窓)を出します。IMEのDLLには窓を足しません。DLLはアプリごとに読み込まれ、設定を変える窓はPCに1つでよいためです。
+
+- **起動**: サインインしたときに、タスク スケジューラがふだんの権限で起動する。両方の版が入っていれば、先に起動したものだけが残り、両方の版の設定を出す。版を入れ替えると、入れた版のものに替わる。
+- **設定の書き方**: 版ごとのレジストリのキーに書くだけで、DLLやモデルのプロセスとは直接やり取りしない。読む側は、次に使うときに読み直す。
+- **見た目**: Windowsの標準の部品を使う。キーボードと読み上げに、自分で描かなくても対応できる。
+
 ## 登録と配布
 
-- `C:\Program Files\aun\<版>\`に、本体のDLL、`aun.dict`、候補の意味、英訳、絵文字の`meanings.tsv`、モデルの`aun_model.exe`と`model.gguf`と`model-small.gguf`、使わせてもらっているデータと部品のライセンス（`licenses`）を置く。この場所は、制限の強いアプリからも読める。使用中のDLLは上書きできないので、版ごとにフォルダーを分ける。
+- `C:\Program Files\aun\<版>\`に、本体のDLL、`aun.dict`、候補の意味、英訳、絵文字の`meanings.tsv`、モデルの`aun_model.exe`と`model.gguf`と`model-small.gguf`、設定の`aun_tray.exe`、使わせてもらっているデータと部品のライセンス（`licenses`）を置く。この場所は、制限の強いアプリからも読める。使用中のDLLは上書きできないので、版ごとにフォルダーを分ける。
 - `C:\Program Files\aun\entry-<ソースの識別子>\`に、入口のDLLを置く。ソースが同じなら、登録したものを使い続ける。
 - 使う版の名前は、`C:\Program Files\aun\current.txt`に書く。全アプリに読み込まれるDLLを選ぶので、管理者だけが書ける場所から動かさない。
 - 登録には、TSFの関数を使う。Windowsの設定を変えるので、管理者の権限が要る。

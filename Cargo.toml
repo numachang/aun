@@ -1,5 +1,5 @@
 [workspace]
-members = ["rust/core", "rust/windows", "windows/entry"]
+members = ["rust/core", "rust/windows", "windows/entry", "windows/tray"]
 # WindowsのDLLは、Macではビルドできない。
 default-members = ["rust/core"]
 resolver = "3"
