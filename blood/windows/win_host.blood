@@ -117,7 +117,7 @@ priv fn edit_key(mut e:Editor, key:str, context:str, is_private:bool) -> Display
     if is_private { e.session.remembered = ""; e.session.context = "" }
     else if e.session.keys.is_empty() && key.len() == 1 {
         refresh_lessons(e.learned,mut e.log)
-        if e.strokes.items.is_empty() { e.strokes.enabled = !e.learned.is_empty() && records_corrections() }
+        if e.strokes.items.is_empty() { e.strokes.record = if e.learned.is_empty() { .Off } else { chosen_record() } }
     }
     let d = e.dictionary.view_of()
     let empty = Vec.new<Preference>()
@@ -162,7 +162,7 @@ priv fn edit_key(mut e:Editor, key:str, context:str, is_private:bool) -> Display
         let _ = submit(e.endpoint,"Learn",std.json.encode(out.lessons))
     }
     if is_private || key == "Terminated" || key == "Reset" { e.strokes = Strokes {} }
-    else if key != "Consult" && e.strokes.enabled {
+    else if key != "Consult" && !(e.strokes.record is .Off) {
         if record_key(mut e.strokes,key,out.keys,out.commit,WinHost.ticks()) is .Some(record) {
             let _ = submit(e.endpoint,"Record",std.json.encode(record))
         }

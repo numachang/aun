@@ -12,9 +12,11 @@ disable    自分の入力方式の一覧から、aunを外す。unregisterが�
 use-xsmall 小さくて軽い小型AIモデルを使う。すぐに切り替わる。
 use-small  標準の小型AIモデルに戻す。
 record-retyping
-           Backspaceで打ち直した入力を、自分のフォルダーに残す。次に確定する入力から効く。初めは残さない。
+           Backspaceで打ち直した入力だけを、自分のフォルダーに残す。次に確定する入力から効く。初めは残さない。
+record-all
+           打った入力を全部、自分のフォルダーに残す。打ち直していないパスワードも残ることがある。
 stop-recording
-           打ち直した入力を残すのをやめる。残したファイルは消さない。
+           打鍵を残すのをやめる。残したファイルは消さない。
 check      登録とファイルが残っていないか調べる。何も変えない。
 
 registerとunregisterには、管理者の権限が要る。
@@ -22,7 +24,7 @@ registerとunregisterには、管理者の権限が要る。
 [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'High')]
 param(
     [Parameter(Mandatory)]
-    [ValidateSet('register', 'unregister', 'enable', 'disable', 'use-small', 'use-xsmall', 'record-retyping', 'stop-recording', 'check')]
+    [ValidateSet('register', 'unregister', 'enable', 'disable', 'use-small', 'use-xsmall', 'record-retyping', 'record-all', 'stop-recording', 'check')]
     [string]$Action
 )
 
@@ -466,7 +468,8 @@ switch ($Action) {
     'use-small' { Set-Choice 'Model' 'small'; '小型AIモデルをsmallにしました。'; exit }
     'use-xsmall' { Set-Choice 'Model' 'xsmall'; '小型AIモデルをxsmallにしました。'; exit }
     'record-retyping' { Set-Choice 'Record' 'retyping'; "打ち直した入力を、%LOCALAPPDATA%\$Product\retyped.jsonlに残します。"; exit }
-    'stop-recording' { Set-Choice 'Record' 'nothing'; '打ち直した入力を、もう残しません。'; exit }
+    'record-all' { Set-Choice 'Record' 'all'; "打った入力を全部、%LOCALAPPDATA%\$Product\retyped.jsonlに残します。打ち直していないパスワードも、残ることがあります。"; exit }
+    'stop-recording' { Set-Choice 'Record' 'nothing'; '打鍵を、もう残しません。'; exit }
     default {
         Assert-Administrator
         if (-not $PSCmdlet.ShouldProcess($env:COMPUTERNAME, "$($Edition.Name)の$Action")) {

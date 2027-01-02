@@ -219,7 +219,7 @@ priv fn answer(mut state: Loaded, message: [u8]) -> u8 needs { Win, std.os.Libc,
         }
         if lines.len() > 0 { append("\\learned.jsonl",lines) }
     } else if req.Record is .Some(record) {
-        if setting("Record","retyping") {
+        if setting("Record","retyping") || setting("Record","all") {
             let lines = std.bytes.Bytes.new()
             lines.push_str(std.json.encode(record))
             lines.push_byte('\n')
