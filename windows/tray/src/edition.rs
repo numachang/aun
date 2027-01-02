@@ -1,0 +1,216 @@
+//! 入っている版と、その設定。設定は、IMEとモデルのプロセスが読む。
+
+use std::path::{Path, PathBuf};
+use std::{fs, io, ptr};
+
+use windows::Win32::System::Registry::*;
+use windows_core::{HSTRING, Result};
+
+/// `windows/setup/edition.psd1`と`blood.psd1`の、`Product`と`Name`。
+const EDITIONS: [(&str, &str); 2] = [("aun", "aun Rust"), ("aun-blood", "aun Blood")];
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Model {
+    Standard,
+    Light,
+}
+
+#[derive(Clone, Debug)]
+pub struct Edition {
+    pub name: &'static str,
+    pub version: String,
+    key: String,
+    /// 学習と打ち直しの記録を置くフォルダー。
+    pub records: PathBuf,
+}
+
+impl Edition {
+    /// `programs`（Program Files）に入っている版。`local`は、LOCALAPPDATA。
+    pub fn installed(programs: &Path, local: &Path) -> Vec<Self> {
+        let found = EDITIONS.iter().filter_map(|&(product, name)| {
+            let current = fs::read_to_string(programs.join(product).join("current.txt")).ok()?;
+            Some(Self {
+                name,
+                version: current.trim_start_matches('\u{feff}').trim().to_owned(),
+                key: format!("Software\\{product}"),
+                records: local.join(product),
+            })
+        });
+        found.collect()
+    }
+
+    pub fn model(&self) -> Model {
+        match self.read("Model").as_deref() {
+            Some("xsmall") => Model::Light,
+            _ => Model::Standard,
+        }
+    }
+
+    /// 次の問い合わせから切り替わる。
+    pub fn set_model(&self, model: Model) -> Result<()> {
+        let value = match model {
+            Model::Standard => "small",
+            Model::Light => "xsmall",
+        };
+        self.write("Model", value)
+    }
+
+    pub fn records_retyping(&self) -> bool {
+        self.read("Record").as_deref() == Some("retyping")
+    }
+
+    pub fn record_retyping(&self, on: bool) -> Result<()> {
+        self.write("Record", if on { "retyping" } else { "nothing" })
+    }
+
+    pub fn lesson_count(&self) -> usize {
+        let text = fs::read(self.lessons()).unwrap_or_default();
+        text.iter().filter(|&&byte| byte == b'\n').count()
+    }
+
+    /// 開いているアプリは、ファイルが短くなったことに気づいて、覚えた語を忘れる。
+    pub fn forget_lessons(&self) -> io::Result<()> {
+        match fs::remove_file(self.lessons()) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+            _ => Ok(()),
+        }
+    }
+
+    fn lessons(&self) -> PathBuf {
+        self.records.join("learned.jsonl")
+    }
+
+    fn read(&self, name: &str) -> Option<String> {
+        let mut units = [0u16; 16];
+        let mut size = size_of_val(&units) as u32;
+        let read = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                &HSTRING::from(self.key.as_str()),
+                &HSTRING::from(name),
+                RRF_RT_REG_SZ,
+                None,
+                Some(ptr::from_mut(&mut units).cast()),
+                Some(&mut size),
+            )
+        };
+        read.ok().ok()?;
+        let length = units.iter().position(|&unit| unit == 0)?;
+        String::from_utf16(&units[..length]).ok()
+    }
+
+    fn write(&self, name: &str, value: &str) -> Result<()> {
+        let value = HSTRING::from(value);
+        // `HSTRING`は、終わりの0も続けて持つ。
+        let size = (value.len() as u32 + 1) * 2;
+        unsafe {
+            RegSetKeyValueW(
+                HKEY_CURRENT_USER,
+                &HSTRING::from(self.key.as_str()),
+                &HSTRING::from(name),
+                REG_SZ.0,
+                Some(value.as_ptr().cast()),
+                size,
+            )
+            .ok()
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use std::process;
+
+    use super::*;
+
+    pub(crate) struct Installed {
+        pub folder: PathBuf,
+        key: String,
+    }
+
+    impl Installed {
+        /// 本物の設定に触れないように、`HKEY_CURRENT_USER`をテスト用のキーに替えて使う。
+        pub(crate) fn new(name: &str, products: &[&str]) -> Self {
+            let name = format!("aun-tray-{name}-{}", process::id());
+            let folder = std::env::temp_dir().join(&name);
+            for product in products {
+                fs::create_dir_all(folder.join("programs").join(product)).unwrap();
+                let current = folder.join("programs").join(product).join("current.txt");
+                fs::write(current, "\u{feff}0.1.0-abc\r\n").unwrap();
+            }
+            Self {
+                folder,
+                key: format!("Software\\{name}"),
+            }
+        }
+
+        pub(crate) fn editions(&self) -> Vec<Edition> {
+            let editions =
+                Edition::installed(&self.folder.join("programs"), &self.folder.join("local"));
+            let isolated = editions.into_iter().map(|edition| Edition {
+                key: format!("{}\\{}", self.key, edition.key),
+                ..edition
+            });
+            isolated.collect()
+        }
+    }
+
+    impl Drop for Installed {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.folder);
+            let _ = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, &HSTRING::from(self.key.as_str())) };
+        }
+    }
+
+    #[test]
+    fn only_installed_editions_are_listed_with_their_versions() {
+        let names = |products: &[&str]| -> Vec<_> {
+            let installed = Installed::new(&format!("listed-{}", products.len()), products);
+            let editions = installed.editions().into_iter();
+            editions.map(|e| (e.name, e.version)).collect()
+        };
+        let version = || "0.1.0-abc".to_owned();
+        assert_eq!(names(&[]), []);
+        assert_eq!(names(&["aun-blood"]), [("aun Blood", version())]);
+        assert_eq!(
+            names(&["aun", "aun-blood"]),
+            [("aun Rust", version()), ("aun Blood", version())]
+        );
+    }
+
+    #[test]
+    fn settings_are_kept_for_each_edition() {
+        let installed = Installed::new("kept", &["aun", "aun-blood"]);
+        let [rust, blood] = installed.editions().try_into().unwrap();
+        assert_eq!(rust.model(), Model::Standard);
+        assert!(!rust.records_retyping());
+        rust.set_model(Model::Light).unwrap();
+        blood.record_retyping(true).unwrap();
+        assert_eq!(
+            (rust.model(), blood.model()),
+            (Model::Light, Model::Standard)
+        );
+        assert!(!rust.records_retyping() && blood.records_retyping());
+        rust.set_model(Model::Standard).unwrap();
+        blood.record_retyping(false).unwrap();
+        assert_eq!(rust.model(), Model::Standard);
+        assert!(!blood.records_retyping());
+    }
+
+    #[test]
+    fn forgetting_removes_only_the_lessons_of_that_edition() {
+        let installed = Installed::new("forgetting", &["aun", "aun-blood"]);
+        let editions = installed.editions();
+        for edition in &editions {
+            assert_eq!(edition.lesson_count(), 0);
+            edition.forget_lessons().unwrap();
+            fs::create_dir_all(&edition.records).unwrap();
+            fs::write(edition.records.join("learned.jsonl"), "{}\n{}\n").unwrap();
+            fs::write(edition.records.join("retyped.jsonl"), "{}\n").unwrap();
+        }
+        editions[0].forget_lessons().unwrap();
+        assert_eq!(editions[0].lesson_count(), 0);
+        assert_eq!(editions[1].lesson_count(), 2);
+        assert!(editions[0].records.join("retyped.jsonl").exists());
+    }
+}

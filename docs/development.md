@@ -110,7 +110,7 @@ mise install
    uv run eval/homophones.py
    ```
 
-変更したら、次の3つを通します。辞書がなくても実行できます。Windowsでは、`clippy`と`test`に`--workspace`を付けて、[DLL](#windowsのdll)も確かめます。
+変更したら、次の3つを通します。辞書がなくても実行できます。Windowsでは、`clippy`と`test`に`--workspace`を付けて、[DLLと設定の窓](#windowsのdllと設定の窓)も確かめます。
 
 ```sh
 cargo fmt --check
@@ -211,20 +211,20 @@ Mozcにない人名と固有名詞は、次の2つ（どちらもApache-2.0）�
 
 小型AIモデルは、[zenz-v3.1](https://huggingface.co/Miwa-Keita/zenz-v3.1-small-gguf)のxsmallとsmall（CC BY-SA 4.0）です。
 
-## WindowsのDLL
+## WindowsのDLLと設定の窓
 
 [Windows版の入力部分](windows.md)は、本体が`rust/windows/`、入口が`windows/entry/`にあります。Windowsだけでビルドできます。
 
-1. 本体のDLL（`aun_windows.dll`）と、Windowsに登録する入口のDLL（`aun_entry.dll`）を、`target/release/`に作る
+1. 本体のDLL（`aun_windows.dll`）と、Windowsに登録する入口のDLL（`aun_entry.dll`）、[設定の窓](windows.md#設定の窓)（`aun_tray.exe`）を、`target/release/`に作る
 
    ```sh
-   cargo build --release -p aun-windows -p aun-entry
+   cargo build --release -p aun-windows -p aun-entry -p aun-tray
    ```
 
 2. テストする。DLLを登録せずに、画面に出ない専用のデスクトップで、本物のTSFの文書に打つ。PCの設定、画面、フォーカスには触れない
 
    ```sh
-   cargo test -p aun-windows -p aun-entry
+   cargo test -p aun-windows -p aun-entry -p aun-tray
    ```
 
 本体のDLLは、同じフォルダーの`aun.dict`と`meanings.tsv`を読みます。`aun.dict`がなければ、すべてのキーをアプリに渡します。`meanings.tsv`がなければ、候補の意味を出しません。

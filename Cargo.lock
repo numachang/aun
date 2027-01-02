@@ -22,6 +22,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "aun-tray"
+version = "0.1.0"
+dependencies = [
+ "aun-windows",
+ "embed-resource",
+ "windows",
+ "windows-core",
+]
+
+[[package]]
 name = "aun-windows"
 version = "0.1.0"
 dependencies = [

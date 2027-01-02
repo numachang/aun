@@ -5,7 +5,7 @@ aunをWindowsのIMEとして登録する、解除する、残りがないか確�
 .DESCRIPTION
 register   DLLと辞書をProgram Filesのaun（Rust版）かaun-blood（Blood版）に置き、IMEとして登録する。登録してあれば、新しい版に入れ替える。
            開いているアプリも、次に前面に来たときに新しい版になる。入口のDLLが変わったときだけは、開き直しが要る。
-           小型AIモデルのプログラムを、サインインしたときに起動するようにし、すぐに起動する。
+           小型AIモデルと、設定の窓を開くタスクトレイのアイコンを、サインインしたときに起動するようにし、すぐに起動する。
 unregister 登録を解除し、置いたファイルを消す。PCの設定を変える。使用中のファイルは、PCを再起動したときに消える。
 enable     自分の入力方式の一覧に、aunを加える。registerが使う。
 disable    自分の入力方式の一覧から、aunを外す。unregisterが使う。
@@ -35,12 +35,14 @@ if (-not [Environment]::Is64BitProcess) {
 
 $Edition = Import-PowerShellDataFile -LiteralPath (Join-Path $PSScriptRoot 'edition.psd1')
 $Product = $Edition.Product
-if ($Product -notin 'aun', 'aun-blood') { throw 'インストール先を確認できません。' }
+$Products = 'aun', 'aun-blood'
+if ($Product -notin $Products) { throw 'インストール先を確認できません。' }
 $ServiceId = $Edition.Service
 $InputTip = "0x0411:$ServiceId$($Edition.Profile)"
 $UserKey = "HKCU:\Software\Microsoft\CTF\TIP\$ServiceId"
 # 32ビットのプログラムから起動されると、環境変数のProgramFilesは32ビット用の場所を指す。
-$Installed = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) $Product
+$ProgramFiles = [Environment]::GetFolderPath('ProgramFiles')
+$Installed = Join-Path $ProgramFiles $Product
 $Source = Join-Path $PSScriptRoot 'aun'
 # 64ビットのアプリと、32ビットのアプリに読み込まれるもの。
 $Architectures = @(
@@ -57,9 +59,11 @@ $Architectures = @(
 )
 $ServiceName = 'aun_windows.dll'
 $ModelName = 'aun_model.exe'
+$TrayName = 'aun_tray.exe'
 $Placed = $Architectures.Entry + $ServiceName + 'aun_windows32.dll' + 'aun.dict' + 'meanings.tsv' + $ModelName + 'model.gguf' + 'model-small.gguf' + 'licenses'
-$Placed += 'aun_core.exe', 'aun_score.exe', 'vcruntime140.dll'
+$Placed += 'aun_core.exe', 'aun_score.exe', 'vcruntime140.dll', $TrayName
 $ModelTask = "$Product-model"
+$TrayTask = "$Product-tray"
 $UserTask = "$Product-user"
 # 解除したときに使用中だったものの置き場所。
 $LockedPrefix = 'removed-'
@@ -196,16 +200,12 @@ function Set-CurrentVersion([string]$Version) {
     }
 }
 
-function Get-ModelTask {
-    Get-ScheduledTask -TaskName $ModelTask -ErrorAction SilentlyContinue
-}
-
-function Unregister-ModelTask {
-    Unregister-ScheduledTask -TaskName $ModelTask -Confirm:$false
+function Get-Task([string]$Name) {
+    Get-ScheduledTask -TaskName $Name -ErrorAction SilentlyContinue
 }
 
 # 管理者のPowerShellから直接起動すると、管理者の権限で動く。タスクにすると、ふだんの権限で動く。
-function Start-ModelTask([string]$Program) {
+function Start-Task([string]$Name, [string]$Description, [string]$Program) {
     $user = Get-SignedInUser
     $task = @{
         Action = New-ScheduledTaskAction -Execute "`"$Program`""
@@ -215,21 +215,58 @@ function Start-ModelTask([string]$Program) {
         Settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
             -ExecutionTimeLimit ([TimeSpan]::Zero) -Priority 5 -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
     }
-    Register-ScheduledTask -TaskName $ModelTask -Description "$($Edition.Name)の小型AIモデル" @task | Out-Null
-    Start-ScheduledTask -TaskName $ModelTask
+    Register-ScheduledTask -TaskName $Name -Description "$($Edition.Name)の$Description" @task | Out-Null
+    Start-ScheduledTask -TaskName $Name
 }
 
-function Stop-Model {
-    if (Get-ModelTask) {
-        Unregister-ModelTask
-    }
-    $name = [IO.Path]::GetFileNameWithoutExtension($ModelName)
-    $running = @(Get-Process -Name $name -ErrorAction SilentlyContinue | Where-Object Path -like "$Installed\*")
-    foreach ($process in $running) {
+function Get-Running([string]$Program, [string]$Folder = $Installed) {
+    $name = [IO.Path]::GetFileNameWithoutExtension($Program)
+    Get-Process -Name $name -ErrorAction SilentlyContinue | Where-Object Path -like "$Folder\*"
+}
+
+function Stop-Programs([Diagnostics.Process[]]$Running) {
+    foreach ($process in $Running) {
         Stop-Process -InputObject $process -Force
         # 終わるまで、ファイルを消せない。
         $process.WaitForExit(5000) | Out-Null
     }
+}
+
+function Remove-Task([string]$Name) {
+    if (Get-Task $Name) {
+        Unregister-ScheduledTask -TaskName $Name -Confirm:$false
+    }
+}
+
+function Stop-Model {
+    Remove-Task $ModelTask
+    Stop-Programs (Get-Running $ModelName)
+}
+
+# 自分で終わらせないと、アイコンがタスクトレイに残る。
+function Stop-Tray([Diagnostics.Process[]]$Running) {
+    # Stopのままだと、taskkill.exeのエラー出力が例外になる。
+    $ErrorActionPreference = 'Continue'
+    foreach ($process in $Running) {
+        & (Join-Path $env:SystemRoot 'System32\taskkill.exe') /PID $process.Id *> $null
+        $process.WaitForExit(3000) | Out-Null
+    }
+    Stop-Programs ($Running | Where-Object { -not $_.HasExited })
+}
+
+# アイコンは、両方の版で1つにする。今入れた版のものに替える。
+function Start-Tray([string]$Program) {
+    Remove-Task $TrayTask
+    Stop-Tray ($Products | ForEach-Object { Get-Running $TrayName (Join-Path $ProgramFiles $_) })
+    Start-Task $TrayTask '設定' $Program
+}
+
+# もう一方の版が残っていれば、そのアイコンを出す。
+function Remove-Tray {
+    Remove-Task $TrayTask
+    Stop-Tray (Get-Running $TrayName)
+    $Products | Where-Object { $_ -ne $Product -and (Get-Task "$_-tray") } |
+        ForEach-Object { Start-ScheduledTask -TaskName "$_-tray" }
 }
 
 function Set-Choice([string]$Name, [string]$Value) {
@@ -321,9 +358,14 @@ function Register-Aun {
     # モデルがなくても、辞書だけで打てる。
     try {
         Stop-Model
-        Start-ModelTask (Join-Path $service $ModelName)
+        Start-Task $ModelTask '小型AIモデル' (Join-Path $service $ModelName)
     } catch {
         Write-Warning "小型AIモデルを起動できませんでした。辞書だけで変換します: $_"
+    }
+    try {
+        Start-Tray (Join-Path $service $TrayName)
+    } catch {
+        Write-Warning "タスクトレイのアイコンを出せませんでした。設定は、setup.ps1で変えられます: $_"
     }
     Remove-Files (Get-InstalledFolders | Where-Object FullName -notin $service, $folder)
 }
@@ -405,6 +447,7 @@ function Unregister-Aun {
         }
     }
     Stop-Model
+    Remove-Tray
     if (Test-Path -LiteralPath $Installed) {
         Remove-Item -LiteralPath $Current, $NewCurrent -ErrorAction SilentlyContinue
         Remove-Files (Get-InstalledFolders)
@@ -433,7 +476,7 @@ switch ($Action) {
     }
 }
 
-$tasks = @(Get-ModelTask | ForEach-Object { "タスク スケジューラ: $($_.TaskName)" })
+$tasks = @($ModelTask, $TrayTask | ForEach-Object { Get-Task $_ } | ForEach-Object { "タスク スケジューラ: $($_.TaskName)" })
 $remains = @(Get-RegisteredKeys) + $tasks + @(Get-InstalledFiles)
 if ($remains) {
     '見つかったもの:'
