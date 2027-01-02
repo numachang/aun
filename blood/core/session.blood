@@ -50,7 +50,7 @@ priv fn session_commit(d: [u8], mut s: Session, prefs: Vec<Preference>, mut out:
     out.commit = session_surface(committed)
     if !s.fixed.is_empty() {
         let original = session_words(d, mut s, prefs, true)
-        out.lessons = session_lessons(d, prefs, committed, original, s.fixed)
+        out.lessons = session_lessons(d, s.context, prefs, committed, original, s.fixed)
     }
     let context = s.context.clone()
     context.push(out.commit)

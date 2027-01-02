@@ -15,14 +15,16 @@ pub struct Preference {
     site: str = "", before: str = "", after: str = ""
 }
 
-priv fn applies(p: Preference, keys: [u8], a: u64, b: u64) -> bool {
+priv fn applies(p: Preference, keys: [u8], places: Vec<str>, a: u64, b: u64) -> bool {
     if a > b || b > keys.len() { return false }
     if p.site == "after" {
         return a >= p.before.len() && std.bytes.starts_with(keys[a-p.before.len()..a], p.before)
     }
+    if p.site == "after_text" { return places[a] == p.before }
     if p.site == "before" { return std.bytes.starts_with(keys[b..], p.after) }
     if p.site == "between" {
-        return a == p.before.len() && keys.len()-b == p.after.len()
+        // A word before the input is a different place from the one learned without it.
+        return places[0].is_empty() && a == p.before.len() && keys.len()-b == p.after.len()
             && std.bytes.starts_with(keys, p.before) && std.bytes.starts_with(keys[b..], p.after)
     }
     p.site == ""
@@ -31,9 +33,15 @@ priv fn applies(p: Preference, keys: [u8], a: u64, b: u64) -> bool {
 test "learn only in the recorded surroundings" {
     let p = Preference { kind:"japanese", reading:"こうえん", surface:"講演", discount:10000,
         site:"after", before:"kyoujuno" }
-    assert applies(p,"akyoujunokouen",9,14)
-    assert !applies(p,"kouen",0,5)
-    let exact = Preference { site:"between", before:"a", after:"b", ..p }
-    assert applies(exact,"akouenb",1,6)
-    assert !applies(exact,"akouenba",1,6)
+    let places = Vec.filled<str>(15,"")
+    assert applies(p,"akyoujunokouen",places,9,14)
+    assert !applies(p,"kouen",places,0,5)
+    let exact = Preference { site:"between", before:"a", after:"b", ..p.clone() }
+    assert applies(exact,"akouenb",places,1,6)
+    assert !applies(exact,"akouenba",places,1,6)
+    places[0] = "昼食に"
+    assert !applies(exact,"akouenb",places,1,6)
+    let text = Preference { site:"after_text", before:"昼食に", ..p }
+    assert applies(text,"kouen",places,0,5)
+    assert !applies(text,"akouen",places,1,6)
 }

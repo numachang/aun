@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::dictionary::{Dictionary, PosId, Prefix, Tables};
 use crate::form::wide;
-use crate::learned::{Choice, Learned, Lesson, Strength};
+use crate::learned::{Choice, Learned, Lesson, Scene, Strength};
 use crate::meanings::Meanings;
 use crate::romaji::{Kana, kana_at};
 use crate::sequences::{History, WordId};
@@ -57,6 +57,8 @@ const DECISIVE_LEARNED_DISCOUNT: i32 = 10000;
 const LEARNED_UNKNOWN_COST: i32 = 7000;
 const SEQUENCE_PENALTY: i32 = 1000;
 const BEAM_WIDTH: usize = 50;
+/// 覚えた語に変わると次の語の直前の表記も変わるので、落ち着くまで解き直す。その回数の上限。
+const MAX_PLACE_PASSES: usize = 4;
 const MAX_UNSORTED: usize = 4 * BEAM_WIDTH;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
@@ -406,15 +408,32 @@ impl<'a> Tables<'a> {
         if let Some(key) = keys.chars().find(|c| !matches!(c, ' '..='~')) {
             return Err(UnsupportedKey(key));
         }
-        let mut nodes = self.nodes(keys, &Limits::new(fixed), learned);
+        let limits = Limits::new(fixed);
+        let mut nodes = self.nodes(keys, &limits, learned, &Scene::new(context, keys));
         let first = self.shortest_path(context, keys, &nodes, &mut recent.first);
-        let is_replaced = favor_instead_of_words(learned, keys, &first, &mut nodes);
-        let best = if self.discount_by_topic(context, keys, &first, &mut nodes) || is_replaced {
-            self.shortest_path(context, keys, &nodes, &mut recent.second)
-        } else {
-            first
-        };
-        Ok((nodes, best))
+        let mut scene = Scene::with_words(context, keys, &first.segments);
+        let mut places = learned.places_within(&scene);
+        let mut best = None;
+        for _ in 0..MAX_PLACE_PASSES {
+            let is_moved = best.is_some() || !places.is_empty();
+            if is_moved {
+                nodes = self.nodes(keys, &limits, learned, &scene);
+            }
+            let is_replaced = favor_instead_of_words(learned, &scene, &first, &mut nodes);
+            let is_discounted = self.discount_by_topic(context, keys, &first, &mut nodes);
+            if !(is_moved || is_replaced || is_discounted) {
+                break;
+            }
+            let solved = self.shortest_path(context, keys, &nodes, &mut recent.second);
+            scene = Scene::with_words(context, keys, &solved.segments);
+            best = Some(solved);
+            let moved = learned.places_within(&scene);
+            if moved == places {
+                break;
+            }
+            places = moved;
+        }
+        Ok((nodes, best.unwrap_or(first)))
     }
 
     fn discount_by_topic(
@@ -436,7 +455,13 @@ impl<'a> Tables<'a> {
         discounted
     }
 
-    fn nodes(&self, keys: &'a str, limits: &Limits<'a>, learned: &'a Learned) -> Vec<Node<'a>> {
+    fn nodes(
+        &self,
+        keys: &'a str,
+        limits: &Limits<'a>,
+        learned: &'a Learned,
+        scene: &Scene,
+    ) -> Vec<Node<'a>> {
         let kana: Vec<_> = (0..keys.len())
             .map(|at| {
                 let mut kana = kana_at(keys, at);
@@ -464,7 +489,7 @@ impl<'a> Tables<'a> {
             nodes.extend(option(within, start));
             nodes.extend(self.file_name(within, start));
             nodes.extend(non_letter(within, start));
-            for (end, kind, choice) in learned_words(learned, &kana, keys, start) {
+            for (end, kind, choice) in learned_words(learned, &kana, keys, scene, start) {
                 favor(&mut nodes, first_at_start, start..end, kind, &choice);
             }
         }
@@ -744,6 +769,7 @@ fn learned_words<'a>(
     learned: &'a Learned,
     kana: &[Vec<Kana>],
     keys: &str,
+    scene: &Scene,
     start: usize,
 ) -> Vec<(usize, Kind, Choice<'a>)> {
     let mut words = Vec::new();
@@ -751,7 +777,7 @@ fn learned_words<'a>(
         if !learned.has_prefix(kind, reading) {
             return false;
         }
-        let choice = learned.choice(kind, reading, keys, &(start..end));
+        let choice = learned.choice(kind, reading, scene, &(start..end));
         words.extend(choice.map(|choice| (end, kind, choice)));
         true
     };
@@ -808,7 +834,7 @@ fn favor<'a>(
 /// 「変更｜語」の「語」のように漢字などの語になったところだけを替え、「ごと」や「しか」の一部には当てない。
 fn favor_instead_of_words(
     learned: &Learned,
-    keys: &str,
+    scene: &Scene,
     first: &Conversion,
     nodes: &mut [Node<'_>],
 ) -> bool {
@@ -817,7 +843,7 @@ fn favor_instead_of_words(
         if word.surface.chars().all(is_hiragana) {
             continue;
         }
-        let learned = learned.single_char_word(word.kind, &word.reading, keys, &at);
+        let learned = learned.single_char_word(word.kind, &word.reading, scene, &at);
         let Some(surface) = learned else {
             continue;
         };
@@ -1551,7 +1577,12 @@ mod tests {
             converter
                 .dictionary
                 .tables()
-                .nodes(&keys, &Limits::new(&[]), &Learned::default())
+                .nodes(
+                    &keys,
+                    &Limits::new(&[]),
+                    &Learned::default(),
+                    &Scene::new("", &keys),
+                )
                 .len()
         };
         assert!(count(2000) < count(1000) * 3);

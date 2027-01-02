@@ -60,8 +60,9 @@ test "a single character choice applies only to a selected content word" {
         Word {start:1,left:1,right:1,cost:1,kind:'J',reading:"ご",text:"後"}
     ]]
     first.segments[1].surface = "ご"
-    assert !favor_single("xgo",first,[p.clone()],mut nodes)
+    let places = Vec.filled<str>(4,"")
+    assert !favor_single("xgo",places,first,[p.clone()],mut nodes)
     first.segments[1].surface = "語"
-    assert favor_single("xgo",first,[p],mut nodes)
+    assert favor_single("xgo",places,first,[p],mut nodes)
     assert nodes[3][0].discount == 10000
 }
