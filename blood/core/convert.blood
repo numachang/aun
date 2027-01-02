@@ -15,7 +15,7 @@ priv fn word_tag(k: str) -> u8 {
     match k { "japanese" => 'J', "english" => 'E', "space" => 'B', _ => 'S' }
 }
 
-priv fn lattice(d: [u8], dict: Dict, keys: [u8], fixed: Vec<Fixed>, prefs: Vec<Preference>) -> Vec<Vec<Word>> {
+priv fn lattice(d: [u8], dict: Dict, keys: [u8], fixed: Vec<Fixed>, prefs: Vec<Preference>, places: Vec<str>) -> Vec<Vec<Word>> {
     let nodes = Vec.new<Vec<Word>>()
     let parts = Vec.new<Vec<Kana>>()
     let walls = Vec.filled<bool>(keys.len()+1,false)
@@ -54,7 +54,7 @@ priv fn lattice(d: [u8], dict: Dict, keys: [u8], fixed: Vec<Fixed>, prefs: Vec<P
             let value = if c == '.' { "。" } else if c == ',' { "、" } else { std.text.from_utf8_lossy(keys[i..i+1]) }
             nodes[i+1].push(word(i,id,0,value,if c == ' ' { 'B' } else { 'S' }))
         }
-        if prefs.len() != 0 { favor(keys,i,prefs,parts,mut nodes) }
+        if prefs.len() != 0 { favor(keys,places,i,prefs,parts,mut nodes) }
     }
     if fixed.len() != 0 { apply_fixed(fixed,walls,mut nodes) }
     nodes
@@ -134,11 +134,15 @@ priv fn conversions_cached(d: [u8], keys: str, context: str, fixed: Vec<Fixed>, 
     let out = Vec.new<Conversion>()
     if !valid_input(keys,fixed) { return out }
     let dict = header(d)
-    let nodes = lattice(d,dict,keys,fixed,prefs)
+    let places = places_before(context,keys.len(),[])
+    let nodes = lattice(d,dict,keys,fixed,prefs,places)
     let best = best_path(d,dict,nodes,mut recent.first)
     if keys.len() != 0 && best.0.len() == 0 { return out }
     let first = render(keys,context,best.0,best.1)
-    let replaced = favor_single(keys,first,prefs,mut nodes)
+    places = places_before(context,keys.len(),first.segments)
+    let known = knows_place(prefs,places)
+    if known { nodes = lattice(d,dict,keys,fixed,prefs,places) }
+    let replaced = favor_single(keys,places,first,prefs,mut nodes) || known
     if discount(d,dict,keys,context,first,mut nodes) || replaced {
         let second = best_path(d,dict,nodes,mut recent.second)
         first = render(keys,context,second.0,second.1)

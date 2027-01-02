@@ -23,13 +23,13 @@ priv fn reading_ends(parts: Vec<Vec<Kana>>, start: u64, reading: [u8]) -> Vec<u6
     ends
 }
 
-priv fn latest_choice(prefs: Vec<Preference>, keys: [u8], start: u64, end: u64, kind: str, reading: str) -> u64 {
+priv fn latest_choice(prefs: Vec<Preference>, keys: [u8], places: Vec<str>, start: u64, end: u64, kind: str, reading: str) -> u64 {
     let index = prefs.len()
     let fallback = prefs.len()
     while index > 0 {
         index = index-1
         let p = prefs[index]
-        if p.kind != kind || p.reading != reading || !applies(p,keys,start,end) { continue }
+        if p.kind != kind || p.reading != reading || !applies(p,keys,places,start,end) { continue }
         if p.site != "" { return index }
         if fallback == prefs.len() { fallback = index }
     }
@@ -41,23 +41,33 @@ test "a matching site wins over a more recent global spelling" {
         Preference {kind:"japanese",reading:"こうえん",surface:"講演",site:"after",before:"kyoujuno",discount:10000},
         Preference {kind:"japanese",reading:"こうえん",surface:"公園",discount:1000}
     ]
-    assert latest_choice(prefs,"kyoujunokouen",8,13,"japanese","こうえん") == 0
-    assert latest_choice(prefs,"kouen",0,5,"japanese","こうえん") == 1
+    let places = Vec.filled<str>(14,"")
+    assert latest_choice(prefs,"kyoujunokouen",places,8,13,"japanese","こうえん") == 0
+    assert latest_choice(prefs,"kouen",places,0,5,"japanese","こうえん") == 1
 }
 
-priv fn favor(keys: [u8], start: u64, prefs: Vec<Preference>, parts: Vec<Vec<Kana>>, mut nodes: Vec<Vec<Word>>) {
+priv fn favor(keys: [u8], places: Vec<str>, start: u64, prefs: Vec<Preference>, parts: Vec<Vec<Kana>>, mut nodes: Vec<Vec<Word>>) {
+    // Look up each reading once, however many places it was learned in.
+    let found = Vec.new<u64>()
     for i in 0..prefs.len() {
         let p = prefs[i]
         if p.reading.len() == 0 || next(p.reading,0) == p.reading.len() { continue }
+        let known = for j in found {
+            if prefs[j].reading == p.reading && prefs[j].kind == p.kind { break true }
+        } else { false }
+        if known { continue }
         let ends = Vec.new<u64>()
         if p.kind == "japanese" { ends = reading_ends(parts,start,p.reading) }
         else if p.kind == "english" && std.bytes.starts_with(keys[start..],p.reading) {
             ends.push(start+p.reading.len())
         }
+        if !ends.is_empty() { found.push(i) }
+        let kind = word_tag(p.kind)
         for end in ends {
-            if latest_choice(prefs,keys,start,end,p.kind,p.reading) != i { continue }
+            let chosen = latest_choice(prefs,keys,places,start,end,p.kind,p.reading)
+            if chosen == prefs.len() { continue }
+            let p = prefs[chosen]
             let known = false
-            let kind = word_tag(p.kind)
             for w in mut nodes[end] {
                 if w.start == start && w.kind == kind && w.text == p.surface && w.reading == p.reading {
                     w.discount = p.discount
@@ -74,7 +84,7 @@ priv fn favor(keys: [u8], start: u64, prefs: Vec<Preference>, parts: Vec<Vec<Kan
 }
 
 // Single-character choices replace content words only, after the first pass.
-priv fn favor_single(keys: [u8], first: Conversion, prefs: Vec<Preference>, mut nodes: Vec<Vec<Word>>) -> bool {
+priv fn favor_single(keys: [u8], places: Vec<str>, first: Conversion, prefs: Vec<Preference>, mut nodes: Vec<Vec<Word>>) -> bool {
     if prefs.len() == 0 { return false }
     let changed = false
     let end: u64 = 0
@@ -82,7 +92,7 @@ priv fn favor_single(keys: [u8], first: Conversion, prefs: Vec<Preference>, mut 
         let start = end
         end = end+s.keys.len()
         if s.reading.len() == 0 || next(s.reading,0) != s.reading.len() || hiragana(s.surface) { continue }
-        let i = latest_choice(prefs,keys,start,end,s.kind,s.reading)
+        let i = latest_choice(prefs,keys,places,start,end,s.kind,s.reading)
         if i == prefs.len() { continue }
         let p = prefs[i]
         for w in mut nodes[end] {

@@ -1,0 +1,67 @@
+namespace aun
+
+priv fn place_gap(c: u32) -> bool {
+    (c >= 0x3041 && c <= 0x3096) || c == 0x30fc || c == 0x20 || c == 0x3000 || c == 0x3001
+        || c == 0x300c || c == 0x300e || c == 0xff08
+}
+
+priv fn place_word(c: u32) -> u8 {
+    if (c >= 0x3400 && c <= 0x4dbf) || (c >= 0x4e00 && c <= 0x9fff) || c == 0x3005 || c == 0x3006 { return 'J' }
+    if (c >= 0x30a1 && c <= 0x30fa) || c == 0x30fc { return 'K' }
+    if (c >= 0x41 && c <= 0x5a) || (c >= 0x61 && c <= 0x7a) { return 'E' }
+    0
+}
+
+// The last word and the particles after it, or "" at the start of a sentence.
+// Spellings joined to digits or symbols return "", so that the record never keeps them.
+priv fn word_before(text: str) -> str {
+    let at = text.len()
+    let kind: u8 = 0
+    let size: u64 = 0
+    while at > 0 {
+        let start = text.floor_char_boundary(at-1)
+        let c = std.text.scalar_at(text,start)
+        if kind != 0 {
+            if place_word(c) != kind {
+                if kind == 'E' && c > 32 && c < 127 { return "" }
+                break
+            }
+        } else if !place_gap(c) {
+            kind = place_word(c)
+            if kind == 0 { return "" }
+        }
+        size = size+1
+        if size > 12 { return "" }
+        at = start
+    }
+    if kind == 0 { "" } else { text[at..].clone() }
+}
+
+test "the word before is the last one in the sentence" {
+    let cases = [("今日の昼食に","昼食に"),("昼食に、","昼食に、"),("食べたあとの","食べたあとの"),
+        ("新しいサーバーを","サーバーを"),("次はgitで","gitで"),("",""),("昼食だ。",""),("昼食に\n",""),
+        ("それから",""),("口座の1234に",""),("key-abcを",""),("情報処理技術者試験対策講座の","")]
+    for c in cases { assert word_before(c.0) == c.1 }
+}
+
+// The word before each position where a word of the first pass starts.
+priv fn places_before(context: str, size: u64, words: Vec<Segment>) -> Vec<str> {
+    let places = Vec.filled<str>(size+1,"")
+    places[0] = word_before(context)
+    let text = context.clone()
+    let at: u64 = 0
+    for w in words {
+        places[at] = word_before(text)
+        text.push(w.surface)
+        at = at+w.keys.len()
+    }
+    places
+}
+
+priv fn knows_place(prefs: Vec<Preference>, places: Vec<str>) -> bool {
+    for p in prefs {
+        if p.site != "after_text" { continue }
+        for i in 1..places.len() { if places[i] == p.before { return true } }
+    }
+    false
+}
