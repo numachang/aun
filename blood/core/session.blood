@@ -63,7 +63,7 @@ priv fn session_key(d: [u8], senses: [u8], mut s: Session, key: str, context: st
     if key == "Reset" { s = Session {}; return }
     if key == "Forget" { s.remembered = ""; return }
     if key == "Terminated" {
-        for p in s.phrases { s.remembered.push(session_surface(p.words)) }
+        s.remembered.push(session_text(s))
         s = Session {remembered: session_recent(s.remembered)}
         return
     }
@@ -84,7 +84,9 @@ priv fn session_key(d: [u8], senses: [u8], mut s: Session, key: str, context: st
         // "/" and ":", always go to the app for its commands and completion.
         let alone = key.len() == 1 && has("?!()", key.byte(0))
         out.pass_key = !session_start(d, mut s, key, context, prefs, alone)
-        if alone && !out.pass_key { session_commit(d, mut s, prefs, mut out, "") }
+        if out.pass_key { return }
+        out.caret_inside = closes_empty_brackets(s.context, key)
+        if alone || out.caret_inside { session_commit(d, mut s, prefs, mut out, "") }
         return
     }
     let character = key.len() == 1 && key.byte(0) >= 32 && key.byte(0) <= 126
@@ -98,8 +100,14 @@ priv fn session_key(d: [u8], senses: [u8], mut s: Session, key: str, context: st
         if s.choosing || s.keys.len() >= 300 {
             session_commit(d, mut s, prefs, mut out, typed)
         } else {
+            let closes = closes_empty_brackets(session_text(s), typed)
             s.keys.push(typed)
             session_solve(d, mut s, prefs, false)
+            // Closing may turn the input into English such as "made()", with narrow brackets.
+            if closes && !session_text(s).ends_with(typed) {
+                out.caret_inside = true
+                session_commit(d, mut s, prefs, mut out, "")
+            }
         }
         return
     }

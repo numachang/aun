@@ -1027,6 +1027,13 @@ pub(crate) fn is_bracket(key: char) -> bool {
     BRACKETS.as_flattened().contains(&key)
 }
 
+/// 全角の括弧を開いた直後に、`key`で閉じるか。
+pub(crate) fn closes_empty_brackets(before: &str, key: char) -> bool {
+    BRACKETS.iter().any(|&[opening, closing]| {
+        closing == key && wide_symbol(opening).is_some_and(|wide| before.ends_with(wide))
+    })
+}
+
 /// 日本語の後ろに打ったときの字。いつも打ったとおりにするキーなら`None`。
 pub(crate) fn wide_symbol(key: char) -> Option<char> {
     match key {

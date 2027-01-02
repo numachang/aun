@@ -35,6 +35,7 @@ pub struct Display {
     selected: u64 = 0
     focus_keys: str = ""
     commit: str = ""
+    caret_inside: bool = false
     pass_key: bool = false
     lessons: Vec<Lesson> = []
     fixed: Vec<Fixed> = []
@@ -47,6 +48,12 @@ pub struct Display {
 priv fn session_surface(words: Vec<Segment>) -> str {
     let out = ""
     for word in words { out.push(word.surface) }
+    out
+}
+
+priv fn session_text(s: Session) -> str {
+    let out = ""
+    for phrase in s.phrases { out.push(session_surface(phrase.words)) }
     out
 }
 

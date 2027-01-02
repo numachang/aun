@@ -2,10 +2,11 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
+use std::mem;
 use std::rc::{Rc, Weak};
 use std::time::Duration;
 
-use aun::{Composer, Converter, Key};
+use aun::{Composer, Converter, Key, Response};
 use windows::Win32::Foundation::{E_FAIL, E_INVALIDARG, HWND, LPARAM, WPARAM};
 use windows::Win32::UI::TextServices::*;
 use windows::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
@@ -388,17 +389,17 @@ impl Service {
         if is_start && let Some(lessons) = self.lessons {
             lessons.catch_up(converter);
         }
-        let response = (self.composer.borrow_mut()).press(converter, || context, key);
+        let mut response = (self.composer.borrow_mut()).press(converter, || context, key);
         if !response.lessons.is_empty() && !self.is_private.get() {
             match self.lessons {
                 Some(lessons) => lessons.learn(converter, &response.lessons),
                 None => converter.learn(response.lessons.iter().cloned()),
             }
             if let Some(advisor) = self.advisor {
-                advisor.notify(Notice::Learn(response.lessons));
+                advisor.notify(Notice::Learn(mem::take(&mut response.lessons)));
             }
         }
-        let is_written = self.show(document, response.commit.clone(), attributes);
+        let is_written = self.show(document, Some(&response), attributes);
         if is_written {
             self.record(key, response.commit.as_deref());
         }
@@ -428,10 +429,10 @@ impl Service {
     fn show(
         self: &Rc<Self>,
         document: &Document,
-        commit: Option<String>,
+        response: Option<&Response>,
         attributes: Attributes,
     ) -> bool {
-        let is_written = self.write(document, commit, attributes).is_ok();
+        let is_written = self.write(document, response, attributes).is_ok();
         if !is_written {
             self.composer.take();
             self.strokes.borrow_mut().discard();
@@ -446,13 +447,15 @@ impl Service {
     fn write(
         self: &Rc<Self>,
         document: &Document,
-        commit: Option<String>,
+        response: Option<&Response>,
         attributes: Attributes,
     ) -> Result<()> {
-        if let Some(text) = commit {
+        if let Some(response) = response
+            && let Some(text) = &response.commit
+        {
             let composition = self.composition(document)?;
             self.shown.take();
-            document.commit(&composition, &text)?;
+            document.commit(&composition, text, response.caret_inside)?;
         }
         let phrases: Vec<_> = (self.composer.borrow().view().phrases.iter())
             .map(|phrase| (phrase.text.to_owned(), phrase.focused))
@@ -460,7 +463,7 @@ impl Service {
         if phrases.is_empty() {
             self.focus.take();
             return match self.shown.take() {
-                Some(shown) => document.commit(&shown.composition, ""),
+                Some(shown) => document.commit(&shown.composition, "", false),
                 None => Ok(()),
             };
         }

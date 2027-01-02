@@ -99,7 +99,7 @@ priv fn tsf_end(p:u64,ec:u64,finish:bool) needs {WinTsf,std.Unsafe} {
     tsf_release(comp)
     tsf_release(ctx)
 }
-priv fn tsf_show(p:u64,ctx:u64,ec:u64,tmp:u64,text:str,phrases:[PhraseView]) -> bool needs {WinTsf,std.Unsafe} {
+priv fn tsf_show(p:u64,ctx:u64,ec:u64,tmp:u64,text:str,phrases:[PhraseView],caret_inside:bool) -> bool needs {WinTsf,std.Unsafe} {
     if tsf_load(p+TSF_ACTIVE) == 0 && !tsf_start(p,ctx,ec,tmp) {return false}
     let comp=tsf_load(p+TSF_ACTIVE)
     let range:u64=0
@@ -108,6 +108,8 @@ priv fn tsf_show(p:u64,ctx:u64,ec:u64,tmp:u64,text:str,phrases:[PhraseView]) -> 
     let units=tsf_units(text)
     if WinTsf.put(tsf_slot(range,4),range,ec.to_u32(),0,units,units.len().to_i32()) < 0 {return false}
     if !phrases.is_empty() {tsf_underline(p,ctx,ec,range,tmp,phrases)}
+    // ShiftEnd, so that the caret goes before the last character.
+    if caret_inside {let _ = WinTsf.four(tsf_slot(range,9),range,ec,4294967295,tmp,0)}
     if WinTsf.two(tsf_slot(range,15),range,ec,1) >= 0 {
         tsf_store(tmp,range)
         tsf_store(tmp+8,0)
@@ -117,14 +119,14 @@ priv fn tsf_show(p:u64,ctx:u64,ec:u64,tmp:u64,text:str,phrases:[PhraseView]) -> 
 }
 priv fn tsf_render(p:u64,ctx:u64,ec:u64,tmp:u64,d:Display) -> bool needs {WinTsf,std.Unsafe} {
     if d.commit != "" || (d.keys == "" && tsf_load(p+TSF_ACTIVE) != 0) {
-        let written = tsf_show(p,ctx,ec,tmp,d.commit,[])
+        let written = tsf_show(p,ctx,ec,tmp,d.commit,[],d.caret_inside)
         tsf_end(p,ec,true)
         if !written {return false}
     }
     if d.keys != "" {
         let text=""
         for phrase in d.phrases {text.push(phrase.text)}
-        if !tsf_show(p,ctx,ec,tmp,text,d.phrases) {tsf_end(p,ec,true); return false}
+        if !tsf_show(p,ctx,ec,tmp,text,d.phrases,false) {tsf_end(p,ec,true); return false}
     }
     true
 }
