@@ -2,10 +2,12 @@
 
 use windows::Win32::Foundation::*;
 use windows::Win32::UI::Controls::*;
-use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
+use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetFocus, SetFocus};
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows_core::{HSTRING, PCWSTR, Result, w};
+
+use aun_windows::retyping::Record;
 
 use crate::edition::{Edition, Model};
 use crate::frame::{self, Builder, Frame, Look, MARGIN, Screen};
@@ -15,15 +17,15 @@ const CLASS: PCWSTR = w!("aun-settings");
 
 // 大きさは、表示倍率100%での画素。
 const WIDTH: i32 = 480;
-const SECTION_HEIGHT: i32 = 288;
+const SECTION_HEIGHT: i32 = 316;
 /// 窓の部品の番号は、（版の番号＋1）×これ＋[`Action`]。これより小さい番号は、EscなどにWindowsが使う。
 const IDS_PER_EDITION: usize = 16;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Action {
     ChooseModel = 1,
-    RecordRetyping,
-    ToggleRecording,
+    ChooseRecord,
+    ForgetStrokes,
     OpenFolder,
     OpenWords,
     CheckUpdates,
@@ -33,8 +35,8 @@ enum Action {
 impl Action {
     const ALL: [Self; 7] = [
         Self::ChooseModel,
-        Self::RecordRetyping,
-        Self::ToggleRecording,
+        Self::ChooseRecord,
+        Self::ForgetStrokes,
         Self::OpenFolder,
         Self::OpenWords,
         Self::CheckUpdates,
@@ -58,6 +60,7 @@ struct Section {
     updates: HWND,
     model: HWND,
     record: HWND,
+    forget: HWND,
     count: HWND,
     words: HWND,
 }
@@ -98,6 +101,15 @@ impl Settings {
         })
     }
 
+    fn confirms_forgetting_strokes(&self, edition: &Edition) -> bool {
+        let name = edition.name;
+        let question = format!(
+            "{name}の打鍵の記録を、消しますか？\n覚えた語は残ります。消すと、元に戻せません。"
+        );
+        let style = MB_ICONWARNING | MB_OKCANCEL | MB_DEFBUTTON2;
+        self.frame.tell(&question, style) == IDOK
+    }
+
     fn open_folder(&self, edition: &Edition) -> Result<()> {
         // まだ何も覚えていないと、フォルダーがない。
         std::fs::create_dir_all(&edition.records)?;
@@ -136,18 +148,15 @@ impl Screen for Settings {
         let edition = &section.edition;
         let result = match (action, event) {
             (Action::ChooseModel, CBN_SELCHANGE) => edition.set_model(section.chosen_model()),
-            (Action::RecordRetyping, BN_CLICKED) => {
-                edition.record_retyping(is_checked(section.record))
+            (Action::ChooseRecord, CBN_SELCHANGE) => edition.set_record(section.chosen_record()),
+            (Action::ForgetStrokes, BN_CLICKED) if self.confirms_forgetting_strokes(edition) => {
+                edition.forget_strokes().map_err(Into::into)
             }
             (Action::CheckUpdates, BN_CLICKED) => {
                 edition.check_updates(is_checked(section.updates))
             }
-            (Action::ToggleRecording | Action::ToggleUpdates, STN_CLICKED) => {
-                let check = match action {
-                    Action::ToggleUpdates => section.updates,
-                    _ => section.record,
-                };
-                unsafe { SendMessageW(check, BM_CLICK, None, None) };
+            (Action::ToggleUpdates, STN_CLICKED) => {
+                unsafe { SendMessageW(section.updates, BM_CLICK, None, None) };
                 Ok(())
             }
             (Action::OpenFolder, BN_CLICKED) => self.open_folder(edition),
@@ -175,17 +184,30 @@ impl Section {
             Model::Standard => 0,
             Model::Light => 1,
         };
+        let record = Record::CHOICES
+            .iter()
+            .position(|&it| it == self.edition.record());
+        let has_strokes = self.edition.has_strokes();
         let count = self.edition.words().map_or(0, |words| words.len());
         unsafe {
             SendMessageW(self.model, CB_SETCURSEL, Some(WPARAM(model)), None);
-            let checks = [
-                (self.updates, self.edition.checks_updates()),
-                (self.record, self.edition.records_retyping()),
-            ];
-            for (check, on) in checks {
-                let state = if on { BST_CHECKED } else { BST_UNCHECKED };
-                SendMessageW(check, BM_SETCHECK, Some(WPARAM(state.0 as usize)), None);
+            SendMessageW(self.record, CB_SETCURSEL, record.map(WPARAM), None);
+            let state = if self.edition.checks_updates() {
+                BST_CHECKED
+            } else {
+                BST_UNCHECKED
+            };
+            SendMessageW(
+                self.updates,
+                BM_SETCHECK,
+                Some(WPARAM(state.0 as usize)),
+                None,
+            );
+            // 押したボタンが無効になると、キーがどこにも届かなくなる。
+            if !has_strokes && GetFocus() == self.forget {
+                let _ = SetFocus(Some(self.record));
             }
+            let _ = EnableWindow(self.forget, has_strokes);
             let _ = SetWindowTextW(self.count, &count_text(count));
             let _ = EnableWindow(self.words, count > 0);
         }
@@ -196,6 +218,14 @@ impl Section {
             LRESULT(1) => Model::Light,
             _ => Model::Standard,
         }
+    }
+
+    fn chosen_record(&self) -> Record {
+        let at = unsafe { SendMessageW(self.record, CB_GETCURSEL, None, None) };
+        let choice = usize::try_from(at.0)
+            .ok()
+            .and_then(|at| Record::CHOICES.get(at));
+        choice.copied().unwrap_or_default()
     }
 }
 
@@ -240,35 +270,43 @@ impl Builder {
             0,
             [MARGIN, top + 92, 160, top + 114],
         )?;
-        let list = WINDOW_STYLE(CBS_DROPDOWNLIST as u32) | WS_VSCROLL | WS_TABSTOP;
         let place = [168, top + 88, right, top + 220];
-        let model = self.control(
-            Look::Combo,
-            WC_COMBOBOXW,
-            "",
-            list,
-            id(Action::ChooseModel),
+        let choices = ["標準（変換の正確さを優先）", "軽量（メモリと速さを優先）"];
+        let model = self.list(id(Action::ChooseModel), place, choices)?;
+        self.text(
+            Look::Text,
+            "打鍵の記録",
+            0,
+            [MARGIN, top + 130, 160, top + 152],
+        )?;
+        let place = [168, top + 126, right, top + 260];
+        let choices = Record::CHOICES.map(|record| match record {
+            Record::Off => "残さない",
+            Record::Retyping => "打ち直しだけ",
+            Record::All => "全部（パスワードに注意）",
+        });
+        let record = self.list(id(Action::ChooseRecord), place, choices)?;
+        let note = "打ち間違いを調べるための記録で、外部には送りません。\n\
+                    ターミナルなどで打ったパスワードも、残ることがあります。";
+        let place = [MARGIN, top + 160, right, top + 202];
+        self.text(Look::Faint, note, 0, place)?;
+        // 右に消すボタンを置くので、この行だけ短くする。
+        let note = "「全部」では、打ち直していなくても残ります。";
+        let place = [MARGIN, top + 206, 340, top + 228];
+        self.text(Look::Faint, note, 0, place)?;
+        let push = WINDOW_STYLE(BS_PUSHBUTTON as u32) | WS_TABSTOP;
+        let place = [344, top + 202, right, top + 232];
+        let forget = self.control(
+            Look::Control,
+            WC_BUTTONW,
+            "記録を消す",
+            push,
+            id(Action::ForgetStrokes),
             place,
         )?;
-        for choice in ["標準（変換の正確さを優先）", "軽量（メモリと速さを優先）"]
-        {
-            let choice = HSTRING::from(choice);
-            let text = Some(LPARAM(choice.as_ptr() as isize));
-            unsafe { SendMessageW(model, CB_ADDSTRING, None, text) };
-        }
-        let record = self.check(
-            "打ち直した入力を、このPCに記録する",
-            [Action::RecordRetyping, Action::ToggleRecording].map(id),
-            [MARGIN, top + 130, right, top + 150],
-        )?;
-        let note = "打ち間違いを調べるための記録で、外部には送りません。\n\
-                    ターミナルなどで打ち直したパスワードも、残ることがあります。";
-        let place = [MARGIN + 24, top + 154, right, top + 196];
-        self.text(Look::Faint, note, 0, place)?;
-        let place = [MARGIN, top + 214, 220, top + 236];
+        let place = [MARGIN, top + 248, 220, top + 270];
         let count = self.text(Look::Text, "", 0, place)?;
-        let push = WINDOW_STYLE(BS_PUSHBUTTON as u32) | WS_TABSTOP;
-        let place = [228, top + 208, 336, top + 238];
+        let place = [228, top + 242, 336, top + 272];
         let words = self.control(
             Look::Control,
             WC_BUTTONW,
@@ -277,7 +315,7 @@ impl Builder {
             id(Action::OpenWords),
             place,
         )?;
-        let place = [344, top + 208, right, top + 238];
+        let place = [344, top + 242, right, top + 272];
         self.control(
             Look::Control,
             WC_BUTTONW,
@@ -291,16 +329,35 @@ impl Builder {
             model,
             updates,
             record,
+            forget,
             count,
             words,
         };
         section.show();
         Ok(section)
     }
+
+    fn list<const N: usize>(
+        &mut self,
+        id: usize,
+        place: [i32; 4],
+        choices: [&str; N],
+    ) -> Result<HWND> {
+        let style = WINDOW_STYLE(CBS_DROPDOWNLIST as u32) | WS_VSCROLL | WS_TABSTOP;
+        let list = self.control(Look::Combo, WC_COMBOBOXW, "", style, id, place)?;
+        for choice in choices {
+            let choice = HSTRING::from(choice);
+            let text = Some(LPARAM(choice.as_ptr() as isize));
+            unsafe { SendMessageW(list, CB_ADDSTRING, None, text) };
+        }
+        Ok(list)
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicI32, Ordering};
+
     use windows::Win32::UI::Input::KeyboardAndMouse::{IsWindowEnabled, VK_ESCAPE};
 
     use super::*;
@@ -321,45 +378,79 @@ mod tests {
         unsafe { GetDlgItem(Some(settings.frame.window), action.id(index) as i32).unwrap() }
     }
 
+    fn notify(settings: &Settings, part: HWND, event: u32) {
+        unsafe {
+            let sent = (event as usize) << 16 | GetDlgCtrlID(part) as usize;
+            let part = Some(LPARAM(part.0 as isize));
+            SendMessageW(settings.frame.window, WM_COMMAND, Some(WPARAM(sent)), part);
+        }
+    }
+
+    fn choose(settings: &Settings, list: HWND, at: usize) {
+        unsafe { SendMessageW(list, CB_SETCURSEL, Some(WPARAM(at)), None) };
+        notify(settings, list, CBN_SELCHANGE);
+    }
+
+    /// 確認の窓が開いたら、`ANSWER`を押す。
+    static ANSWER: AtomicI32 = AtomicI32::new(0);
+
+    unsafe extern "system" fn answer(_: HWND, _: u32, timer: usize, _: u32) {
+        unsafe {
+            if let Ok(question) = FindWindowW(w!("#32770"), w!("aunの設定")) {
+                let _ = KillTimer(None, timer);
+                let answer = WPARAM(ANSWER.load(Ordering::Relaxed) as usize);
+                let _ = PostMessageW(Some(question), WM_COMMAND, answer, LPARAM(0));
+            }
+        }
+    }
+
+    #[test]
+    fn the_strokes_are_erased_only_after_confirming() {
+        let installed = Installed::new("strokes", &["aun", "aun-blood"]);
+        let [rust, blood] = installed.editions().try_into().unwrap();
+        for edition in [&rust, &blood] {
+            edition.write_lessons(&["講演"]);
+            std::fs::write(edition.records.join("retyped.jsonl"), "{}\n").unwrap();
+        }
+        with_window(&installed, |settings| {
+            let forget = settings.sections[0].forget;
+            let press = |choice: MESSAGEBOX_RESULT| unsafe {
+                ANSWER.store(choice.0, Ordering::Relaxed);
+                SetTimer(None, 0, 10, Some(answer));
+                click(forget);
+            };
+            press(IDCANCEL);
+            assert!(rust.has_strokes() && unsafe { IsWindowEnabled(forget).as_bool() });
+            press(IDOK);
+            assert!(!rust.has_strokes() && !unsafe { IsWindowEnabled(forget).as_bool() });
+        });
+        assert!(blood.has_strokes());
+        assert_eq!(rust.words().unwrap().len(), 1);
+    }
+
     #[test]
     fn each_part_changes_the_setting_of_its_own_edition() {
         let installed = Installed::new("window", &["aun", "aun-blood"]);
         let [rust, blood] = installed.editions().try_into().unwrap();
-        rust.record_retyping(true).unwrap();
+        rust.set_record(Record::Retyping).unwrap();
         with_window(&installed, |settings| {
-            assert!(is_checked(settings.sections[0].record));
-            assert!(!is_checked(settings.sections[1].record));
+            let [first, second] = [0, 1].map(|at| settings.sections[at].chosen_record());
+            assert_eq!((first, second), (Record::Retyping, Record::Off));
             assert!(is_checked(settings.sections[0].updates));
             click(settings.sections[0].updates);
             assert!(!rust.checks_updates() && blood.checks_updates());
-            click(settings.sections[1].record);
-            assert!(rust.records_retyping() && blood.records_retyping());
+            choose(settings, settings.sections[1].record, 2);
+            assert_eq!(
+                (rust.record(), blood.record()),
+                (Record::Retyping, Record::All)
+            );
             // 隣の文字を押しても切り替わる。
-            let label = part(settings, 0, Action::ToggleRecording);
-            unsafe {
-                let clicked = (STN_CLICKED as usize) << 16 | GetDlgCtrlID(label) as usize;
-                let label = Some(LPARAM(label.0 as isize));
-                SendMessageW(
-                    settings.frame.window,
-                    WM_COMMAND,
-                    Some(WPARAM(clicked)),
-                    label,
-                );
-            }
-            assert!(!rust.records_retyping() && blood.records_retyping());
+            let label = part(settings, 0, Action::ToggleUpdates);
+            notify(settings, label, STN_CLICKED);
+            assert!(rust.checks_updates());
 
             let model = settings.sections[1].model;
-            unsafe {
-                SendMessageW(model, CB_SETCURSEL, Some(WPARAM(1)), None);
-                let changed = (CBN_SELCHANGE as usize) << 16 | GetDlgCtrlID(model) as usize;
-                let model = Some(LPARAM(model.0 as isize));
-                SendMessageW(
-                    settings.frame.window,
-                    WM_COMMAND,
-                    Some(WPARAM(changed)),
-                    model,
-                );
-            }
+            choose(settings, model, 1);
             assert_eq!(
                 (rust.model(), blood.model()),
                 (Model::Standard, Model::Light)
@@ -374,7 +465,7 @@ mod tests {
         with_window(&installed, |settings| unsafe {
             let (window, record) = (settings.frame.window, settings.sections[0].record);
             // 保存していない見た目だけの変化を、Escで保存しない。
-            SendMessageW(record, BM_SETCHECK, Some(WPARAM(1)), None);
+            SendMessageW(record, CB_SETCURSEL, Some(WPARAM(2)), None);
             let escape = MSG {
                 hwnd: record,
                 message: WM_KEYDOWN,
@@ -384,7 +475,7 @@ mod tests {
             assert!(IsDialogMessageW(window, &escape).as_bool());
             assert!(!IsWindow(Some(window)).as_bool());
         });
-        assert!(!rust.records_retyping());
+        assert_eq!(rust.record(), Record::Off);
     }
 
     #[test]
