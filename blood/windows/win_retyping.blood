@@ -1,13 +1,22 @@
 namespace aun
 
-priv fn records_corrections() -> bool needs {WinHost} {
+// What the user chose to keep: nothing, only corrected input, or every input.
+@derive(Copy) priv enum Record { Off, Retyping, All }
+
+// An unknown value keeps nothing.
+priv fn record_choice(value:str) -> Record {
+    if value == "retyping" { return .Retyping }
+    if value == "all" { return .All }
+    .Off
+}
+
+priv fn chosen_record() -> Record needs {WinHost} {
     let value = Vec.filled<u16>(16,0)
     let size:u32 = 32
     let key = std.sys.utf8_to_utf16_nul("Software\\aun-blood")
     let name = std.sys.utf8_to_utf16_nul("Record")
-    if WinHost.setting(0xffffffff80000001,key,name,2,0,mut value,mut size) != 0 || size != 18 { return false }
-    let text = std.sys.utf16_slice_to_utf8(value[..8]) ?? ""
-    text == "retyping"
+    if WinHost.setting(0xffffffff80000001,key,name,2,0,mut value,mut size) != 0 || size < 2 { return .Off }
+    record_choice(std.sys.utf16_slice_to_utf8(value[..(size/2-1).to_u64()]) ?? "")
 }
 
 @derive(std.Json)
@@ -21,7 +30,7 @@ priv struct Stroke {
 priv struct Retyped { strokes:Vec<Stroke>, committed:str, clean_strokes:u64 }
 
 priv struct Strokes {
-    enabled:bool = false
+    record:Record = .Off
     items:Vec<Stroke> = []
     keys:str = ""
     last:u64 = 0
@@ -34,7 +43,8 @@ priv fn record_key(mut s:Strokes, key:str, keys:str, committed:str, now:u64) -> 
         let changed = for item in s.items {
             if !item.erased.is_empty() { break true }
         } else { false }
-        if changed {
+        let all = s.record is .All
+        if !s.items.is_empty() && (changed || all) {
             result = .Some(Retyped {strokes:s.items.clone(), committed:committed.clone(), clean_strokes:s.clean})
             s.clean = 0
         } else { s.clean = s.clean+s.items.len() }
@@ -60,7 +70,7 @@ priv fn record_key(mut s:Strokes, key:str, keys:str, committed:str, now:u64) -> 
 }
 
 test "record only corrections and carry clean counts across commits" {
-    let s = Strokes {}
+    let s = Strokes { record: .Retyping }
     let _ = record_key(mut s,"a","a","",1)
     assert record_key(mut s,"Enter","","あ",2).is_none()
     let _ = record_key(mut s,"k","k","",10)
@@ -69,4 +79,25 @@ test "record only corrections and carry clean counts across commits" {
     let .Some(r) = record_key(mut s,"Enter","","い",60) else { assert false; return }
     assert r.strokes.len() == 3 && r.clean_strokes == 1 && r.committed == "い"
     assert r.strokes[1].erased == "k" && r.strokes[2].after == 30
+}
+
+test "all keeps every typed commit and counts no stroke twice" {
+    let s = Strokes { record: .Retyping }
+    let _ = record_key(mut s,"a","a","",1)
+    assert record_key(mut s,"Enter","","a",2).is_none()
+    s.record = .All
+    let _ = record_key(mut s,"n","n","",3)
+    let .Some(first) = record_key(mut s,"Enter","","n",4) else { assert false; return }
+    assert first.strokes.len() == 1 && first.clean_strokes == 1
+    let _ = record_key(mut s,"i","i","",5)
+    let .Some(second) = record_key(mut s,"Enter","","i",6) else { assert false; return }
+    assert second.clean_strokes == 0
+    assert record_key(mut s,"Enter","","x",7).is_none()
+}
+
+test "an unknown record value keeps nothing" {
+    assert record_choice("retyping") is .Retyping
+    assert record_choice("all") is .All
+    assert record_choice("nothing") is .Off
+    assert record_choice("All") is .Off
 }

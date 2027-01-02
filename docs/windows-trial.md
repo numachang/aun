@@ -55,7 +55,7 @@ Windows 11 24H2以降のサンドボックスには、[メモ帳とターミナ�
 > [!WARNING]
 > PCの設定が変わります。サンドボックスで登録と解除の両方がうまくいってから行います。
 
-[リリース](https://github.com/numachang/aun/releases/latest)のインストーラーか、[自分で作ったもの](development.md#インストーラー)を使うときは、試したい版のexeを開きます。両方を入れる場合はそれぞれを実行します。下の手動登録は不要です。Windowsキー＋スペースで版を選び、削除するときはWindowsの「インストールされているアプリ」から該当する版だけを選びます。学習記録と打ち直し記録は残ります。
+[リリース](https://github.com/numachang/aun/releases/latest)のインストーラーか、[自分で作ったもの](development.md#インストーラー)を使うときは、試したい版のexeを開きます。両方を入れる場合はそれぞれを実行します。下の手動登録は不要です。Windowsキー＋スペースで版を選び、削除するときはWindowsの「インストールされているアプリ」から該当する版だけを選びます。学習記録と打鍵の記録は残ります。
 
 > [!CAUTION]
 > `setup.ps1`とDLLは、管理者でないプログラムにも書き換えられる場所にあり、署名もありません。自分でビルドしたものを、ビルドしたPCで登録するときだけ使います。
@@ -92,7 +92,7 @@ Microsoft IMEはそのまま残ります。Windowsキー＋スペースで切り
 
 ### 設定を変える
 
-タスクトレイの阿吽の顔のアイコンをクリックすると、[設定の窓](spec.md#設定の窓)が開きます。下のモデル、打ち直しの記録、覚えた語は、この窓でも、次のコマンドでも変えられます。
+タスクトレイの阿吽の顔のアイコンをクリックすると、[設定の窓](spec.md#設定の窓)が開きます。下のモデル、打鍵の記録、覚えた語は、この窓でも、次のコマンドでも変えられます。
 
 ### 新しい版に更新する
 
@@ -124,16 +124,22 @@ powershell -ExecutionPolicy Bypass -File "C:\Program Files\aun\setup\setup.ps1" 
 
 選んだものは、新しい版に入れ替えても残り、解除すると消えます。
 
-### 打ち直しを記録する
+### 打鍵を記録する
 
-Backspaceで打ち直した入力を、打ち間違いの傾向を調べるために残せます。初めは残しません。残す内容は[打ち直しの記録](windows.md#打ち直しの記録)にあります。この記録をネットワークに送ることはありません。登録を解除しても、ファイルは残ります。
+打った入力を、打ち間違いの傾向を調べるために残せます。初めは残しません。残す内容は[打鍵の記録](windows.md#打鍵の記録)にあります。この記録をネットワークに送ることはありません。登録を解除しても、ファイルは残ります。
 
-**注意**: ターミナルでパスワードを聞かれたときのように、パスワードの欄だとaunに分からない場所では、打ち直したパスワードも残ります。そこでは、aunを切って打ってください。
+**注意**: ターミナルでパスワードを聞かれたときのように、パスワードの欄だとaunに分からない場所では、打ったパスワードも残ります。「打ち直しだけ」では打ち直したときに、「全部」では打ち直していなくても残ります。そこでは、aunを切って打ってください。
 
-残し始める。ふつうのPowerShellで実行でき、次に確定する入力から残る:
+打ち直した入力だけを残し始める。ふつうのPowerShellで実行でき、次に確定する入力から残る:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File "C:\Program Files\aun\setup\setup.ps1" record-retyping
+```
+
+全部を残し始める:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File "C:\Program Files\aun\setup\setup.ps1" record-all
 ```
 
 やめる:
@@ -142,7 +148,7 @@ powershell -ExecutionPolicy Bypass -File "C:\Program Files\aun\setup\setup.ps1" 
 powershell -ExecutionPolicy Bypass -File "C:\Program Files\aun\setup\setup.ps1" stop-recording
 ```
 
-残したものを消す:
+残したものは、設定の窓の「記録を消す」か、次のコマンドで消す:
 
 ```powershell
 Remove-Item "$env:LOCALAPPDATA\aun\retyped.jsonl"

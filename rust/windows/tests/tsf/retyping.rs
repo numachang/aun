@@ -4,30 +4,34 @@ use std::time::Duration;
 use aun::{Conversion, Converter, Question};
 use aun_windows::advisor::Model;
 use aun_windows::model::Notice;
-use aun_windows::retyping::Retyped;
+use aun_windows::retyping::{Record, Retyped};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::TextServices::{IS_PASSWORD, IS_PRIVATE};
 
 use crate::app::{App, ScopeAnswer, run_with_model};
 
-struct Recorder(Sender<Retyped>);
+struct Recorder(Record, Sender<Retyped>);
 
 impl Model for Recorder {
     fn choose(&self, _: &Converter, _: &Question) -> Option<Conversion> {
         None
     }
 
+    fn record(&self) -> Record {
+        self.0
+    }
+
     fn notify(&self, notice: Notice) {
         if let Notice::Record(retyped) = notice {
-            self.0.send(retyped).unwrap();
+            self.1.send(retyped).unwrap();
         }
     }
 }
 
 /// `type_keys`で打ったあとに記録されたもの。最後に、目印として「kl」を「k」に直して確定する。
-fn recorded(type_keys: impl FnOnce(&App) + Send + 'static) -> Vec<Retyped> {
+fn recorded(record: Record, type_keys: impl FnOnce(&App) + Send + 'static) -> Vec<Retyped> {
     let (sender, records) = channel();
-    run_with_model(Recorder(sender), move |app| {
+    run_with_model(Recorder(record, sender), move |app| {
         type_keys(app);
         app.field.owner.scope.set(ScopeAnswer::Nothing);
         app.enter("kl");
@@ -49,7 +53,7 @@ fn keys(record: &Retyped) -> String {
 
 #[test]
 fn only_input_with_an_erased_key_is_recorded() {
-    let records = recorded(|app| {
+    let records = recorded(Record::Retyping, |app| {
         app.enter("kouen");
         app.press(VK_SPACE);
         app.press(VK_BACK);
@@ -68,7 +72,7 @@ fn only_input_with_an_erased_key_is_recorded() {
 
 #[test]
 fn typing_again_after_erasing_everything_is_one_record() {
-    let records = recorded(|app| {
+    let records = recorded(Record::Retyping, |app| {
         app.enter("g");
         app.press(VK_BACK);
         app.enter("kouen");
@@ -79,8 +83,31 @@ fn typing_again_after_erasing_everything_is_one_record() {
 }
 
 #[test]
+fn every_commit_is_recorded_when_all_is_chosen() {
+    let records = recorded(Record::All, |app| {
+        app.enter("kouen");
+        app.press(VK_SPACE);
+        app.press(VK_RETURN);
+        app.enter("koum");
+        app.press(VK_BACK);
+        app.enter("en");
+        app.press(VK_RETURN);
+    });
+    let typed: Vec<_> = records.iter().map(keys).collect();
+    assert_eq!(typed, ["kouenSpace", "koum<m>en"]);
+    assert!(records.iter().all(|record| record.clean_strokes == 0));
+}
+
+#[test]
 fn secret_and_private_and_abandoned_input_is_not_recorded() {
-    let records = recorded(|app| {
+    for (record, kept) in [(Record::Retyping, vec![]), (Record::All, vec!["kouen"])] {
+        let records = recorded_around_secrets(record);
+        assert_eq!(records.iter().map(keys).collect::<Vec<_>>(), kept);
+    }
+}
+
+fn recorded_around_secrets(record: Record) -> Vec<Retyped> {
+    recorded(record, |app| {
         for scope in [IS_PRIVATE, IS_PASSWORD] {
             app.field.owner.scope.set(ScopeAnswer::Nothing);
             app.enter("koum");
@@ -101,6 +128,5 @@ fn secret_and_private_and_abandoned_input_is_not_recorded() {
         app.press(VK_ESCAPE);
         app.enter("kouen");
         app.press(VK_RETURN);
-    });
-    assert_eq!(records, []);
+    })
 }

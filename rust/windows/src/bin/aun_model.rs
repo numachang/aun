@@ -110,7 +110,7 @@ mod tests {
     use std::time::Duration;
 
     use aun_windows::advisor::{InstalledModel, Model};
-    use aun_windows::retyping::Retyped;
+    use aun_windows::retyping::{Record, Retyped};
     use windows::Win32::System::Registry::*;
     use windows_core::HSTRING;
 
@@ -218,8 +218,15 @@ mod tests {
         assert_eq!(sent(), 0);
         settings.set("Record", "");
         assert_eq!(sent(), 0);
-        settings.set("Record", "retyping");
-        assert_eq!(sent(), 1);
+        for (value, record, count) in [
+            ("everything", Record::Off, 0),
+            ("nothing", Record::Off, 0),
+            ("retyping", Record::Retyping, 1),
+            ("all", Record::All, 1),
+        ] {
+            settings.set("Record", value);
+            assert_eq!((model.record(), sent()), (record, count), "{value}");
+        }
         settings.set("Record", "");
         model.notify(Notice::Learn(Vec::new()));
         assert_eq!(received.try_iter().count(), 1);
