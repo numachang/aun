@@ -67,8 +67,8 @@ pstackのRefactoringの手順には、次を加える。
 | モデルの採点（`rescore`、`gpt2`、`gguf`、`kernel`） | 打鍵の比較には出ない。`aun eval --model <モデル> --answers <出力> eval/public.jsonl`を前後で実行し、出力を`cmp`で比べる |
 | 辞書を作る処理 | `aun prepare`の出力の`aun.dict`と`meanings.tsv`を`cmp`で比べる |
 | 保存するファイル、パイプ | 前の版が書いた行を読めること。やり取りの形が変わればパイプの番号を変える |
-| `windows/` | `cargo test -p aun-windows -p aun-entry`を64ビットと32ビットで通す。TSFからの通知と実際のアプリでの動作は出ないので、[実際のアプリで試す](../../docs/windows-trial.md)まで未確認と書く |
-| `windows/src/bin/aun_model.rs`、`windows/src/model.rs` | [`aun_model.exe`を前後で比べる](#aun_modelexeを前後で比べる) |
+| `rust/windows/`、`windows/entry/` | `cargo test -p aun-windows -p aun-entry`を64ビットと32ビットで通す。TSFからの通知と実際のアプリでの動作は出ないので、[実際のアプリで試す](../../docs/windows-trial.md)まで未確認と書く |
+| `rust/windows/src/bin/aun_model.rs`、`rust/windows/src/model.rs` | [`aun_model.exe`を前後で比べる](#aun_modelexeを前後で比べる) |
 | `windows/entry/` | 入口のDLLが新しくなり、アプリの開き直しが要る。それに見合うかを先に判断する |
 
 ### 回数を数える
