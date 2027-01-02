@@ -10,7 +10,7 @@ use aun::{Comparison, Conversion, Converter, Question};
 
 use crate::guard::catch;
 use crate::model::{Connection, Notice};
-use crate::retyping;
+use crate::retyping::{self, Record};
 
 pub trait Model: Send + Sync {
     /// `None`なら、辞書の変換のままにする。
@@ -18,6 +18,11 @@ pub trait Model: Send + Sync {
 
     /// 入力が始まったときに呼ぶ。直前の文章が`context`の問いに、あとで速く答えられるようにする。
     fn prepare(&self, _context: &str) {}
+
+    /// 使う人が選んだ、打鍵の記録。確定するたびに呼ぶ。
+    fn record(&self) -> Record {
+        Record::Off
+    }
 
     /// 通知の中身を残す。
     fn notify(&self, _notice: Notice) {}
@@ -55,10 +60,14 @@ impl Model for InstalledModel {
         }
     }
 
+    fn record(&self) -> Record {
+        retyping::chosen()
+    }
+
     fn notify(&self, notice: Notice) {
         let is_allowed = match notice {
             Notice::Learn(_) => true,
-            Notice::Record(_) => retyping::is_on(),
+            Notice::Record(_) => retyping::chosen() != Record::Off,
         };
         if is_allowed && let Some(connection) = Connection::open(&self.pipe, &self.folder) {
             connection.notify(notice);
@@ -118,6 +127,10 @@ impl Advisor {
 
     pub fn prepare(&self, context: String) {
         self.send(Job::Prepare(context));
+    }
+
+    pub fn record(&self) -> Record {
+        self.model.record()
     }
 
     pub fn notify(&self, notice: Notice) {

@@ -20,7 +20,7 @@ use crate::lessons::LessonFile;
 use crate::mode::ModeIcon;
 use crate::model::Notice;
 use crate::popup::{Anchor, Content, List, Popup};
-use crate::retyping::Strokes;
+use crate::retyping::{Record, Strokes};
 use crate::trace::trace;
 
 /// 打つ手がこれだけ止まったら、モデルに聞く。
@@ -411,7 +411,10 @@ impl Service {
             strokes.discard();
             return;
         }
-        let retyped = commit.and_then(|text| strokes.commit(text));
+        let retyped = commit.and_then(|text| {
+            let record = self.advisor.map_or(Record::Off, Advisor::record);
+            strokes.commit(text, record)
+        });
         if let (Some(advisor), Some(retyped)) = (self.advisor, retyped) {
             advisor.notify(Notice::Record(retyped));
         }
