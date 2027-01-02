@@ -27,7 +27,7 @@ const STYLE: WINDOW_STYLE =
 const WIDTH: i32 = 480;
 const MARGIN: i32 = 24;
 const SECTION_HEIGHT: i32 = 256;
-/// 窓の部品の番号は、版の番号×これ＋[`Action`]。0は、Windowsが使う。
+/// 窓の部品の番号は、（版の番号＋1）×これ＋[`Action`]。これより小さい番号は、EscなどにWindowsが使う。
 const IDS_PER_EDITION: usize = 16;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -48,11 +48,15 @@ impl Action {
         Self::Forget,
     ];
 
+    fn id(self, index: usize) -> usize {
+        (index + 1) * IDS_PER_EDITION + self as usize
+    }
+
     fn of(id: usize) -> Option<(usize, Self)> {
         let action = Self::ALL
             .into_iter()
             .find(|&a| a as usize == id % IDS_PER_EDITION)?;
-        Some((id / IDS_PER_EDITION, action))
+        Some(((id / IDS_PER_EDITION).checked_sub(1)?, action))
     }
 }
 
@@ -385,7 +389,7 @@ impl Builder {
     fn section(&mut self, index: usize, edition: Edition) -> Result<Section> {
         let top = index as i32 * SECTION_HEIGHT;
         let right = WIDTH - MARGIN;
-        let id = |action: Action| index * IDS_PER_EDITION + action as usize;
+        let id = |action: Action| action.id(index);
         // 説明の文は、その部品より先に作る。読み上げが、直前の文を部品の名前にする。
         self.text(
             Look::Heading,
@@ -568,6 +572,11 @@ extern "system" fn window_proc(
         Rc::from_raw(pointer)
     };
     match message {
+        // Escを押したとき。
+        WM_COMMAND if wparam.0 == IDCANCEL.0 as usize => {
+            let _ = unsafe { DestroyWindow(window) };
+            LRESULT(0)
+        }
         WM_COMMAND => {
             settings.act(wparam.0 & 0xffff, (wparam.0 >> 16) as u32);
             LRESULT(0)
@@ -626,7 +635,7 @@ mod tests {
 
     use windows::Win32::Foundation::GENERIC_ALL;
     use windows::Win32::System::StationsAndDesktops::*;
-    use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{IsWindowEnabled, VK_ESCAPE};
 
     use super::*;
     use crate::edition::tests::Installed;
@@ -653,8 +662,7 @@ mod tests {
     }
 
     fn part(settings: &Settings, index: usize, action: Action) -> HWND {
-        let id = (index * IDS_PER_EDITION + action as usize) as i32;
-        unsafe { GetDlgItem(Some(settings.window), id).unwrap() }
+        unsafe { GetDlgItem(Some(settings.window), action.id(index) as i32).unwrap() }
     }
 
     #[test]
@@ -688,6 +696,26 @@ mod tests {
                 (Model::Standard, Model::Light)
             );
         });
+    }
+
+    #[test]
+    fn escape_closes_the_window_and_changes_nothing() {
+        let installed = Installed::new("escape", &["aun"]);
+        let [rust] = installed.editions().try_into().unwrap();
+        with_window(&installed, |settings| unsafe {
+            let (window, record) = (settings.window, settings.sections[0].record);
+            // 保存していない見た目だけの変化を、Escで保存しない。
+            SendMessageW(record, BM_SETCHECK, Some(WPARAM(1)), None);
+            let escape = MSG {
+                hwnd: record,
+                message: WM_KEYDOWN,
+                wParam: WPARAM(VK_ESCAPE.0.into()),
+                ..Default::default()
+            };
+            assert!(IsDialogMessageW(window, &escape).as_bool());
+            assert!(!IsWindow(Some(window)).as_bool());
+        });
+        assert!(!rust.records_retyping());
     }
 
     #[test]
