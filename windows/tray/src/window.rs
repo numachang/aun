@@ -2,6 +2,7 @@
 
 use std::cell::Cell;
 use std::ptr;
+use std::rc::Rc;
 
 use aun_windows::theme::Theme;
 use windows::Win32::Foundation::*;
@@ -146,7 +147,7 @@ impl Settings {
         let sections = sections
             .map(|(index, edition)| builder.section(index, edition))
             .collect::<Result<Vec<_>>>()?;
-        let settings = Box::new(Self {
+        let settings = Rc::new(Self {
             window,
             sections,
             parts: builder.parts,
@@ -161,7 +162,7 @@ impl Settings {
             let size = outer_size(height, GetDpiForWindow(window));
             let keep = SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE;
             SetWindowPos(window, None, 0, 0, size.cx, size.cy, keep)?;
-            SetWindowLongPtrW(window, GWLP_USERDATA, Box::into_raw(settings) as _);
+            SetWindowLongPtrW(window, GWLP_USERDATA, Rc::into_raw(settings) as _);
         }
         Ok(window)
     }
@@ -556,10 +557,15 @@ extern "system" fn window_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     let default = || unsafe { DefWindowProcW(window, message, wparam, lparam) };
-    let pointer = unsafe { GetWindowLongPtrW(window, GWLP_USERDATA) } as *mut Settings;
-    // SAFETY: `create`が入れ、`WM_NCDESTROY`で外すまで、消えない。共有の参照だけを作る。
-    let Some(settings) = (unsafe { pointer.as_ref() }) else {
+    let pointer = unsafe { GetWindowLongPtrW(window, GWLP_USERDATA) } as *const Settings;
+    if pointer.is_null() {
         return default();
+    }
+    // 確認の窓を出している間に、この窓が閉じることがある。処理が終わるまで、ここでも持つ。
+    // SAFETY: `create`が`into_raw`で入れ、`WM_NCDESTROY`で外すまで、消えない。
+    let settings = unsafe {
+        Rc::increment_strong_count(pointer);
+        Rc::from_raw(pointer)
     };
     match message {
         WM_COMMAND => {
@@ -606,7 +612,7 @@ extern "system" fn window_proc(
             unsafe {
                 SetWindowLongPtrW(window, GWLP_USERDATA, 0);
                 // SAFETY: `create`の`into_raw`に対応する。もう、この窓には何も届かない。
-                drop(Box::from_raw(pointer));
+                drop(Rc::from_raw(pointer));
             }
             default()
         }
@@ -637,7 +643,7 @@ mod tests {
                 let window = Settings::create(editions).unwrap();
                 let _ = ShowWindow(window, SW_SHOWNORMAL);
                 test(&*(GetWindowLongPtrW(window, GWLP_USERDATA) as *const Settings));
-                DestroyWindow(window).unwrap();
+                let _ = DestroyWindow(window);
             });
         });
     }
@@ -682,6 +688,24 @@ mod tests {
                 (Model::Standard, Model::Light)
             );
         });
+    }
+
+    #[test]
+    fn the_window_can_close_while_it_asks_a_question() {
+        let installed = Installed::new("closing", &["aun"]);
+        let [rust] = installed.editions().try_into().unwrap();
+        fs::create_dir_all(&rust.records).unwrap();
+        fs::write(rust.records.join("learned.jsonl"), "{}\n").unwrap();
+        with_window(&installed, |settings| {
+            let (window, forget) = (settings.window, settings.sections[0].forget);
+            unsafe {
+                // 確認の窓が開いてから届く。
+                PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0)).unwrap();
+                click(forget);
+                assert!(!IsWindow(Some(window)).as_bool());
+            }
+        });
+        assert_eq!(rust.lesson_count(), 1);
     }
 
     #[test]
