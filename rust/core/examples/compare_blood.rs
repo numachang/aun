@@ -101,6 +101,8 @@ fn complete(engines: [&Converter; 2]) {
         "environmnet",
         "databr",
         "snowf",
+        "snowf",
+        "snowflke",
         "Slackd",
         "statusde",
         "cd docum",

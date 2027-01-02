@@ -224,9 +224,16 @@ priv fn session_choose_spelling(d: [u8], mut s: Session, prefs: Vec<Preference>)
     session_fix(d,mut s,prefs,Fixed {start,end,words})
 }
 
-// Changes of case or width alone are ordinary English choices.
+priv fn without_spaces(text: str) -> str {
+    let out = ""
+    for c in text.chars() { if c != 32 { std.text.push_scalar(mut out, c) } }
+    out
+}
+
+// Changes of case, width or spaces alone are ordinary English choices.
 priv fn respelled(typed: str, surface: str) -> bool {
-    std.text.is_ascii(surface) && std.text.ascii_lower_str(typed) != std.text.ascii_lower_str(surface)
+    std.text.is_ascii(surface) &&
+        std.text.ascii_lower_str(without_spaces(typed)) != std.text.ascii_lower_str(without_spaces(surface))
 }
 
 test "one typo is a missing, extra, wrong or swapped letter" {
@@ -244,4 +251,5 @@ test "particles in progress are not misspellings" {
     assert spelling_case("Aesth","aesthetic") == "Aesthetic" && spelling_case("AESTH","aesthetic") == "AESTHETIC"
     assert spelling_case("snowf","Snowflake") == "Snowflake"
     assert respelled("recieve","receive") && !respelled("make","Make") && !respelled("ime","ｉｍｅ")
+    assert respelled("snowf","Snowflake Cortex") && !respelled("visualstudio","Visual Studio")
 }

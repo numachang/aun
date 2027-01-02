@@ -2377,6 +2377,7 @@ mod tests {
             assert_eq!(completions(typed)[0], "aesthetics", "{typed}");
         }
         assert_eq!(completions("recieve"), ["receive"]);
+        assert_eq!(completions("snowflke")[0], "Snowflake");
         assert_eq!(completions("aesteti")[0], "aesthetic");
     }
 
@@ -2451,6 +2452,17 @@ mod tests {
         session = session.enter("aestet");
         assert_eq!(session.composer.view().completions[0], "aesthetics");
         assert_eq!(session.enter("ics").shown(), before);
+    }
+
+    #[test]
+    fn a_chosen_name_of_two_words_comes_first_next_time() {
+        let mut session = writing().enter("snowf").then(&[Key::Tab, Key::Tab]);
+        let response = session.press(Key::Enter);
+        assert_eq!(response.commit.as_deref(), Some("Snowflake Cortex"));
+        session.converter.learn(response.lessons);
+        let session = session.enter("snowf");
+        let words = session.composer.view().completions;
+        assert_eq!(words, ["Snowflake Cortex", "Snowflake"]);
     }
 
     #[test]

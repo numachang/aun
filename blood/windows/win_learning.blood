@@ -118,9 +118,9 @@ test "replaying lessons retains sites and caps the global spelling discount" {
 
 test "a chosen spelling only orders the offered words" {
     let prefs = Vec.new<Preference>()
-    for surface in ["aesthetic","aesthetics"] {
-        let word = LessonWord {kind:"english",reading:"aestet",surface:surface.clone()}
+    for surface in ["Snowflake","Snowflake Cortex"] {
+        let word = LessonWord {kind:"english",reading:"snowf",surface:surface.clone()}
         apply_lesson(mut prefs,Lesson {learn:.Some(LessonChange {word,sites:[]})})
     }
-    assert prefs.len() == 1 && prefs[0].kind == "spelling" && prefs[0].surface == "aesthetics"
+    assert prefs.len() == 1 && prefs[0].kind == "spelling" && prefs[0].surface == "Snowflake Cortex"
 }

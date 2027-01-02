@@ -108,7 +108,12 @@ impl Word {
         let is_letters = |text: &str| !text.is_empty() && text.chars().all(|c| c.is_alphabetic());
         self.reading.chars().count() <= MAX_READING_CHARS
             && is_letters(&self.reading)
-            && is_letters(&self.surface)
+            && if self.is_respelled() {
+                // `Snowflake Cortex`のような名前もある。
+                is_letters(&self.surface.replace(' ', ""))
+            } else {
+                is_letters(&self.surface)
+            }
             && (!is_single_char(&self.reading)
                 || self.kind == Kind::Japanese && !self.surface.chars().all(is_kana))
     }
@@ -151,9 +156,10 @@ impl Site {
     }
 }
 
-/// 大文字と小文字や、全角と半角だけの違いは含まない。
+/// 大文字と小文字、全角と半角、空白だけの違いは含まない。
 pub(crate) fn is_respelled(typed: &str, surface: &str) -> bool {
-    surface.is_ascii() && !surface.eq_ignore_ascii_case(typed)
+    let letters = |text: &str| text.replace(' ', "");
+    surface.is_ascii() && !letters(surface).eq_ignore_ascii_case(&letters(typed))
 }
 
 impl Lesson {

@@ -33,10 +33,13 @@ priv fn lesson_word(word: Segment) -> LessonWord {
 priv fn learnable(word: LessonWord) -> bool {
     if word.kind != "japanese" && word.kind != "english" { return false }
     let size = std.text.char_count(word.reading)
-    if size == 0 || size > 16 || word.surface.is_empty() { return false }
+    // A chosen name may have spaces, such as "Snowflake Cortex".
+    let named = word.kind == "english" && respelled(word.reading, word.surface)
+    let surface = if named { without_spaces(word.surface) } else { word.surface.clone() }
+    if size == 0 || size > 16 || surface.is_empty() { return false }
     for c in word.reading.chars() { if !std.text.is_alphabetic(c) { return false } }
     let all_kana = true
-    for c in word.surface.chars() {
+    for c in surface.chars() {
         if !std.text.is_alphabetic(c) { return false }
         if !((c >= 0x3041 && c <= 0x3096) || (c >= 0x30a1 && c <= 0x30fa) || c == 0x30fc) {
             all_kana = false
