@@ -126,7 +126,9 @@ impl<'a> Typos<'a> {
         let names = english.end_of(all.clone(), |word| word < b"a".as_slice());
         let words = if finds_names { all } else { names..all.end };
         let row = std::array::from_fn(|at| at as u8);
-        typos.walk(words, 0, [&row, &row], false);
+        if !words.is_empty() {
+            typos.walk(words, 0, [&row, &row], false);
+        }
         typos.found
     }
 

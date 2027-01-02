@@ -2384,6 +2384,20 @@ mod tests {
     }
 
     #[test]
+    fn a_dictionary_without_lowercase_words_offers_nothing() {
+        for english in [vec![], vec![(35, "Aesop".to_owned())]] {
+            let sources = Sources {
+                words: &WORDS.replace(' ', "\t"),
+                english: &english,
+                ..EMPTY
+            };
+            let session = Session::with(Converter::new(open(sources, NO_VECTORS)));
+            let session = session.enter("qwerty");
+            assert_eq!(session.composer.view().completions, [""; 0]);
+        }
+    }
+
+    #[test]
     fn finished_words_particles_and_commands_offer_nothing() {
         for keys in [
             "status",
