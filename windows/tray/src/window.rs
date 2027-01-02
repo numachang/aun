@@ -26,7 +26,7 @@ const STYLE: WINDOW_STYLE =
 // 大きさは、表示倍率100%での画素。
 const WIDTH: i32 = 480;
 const MARGIN: i32 = 24;
-const SECTION_HEIGHT: i32 = 256;
+const SECTION_HEIGHT: i32 = 288;
 /// 窓の部品の番号は、（版の番号＋1）×これ＋[`Action`]。これより小さい番号は、EscなどにWindowsが使う。
 const IDS_PER_EDITION: usize = 16;
 
@@ -37,15 +37,19 @@ enum Action {
     ToggleRecording,
     OpenFolder,
     Forget,
+    CheckUpdates,
+    ToggleUpdates,
 }
 
 impl Action {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 7] = [
         Self::ChooseModel,
         Self::RecordRetyping,
         Self::ToggleRecording,
         Self::OpenFolder,
         Self::Forget,
+        Self::CheckUpdates,
+        Self::ToggleUpdates,
     ];
 
     fn id(self, index: usize) -> usize {
@@ -76,6 +80,7 @@ struct Part {
 
 struct Section {
     edition: Edition,
+    updates: HWND,
     model: HWND,
     record: HWND,
     lessons: HWND,
@@ -228,15 +233,26 @@ impl Settings {
         let Some(section) = self.sections.get(index) else {
             return;
         };
-        if action == Action::RecordRetyping && matches!(event, BN_SETFOCUS | BN_KILLFOCUS) {
+        if matches!(action, Action::RecordRetyping | Action::CheckUpdates)
+            && matches!(event, BN_SETFOCUS | BN_KILLFOCUS)
+        {
             let _ = unsafe { InvalidateRect(Some(self.window), None, true) };
         }
         let edition = &section.edition;
         let result = match (action, event) {
             (Action::ChooseModel, CBN_SELCHANGE) => edition.set_model(section.chosen_model()),
-            (Action::RecordRetyping, BN_CLICKED) => edition.record_retyping(section.is_recording()),
-            (Action::ToggleRecording, STN_CLICKED) => {
-                unsafe { SendMessageW(section.record, BM_CLICK, None, None) };
+            (Action::RecordRetyping, BN_CLICKED) => {
+                edition.record_retyping(is_checked(section.record))
+            }
+            (Action::CheckUpdates, BN_CLICKED) => {
+                edition.check_updates(is_checked(section.updates))
+            }
+            (Action::ToggleRecording | Action::ToggleUpdates, STN_CLICKED) => {
+                let check = match action {
+                    Action::ToggleUpdates => section.updates,
+                    _ => section.record,
+                };
+                unsafe { SendMessageW(check, BM_CLICK, None, None) };
                 Ok(())
             }
             (Action::OpenFolder, BN_CLICKED) => self.open_folder(edition),
@@ -297,7 +313,9 @@ impl Settings {
         let hides = unsafe { SendMessageW(self.window, WM_QUERYUISTATE, None, None) };
         let is_shown = hides.0 as u32 & UISF_HIDEFOCUS == 0;
         let sections = || self.sections.iter();
-        if !is_shown || !sections().any(|section| section.record == focused) {
+        if !is_shown
+            || !sections().any(|section| [section.record, section.updates].contains(&focused))
+        {
             return;
         }
         let Some(at) = self.parts.iter().position(|part| part.window == focused) else {
@@ -347,16 +365,17 @@ impl Section {
             Model::Standard => 0,
             Model::Light => 1,
         };
-        let recording = if self.edition.records_retyping() {
-            BST_CHECKED
-        } else {
-            BST_UNCHECKED
-        };
         let count = self.edition.lesson_count();
         unsafe {
             SendMessageW(self.model, CB_SETCURSEL, Some(WPARAM(model)), None);
-            let recording = Some(WPARAM(recording.0 as usize));
-            SendMessageW(self.record, BM_SETCHECK, recording, None);
+            let checks = [
+                (self.updates, self.edition.checks_updates()),
+                (self.record, self.edition.records_retyping()),
+            ];
+            for (check, on) in checks {
+                let state = if on { BST_CHECKED } else { BST_UNCHECKED };
+                SendMessageW(check, BM_SETCHECK, Some(WPARAM(state.0 as usize)), None);
+            }
             let _ = SetWindowTextW(self.lessons, &lessons_text(count));
             let _ = EnableWindow(self.forget, count > 0);
         }
@@ -368,11 +387,11 @@ impl Section {
             _ => Model::Standard,
         }
     }
+}
 
-    fn is_recording(&self) -> bool {
-        let state = unsafe { SendMessageW(self.record, BM_GETCHECK, None, None) };
-        state.0 == BST_CHECKED.0 as isize
-    }
+fn is_checked(check: HWND) -> bool {
+    let state = unsafe { SendMessageW(check, BM_GETCHECK, None, None) };
+    state.0 == BST_CHECKED.0 as isize
 }
 
 fn lessons_text(count: usize) -> HSTRING {
@@ -404,6 +423,13 @@ impl Builder {
             0,
             [MARGIN, top + 50, right, top + 72],
         )?;
+        let updates = self.check(
+            "新しい版が出ていないか、1日に1回確かめる",
+            [Action::CheckUpdates, Action::ToggleUpdates].map(id),
+            top + 78,
+        )?;
+        // ここから下は、上の項目の分だけ下げる。
+        let top = top + 32;
         self.text(
             Look::Text,
             "変換に使うAI",
@@ -419,13 +445,11 @@ impl Builder {
             let text = Some(LPARAM(choice.as_ptr() as isize));
             unsafe { SendMessageW(model, CB_ADDSTRING, None, text) };
         }
-        // 暗い色では、チェックの文字の色を変えられない。文字は隣に置き、名前だけを部品に持たせる。
-        let record = "打ち直した入力を、このPCに記録する";
-        let check = WINDOW_STYLE((BS_AUTOCHECKBOX | BS_NOTIFY) as u32) | WS_TABSTOP;
-        let place = [MARGIN, top + 130, MARGIN + 15, top + 150];
-        let button = self.control(WC_BUTTONW, record, check, id(Action::RecordRetyping), place)?;
-        let place = [MARGIN + 24, top + 130, right, top + 150];
-        self.text(Look::Text, record, id(Action::ToggleRecording), place)?;
+        let record = self.check(
+            "打ち直した入力を、このPCに記録する",
+            [Action::RecordRetyping, Action::ToggleRecording].map(id),
+            top + 130,
+        )?;
         let note = "打ち間違いを調べるための記録で、外部には送りません。\n\
                     ターミナルなどで打ち直したパスワードも、残ることがあります。";
         let place = [MARGIN + 24, top + 154, right, top + 196];
@@ -446,12 +470,23 @@ impl Builder {
         let section = Section {
             edition,
             model,
-            record: button,
+            updates,
+            record,
             lessons,
             forget,
         };
         section.show();
         Ok(section)
+    }
+
+    /// 暗い色では、チェックの文字の色を変えられない。文字は隣に置き、名前だけを部品に持たせる。
+    fn check(&mut self, text: &str, [id, label]: [usize; 2], top: i32) -> Result<HWND> {
+        let style = WINDOW_STYLE((BS_AUTOCHECKBOX | BS_NOTIFY) as u32) | WS_TABSTOP;
+        let place = [MARGIN, top, MARGIN + 15, top + 20];
+        let check = self.control(WC_BUTTONW, text, style, id, place)?;
+        let place = [MARGIN + 24, top, WIDTH - MARGIN, top + 20];
+        self.text(Look::Text, text, label, place)?;
+        Ok(check)
     }
 
     fn text(&mut self, look: Look, text: &str, id: usize, place: [i32; 4]) -> Result<HWND> {
@@ -671,8 +706,11 @@ mod tests {
         let [rust, blood] = installed.editions().try_into().unwrap();
         rust.record_retyping(true).unwrap();
         with_window(&installed, |settings| {
-            assert!(settings.sections[0].is_recording());
-            assert!(!settings.sections[1].is_recording());
+            assert!(is_checked(settings.sections[0].record));
+            assert!(!is_checked(settings.sections[1].record));
+            assert!(is_checked(settings.sections[0].updates));
+            click(settings.sections[0].updates);
+            assert!(!rust.checks_updates() && blood.checks_updates());
             click(settings.sections[1].record);
             assert!(rust.records_retyping() && blood.records_retyping());
             // 隣の文字を押しても切り替わる。

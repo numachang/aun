@@ -334,6 +334,26 @@ cargo test --workspace --target i686-pc-windows-msvc
 - 入れると、設定の「インストールされているアプリ」に載り、そこから消せる。
 - データや部品を足したら、[`licenses.txt`](../windows/setup/licenses.txt)と[`licenses.ps1`](../windows/setup/licenses.ps1)にも足す。Rustのライブラリは自動で集まる。
 
+### リリース
+
+公開すると、入っているaunが[新しい版として知らせます](spec.md#更新)。公開した後は、ファイルの差し替えもタグの付け直しもできません（immutable releases）。
+
+1. ルートの[Cargo.toml](../Cargo.toml)の`version`を上げて、`main`にマージする。入っている版は、この番号だけを比べる。
+2. `main`で、[インストーラー](#インストーラー)を作れる環境から実行する。両方の版のインストーラーを作り、GitHubに下書きを置く。まだ、ほかの人には見えない
+
+   ```powershell
+   .\windows\setup\release.ps1
+   ```
+
+3. 下書きのインストーラーを入れて動くことと、変更点の説明を確かめる
+4. 公開する
+
+   ```sh
+   gh release edit v<版> --draft=false
+   ```
+
+### アイコン
+
 アイコンの絵を変えるときは、[draw.py](../windows/icons/draw.py)を直して、作り直します。[uv](https://docs.astral.sh/uv/)と、Windows 11に入っているNoto Sans JPを使います。
 
 ```sh

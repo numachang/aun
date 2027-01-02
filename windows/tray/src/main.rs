@@ -1,9 +1,14 @@
 //! タスクトレイに置き、設定の窓を開く。両方の版を入れても、1つだけ動く。
 #![windows_subsystem = "windows"]
 
+mod download;
 mod edition;
+mod release;
+mod update;
+mod web;
 mod window;
 
+use std::cell::RefCell;
 use std::env;
 use std::path::{Path, PathBuf};
 use std::ptr;
@@ -17,6 +22,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows_core::{PCWSTR, Result, w};
 
 use edition::Edition;
+use update::{Trigger, Updater};
 use window::Settings;
 
 const ICON_ID: u32 = 1;
@@ -24,7 +30,14 @@ const WM_ICON: u32 = WM_APP;
 /// アイコンをキーで選んだときの通知。
 const NIN_KEYSELECT: u32 = NIN_SELECT | NINF_KEY;
 const OPEN: usize = 1;
-const QUIT: usize = 2;
+const UPDATE: usize = 2;
+const QUIT: usize = 3;
+const UPDATE_TIMER: usize = 1;
+const HOUR: u32 = 60 * 60 * 1000;
+
+thread_local! {
+    static UPDATER: RefCell<Updater> = RefCell::default();
+}
 
 fn main() -> Result<()> {
     // 持ち続けて、終わるまで次の1つを起動させない。
@@ -34,6 +47,9 @@ fn main() -> Result<()> {
     }
     let owner = create_owner()?;
     add_icon(owner);
+    check_daily(owner);
+    // スリープの間はタイマーが進まない。短い間隔で、1日たったかを見る。
+    unsafe { SetTimer(Some(owner), UPDATE_TIMER, HOUR, None) };
     let mut message = MSG::default();
     while unsafe { GetMessageW(&mut message, None, 0, 0) }.as_bool() {
         unsafe {
@@ -127,10 +143,21 @@ fn open_settings() {
     let _ = Settings::open(editions);
 }
 
+fn check_daily(owner: HWND) {
+    UPDATER.with_borrow_mut(|updater| updater.check_daily(owner, editions()));
+}
+
+fn start_update(trigger: Trigger, owner: HWND) {
+    UPDATER.with_borrow_mut(|updater| updater.start(trigger, owner, editions()));
+}
+
 fn show_menu(owner: HWND, x: i32, y: i32) -> Result<()> {
     unsafe {
         let menu = CreatePopupMenu()?;
         AppendMenuW(menu, MF_STRING, OPEN, w!("設定を開く(&S)"))?;
+        let is_busy = UPDATER.with_borrow(Updater::is_busy);
+        let update = if is_busy { MF_GRAYED } else { MF_STRING };
+        AppendMenuW(menu, update, UPDATE, w!("更新を確認(&U)"))?;
         AppendMenuW(menu, MF_STRING, QUIT, w!("このアイコンを消す(&X)"))?;
         SetMenuDefaultItem(menu, OPEN as u32, 0)?;
         // 前に出しておかないと、ほかの場所を押してもメニューが閉じない。
@@ -140,6 +167,7 @@ fn show_menu(owner: HWND, x: i32, y: i32) -> Result<()> {
         DestroyMenu(menu)?;
         match chosen {
             OPEN => open_settings(),
+            UPDATE => start_update(Trigger::Menu, owner),
             QUIT => PostQuitMessage(0),
             _ => {}
         }
@@ -156,12 +184,14 @@ extern "system" fn owner_proc(
     match message {
         WM_ICON => match (lparam.0 & 0xffff) as u32 {
             NIN_SELECT | NIN_KEYSELECT => open_settings(),
+            NIN_BALLOONUSERCLICK => start_update(Trigger::Notice, window),
             WM_CONTEXTMENU => {
                 let at = |shift: usize| i32::from((wparam.0 >> shift) as u16 as i16);
                 let _ = show_menu(window, at(0), at(16));
             }
             _ => {}
         },
+        WM_TIMER => check_daily(window),
         WM_CLOSE | WM_ENDSESSION => unsafe { PostQuitMessage(0) },
         // エクスプローラーが起動し直すと、アイコンが消える。
         _ if message == unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) } => {
