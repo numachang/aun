@@ -84,6 +84,47 @@ fn verify(cases: &[Case], engines: [&Converter; 2]) {
     println!("verified {} cases, {count} candidates", cases.len());
 }
 
+/// 空の括弧を閉じたときの確定を照合する。
+fn empty_brackets(engines: [&Converter; 2]) {
+    let mut closed = 0;
+    for context in ["", "東京で", "abc", "公園（", "「", "公園("] {
+        for keys in [
+            "[]",
+            "()",
+            "{}",
+            "<>",
+            ")",
+            "]",
+            "kouen()",
+            "kouen[]",
+            "kouen{}",
+            "kouen<>",
+            "made()",
+            "print()",
+            "kouen(]",
+            "kouen(())",
+            "kouen(a)",
+        ] {
+            let mut composers = [Composer::default(), Composer::default()];
+            for k in keys.chars().map(key).chain([Key::Enter]) {
+                let name = format!("{context} {keys} {k:?}");
+                let [a, b] = [0, 1].map(|i| {
+                    let waits = composers[i].waits_for_answer(k);
+                    (
+                        waits,
+                        composers[i].press(engines[i], || Some(context.to_owned()), k),
+                    )
+                });
+                assert_eq!(a, b, "{name}");
+                assert_eq!(composers[0].view(), composers[1].view(), "{name}");
+                closed += usize::from(a.1.caret_inside);
+            }
+        }
+    }
+    assert!(closed > 0 && engines[1].blood_active());
+    println!("verified {closed} empty brackets");
+}
+
 /// 入力がないところで打つ記号を、直前の文章があるアプリとないアプリで照合する。
 fn symbols_alone(engines: [&Converter; 2]) {
     let mut committed = 0;
@@ -435,6 +476,7 @@ fn main() {
     assert!(found.contains(&true), "モデルがない");
     learn(engines);
     symbols_alone(engines);
+    empty_brackets(engines);
     complete(engines);
     choose_last(engines);
 }

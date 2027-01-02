@@ -1,6 +1,7 @@
 use super::{Boundary, CORE_LIMIT, Core};
 use crate::{
     CandidatesView, Conversion, Converter, Key, PhraseView, Question, Response, Segment, View,
+    convert::closes_empty_brackets,
 };
 use serde::{Deserialize, Serialize};
 use std::mem;
@@ -27,6 +28,7 @@ struct Display {
     meaning: Vec<String>,
     completions: Vec<String>,
     commit: String,
+    caret_inside: bool,
     pass_key: bool,
     lessons: Vec<crate::Lesson>,
 }
@@ -107,6 +109,7 @@ impl Remote {
             && match key {
                 Key::Space => self.display.wait_space,
                 Key::Tab => self.display.completions.is_empty(),
+                Key::Char(c) => closes_empty_brackets(&self.text(), c),
                 Key::ShiftSpace | Key::Up | Key::Down | Key::Left | Key::Enter | Key::Other => true,
                 _ => false,
             }
@@ -177,6 +180,7 @@ impl Remote {
         let d = &mut self.display;
         Some(Response {
             commit: (!d.commit.is_empty()).then(|| mem::take(&mut d.commit)),
+            caret_inside: d.caret_inside,
             lessons: mem::take(&mut d.lessons),
             pass_key: d.pass_key,
         })

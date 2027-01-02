@@ -7,8 +7,19 @@ priv fn wide_symbol(key: u8) -> str {
     std.text.from_utf8_lossy(symbols[i..i+3])
 }
 
+// Whether the key closes a wide bracket that was opened just before it.
+priv fn closes_empty_brackets(before: str, key: str) -> bool {
+    if key.len() != 1 { return false }
+    let opening: u8 = opening_bracket(key.byte(0))
+    opening != 0 && before.ends_with(wide_symbol(opening))
+}
+
+priv fn opening_bracket(key: u8) -> u8 {
+    match key { ']' => '[', ')' => '(', '}' => '{', '>' => '<', _ => 0 }
+}
+
 priv fn open_ascii(before: str, key: u8) -> Option<bool> {
-    let opening: u8 = match key { ']' => '[', ')' => '(', '}' => '{', '>' => '<', _ => 0 }
+    let opening = opening_bracket(key)
     if opening == 0 { return .None }
     let wide_open = wide_symbol(opening)
     let wide_close = wide_symbol(key)

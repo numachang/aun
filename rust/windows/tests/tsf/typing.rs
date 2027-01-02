@@ -77,6 +77,27 @@ fn a_symbol_alone_is_committed_wide_after_japanese_and_left_to_the_app_after_asc
 }
 
 #[test]
+fn the_caret_goes_between_empty_brackets_and_the_next_input_starts_there() {
+    for commits_first in [false, true] {
+        run(move |app| {
+            app.enter("kouen");
+            if commits_first {
+                app.press(VK_RETURN);
+            }
+            app.enter("()");
+            app.assert_ended("公園（）");
+            assert_eq!(app.field.around_caret(), ("公園（".into(), "）".into()));
+            app.enter("kouen");
+            assert_eq!(app.shown(), "公園（<公園>）");
+        });
+    }
+    run(|app| {
+        app.enter("print()");
+        assert_eq!(app.shown(), "<print()>");
+    });
+}
+
+#[test]
 fn a_parenthesis_left_to_an_unreadable_app_still_decides_its_closing_one() {
     run(|app| {
         app.field.owner.is_transitory.set(true);

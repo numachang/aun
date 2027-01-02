@@ -271,10 +271,19 @@ impl Document {
     }
 
     /// 文字を書けなかったときだけ失敗する。そのときも、入力は終える。
-    pub fn commit(&self, composition: &ITfComposition, text: &str) -> Result<()> {
+    /// `caret_inside`なら、カーソルを最後の1文字の前に置く。
+    pub fn commit(
+        &self,
+        composition: &ITfComposition,
+        text: &str,
+        caret_inside: bool,
+    ) -> Result<()> {
         let written = unsafe {
             composition.GetRange().and_then(|range| {
                 range.SetText(self.cookie, 0, &to_units(text))?;
+                if caret_inside {
+                    let _ = range.ShiftEnd(self.cookie, -1, &mut 0, ptr::null());
+                }
                 let _ = self.put_caret_after(&range);
                 Ok(())
             })

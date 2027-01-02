@@ -92,6 +92,16 @@ fn native_document() {
         app.field.write("OK");
         assert!(!app.press_character('?'));
         app.assert_ended("講演？OK");
+        app.field.clear();
+        for (keys, before, text) in [
+            ("[]", "「", "「」"),
+            ("tesuto()", "「テスト（", "「テスト（）」"),
+            ("()", "「テスト（（", "「テスト（（））」"),
+        ] {
+            app.enter(keys);
+            app.assert_ended(text);
+            assert_eq!(app.field.around_caret().0, before);
+        }
         app.deactivate();
     })
     .join()

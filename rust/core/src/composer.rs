@@ -3,7 +3,8 @@ use std::mem;
 use std::ops::Range;
 
 use crate::convert::{
-    Conversion, Converter, Fixed, Kind, LINE_BREAKS, Segment, is_bracket, spans, wide_symbol,
+    Conversion, Converter, Fixed, Kind, LINE_BREAKS, Segment, closes_empty_brackets, is_bracket,
+    spans, wide_symbol,
 };
 use crate::form::{Form, cases, numerals};
 use crate::learned::{Lesson, is_respelled};
@@ -49,6 +50,8 @@ pub enum Key {
 pub struct Response {
     /// アプリに書き込む文字列。
     pub commit: Option<String>,
+    /// 書き込んだ後、カーソルを最後の1文字の前に置く。
+    pub caret_inside: bool,
     /// 確定するまでに使う人が直した語。
     pub lessons: Vec<Lesson>,
     /// 同じキーをアプリにも渡す。
@@ -57,11 +60,13 @@ pub struct Response {
 
 const USED: Response = Response {
     commit: None,
+    caret_inside: false,
     lessons: Vec::new(),
     pass_key: false,
 };
 const PASSED: Response = Response {
     commit: None,
+    caret_inside: false,
     lessons: Vec::new(),
     pass_key: true,
 };
@@ -364,6 +369,7 @@ impl Composer {
         match (&self.state, key) {
             (State::Typing(input), Key::Space) => !input.takes_space(),
             (State::Typing(input), Key::Tab) => input.completions.is_empty(),
+            (State::Typing(input), Key::Char(c)) => closes_empty_brackets(&input.text(), c),
             (
                 State::Typing(_),
                 Key::ShiftSpace | Key::Up | Key::Down | Key::Left | Key::Enter | Key::Other,
@@ -411,11 +417,16 @@ fn start(converter: &Converter, before: impl FnOnce() -> Before, key: Key) -> (S
     let input = (starts_input(key) || stands_alone(key))
         .then(|| first_input(converter, before, key))
         .flatten();
-    match input {
-        Some(input) if stands_alone(key) => (State::Empty, input.commit(converter, false)),
-        Some(input) => (State::Typing(input), USED),
-        None => (State::Empty, PASSED),
+    let Some(input) = input else {
+        return (State::Empty, PASSED);
+    };
+    if closes_empty_brackets(&input.before.context, key) {
+        return (State::Empty, input.commit_around_caret(converter));
     }
+    if stands_alone(key) {
+        return (State::Empty, input.commit(converter, false));
+    }
+    (State::Typing(input), USED)
 }
 
 /// `key`で始まる入力。アプリに渡すキーなら`None`。
@@ -520,8 +531,13 @@ fn append(converter: &Converter, mut input: Input, key: char) -> (State, Respons
     if input.keys.len() >= MAX_KEYS {
         return commit_and_start(converter, input, key);
     }
+    let closes = closes_empty_brackets(&input.text(), key);
     input.keys.push(key);
     input.solve(converter);
+    // 閉じたことで`made()`のような英語に変わったら、半角の括弧になる。
+    if closes && !input.text().ends_with(key) {
+        return (State::Empty, input.commit_around_caret(converter));
+    }
     (State::Typing(input), USED)
 }
 
@@ -541,6 +557,7 @@ fn commit_and_start(converter: &Converter, input: Input, key: char) -> (State, R
 fn commit(text: String, lessons: Vec<Lesson>, pass_key: bool) -> Response {
     Response {
         commit: Some(text),
+        caret_inside: false,
         lessons,
         pass_key,
     }
@@ -762,6 +779,14 @@ impl Input {
 
     fn commit(&self, converter: &Converter, pass_key: bool) -> Response {
         commit(self.text(), self.lessons(converter), pass_key)
+    }
+
+    /// 空の括弧の間に続きを打てるように、確定する。
+    fn commit_around_caret(&self, converter: &Converter) -> Response {
+        Response {
+            caret_inside: true,
+            ..self.commit(converter, false)
+        }
     }
 
     fn lessons(&self, converter: &Converter) -> Vec<Lesson> {
@@ -1511,9 +1536,60 @@ mod tests {
         let mut session = session("kouen");
         session.context = None;
         session.press(Key::Enter);
-        for (key, text) in [('(', "（"), (')', "）"), ('?', "？")] {
+        for (key, text) in [('(', "（"), ('?', "？"), (')', "）")] {
             assert_eq!(session.press(Key::Char(key)), committed(text, false));
         }
+    }
+
+    fn committed_around_caret(text: &str) -> Response {
+        Response {
+            caret_inside: true,
+            ..committed(text, false)
+        }
+    }
+
+    #[test]
+    fn closing_empty_wide_brackets_commits_with_the_caret_between_them() {
+        for (context, keys, last, text) in [
+            ("", "[", ']', "「」"),
+            ("教授は", "[", ']', "「」"),
+            ("", "kouen(", ')', "公園（）"),
+            ("", "kouen{", '}', "公園｛｝"),
+            ("「", "", ']', "」"),
+            ("公園（", "", ')', "）"),
+        ] {
+            let mut session = Session::new();
+            session.context = Some(context.into());
+            let mut session = session.enter(keys);
+            assert!(session.composer.accepts(Key::Char(last)));
+            let response = session.press(Key::Char(last));
+            assert_eq!(response, committed_around_caret(text), "{context}{keys}");
+            assert!(session.composer.is_empty());
+        }
+        for (keys, shown) in [
+            ("[kouen]", "「|公園|」"),
+            ("kouen(kouen)", "公園|（|公園|）"),
+            ("git()", "git|(|)"),
+            ("kouen(]", "公園|（|」"),
+        ] {
+            assert_eq!(session(keys).shown(), shown);
+        }
+    }
+
+    #[test]
+    fn a_correction_is_learned_when_brackets_commit_it() {
+        let mut session = session("kouen").then(&[Key::To(Form::Katakana), Key::Char('(')]);
+        let response = session.press(Key::Char(')'));
+        assert_eq!(response.commit.as_deref(), Some("コウエン（）"));
+        assert!(!response.lessons.is_empty() && response.caret_inside);
+    }
+
+    #[test]
+    fn closing_empty_brackets_waits_for_the_answer() {
+        let open = session("kouen(");
+        assert!(open.composer.waits_for_answer(Key::Char(')')));
+        assert!(!open.composer.waits_for_answer(Key::Char('a')));
+        assert!(!session("git(").composer.waits_for_answer(Key::Char(')')));
     }
 
     #[test]
