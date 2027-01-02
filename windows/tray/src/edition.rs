@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::{fs, io, ptr};
 
+use aun_windows::lessons::{self, Word};
 use windows::Win32::System::Registry::*;
 use windows_core::{HSTRING, Result};
 
@@ -90,17 +91,17 @@ impl Edition {
         self.write("Record", if on { "retyping" } else { "nothing" })
     }
 
-    pub fn lesson_count(&self) -> usize {
-        let text = fs::read(self.lessons()).unwrap_or_default();
-        text.iter().filter(|&&byte| byte == b'\n').count()
+    pub fn words(&self) -> io::Result<Vec<Word>> {
+        lessons::words(&self.lessons())
     }
 
-    /// 開いているアプリは、ファイルが短くなったことに気づいて、覚えた語を忘れる。
-    pub fn forget_lessons(&self) -> io::Result<()> {
-        match fs::remove_file(self.lessons()) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-            _ => Ok(()),
-        }
+    /// 開いているアプリも、次に打ち始めたときに忘れる。
+    pub fn forget(&self, words: &[Word]) -> io::Result<()> {
+        lessons::forget(&self.lessons(), words)
+    }
+
+    pub fn forget_all(&self) -> io::Result<()> {
+        lessons::forget_all(&self.lessons())
     }
 
     fn lessons(&self) -> PathBuf {
@@ -153,6 +154,20 @@ pub(crate) mod tests {
     pub(crate) struct Installed {
         pub folder: PathBuf,
         key: String,
+    }
+
+    /// 「こうえん」を`surface`に直した記録。
+    pub(crate) fn lesson(surface: &str) -> String {
+        let word = format!(r#"{{"kind":"japanese","reading":"こうえん","surface":"{surface}"}}"#);
+        format!(r#"{{"learn":{{"word":{word},"sites":[]}}}}"#) + "\n"
+    }
+
+    impl Edition {
+        pub(crate) fn write_lessons(&self, surfaces: &[&str]) {
+            fs::create_dir_all(&self.records).unwrap();
+            let lines: String = surfaces.iter().map(|surface| lesson(surface)).collect();
+            fs::write(self.lessons(), lines).unwrap();
+        }
     }
 
     impl Installed {
@@ -240,19 +255,18 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn forgetting_removes_only_the_lessons_of_that_edition() {
+    fn forgetting_all_keeps_the_other_edition_and_the_other_records() {
         let installed = Installed::new("forgetting", &["aun", "aun-blood"]);
         let editions = installed.editions();
+        let count = |at: usize| editions[at].words().unwrap().len();
         for edition in &editions {
-            assert_eq!(edition.lesson_count(), 0);
-            edition.forget_lessons().unwrap();
-            fs::create_dir_all(&edition.records).unwrap();
-            fs::write(edition.records.join("learned.jsonl"), "{}\n{}\n").unwrap();
+            assert!(edition.words().unwrap().is_empty());
+            edition.forget_all().unwrap();
+            edition.write_lessons(&["講演", "公演"]);
             fs::write(edition.records.join("retyped.jsonl"), "{}\n").unwrap();
         }
-        editions[0].forget_lessons().unwrap();
-        assert_eq!(editions[0].lesson_count(), 0);
-        assert_eq!(editions[1].lesson_count(), 2);
+        editions[0].forget_all().unwrap();
+        assert_eq!((count(0), count(1)), (0, 2));
         assert!(editions[0].records.join("retyped.jsonl").exists());
     }
 }

@@ -19,6 +19,8 @@ pub struct Lesson {
     @std.Json(omit_empty) learn: Option<LessonChange> = .None
     @std.Json(omit_empty) symbol: Option<LessonWord> = .None
     @std.Json(omit_empty) forget: Option<LessonWord> = .None
+    // The settings window puts this line first when it erases words.
+    @std.Json(omit_empty) edited: Option<u64> = .None
 }
 
 test "lesson wire format" {

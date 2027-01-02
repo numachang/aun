@@ -226,6 +226,16 @@ pub(crate) fn is_respelled(typed: &str, surface: &str) -> bool {
 }
 
 impl Lesson {
+    /// 覚えたか忘れた語の、読みと表記。
+    pub fn word(&self) -> (&str, &str) {
+        let (Change::Learn { word, .. } | Change::Symbol(word) | Change::Forget(word)) = &self.0;
+        (&word.reading, &word.surface)
+    }
+
+    pub fn is_forgetting(&self) -> bool {
+        matches!(self.0, Change::Forget(_))
+    }
+
     /// 打った綴りと違う英単語を選んだこと。ほかの語なら`None`。
     pub(crate) fn spelling(word: &Segment) -> Option<Self> {
         let word = Word::joined(std::slice::from_ref(word))?;
