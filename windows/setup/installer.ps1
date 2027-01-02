@@ -17,7 +17,7 @@ $innoHash = '116cc1548c861f2f9bb9aef9b3017ed834e49804b6435853a8b6ba2e8f76ba67'
 
 & (Join-Path $PSScriptRoot 'package.ps1') -Native:$Native
 
-$metadata = & cargo metadata --manifest-path (Join-Path $PSScriptRoot '..\Cargo.toml') --no-deps --format-version 1 | ConvertFrom-Json
+$metadata = & cargo metadata --manifest-path (Join-Path $PSScriptRoot '..\..\Cargo.toml') --no-deps --format-version 1 | ConvertFrom-Json
 $target = $metadata.target_directory
 $trial = if ($Native) { 'aun-native-trial' } else { 'aun-trial' }
 $package = Join-Path $target "$trial\package"

@@ -57,8 +57,7 @@ try {
     Invoke-Checked cargo ($build + '--lib' + '--target' + $target32)
     $commit = Invoke-Checked git 'rev-parse', '--short', 'HEAD'
     # ビルドのたびにDLLの中身は少し変わるので、ソースで名前を決める。
-    $entrySources = Invoke-Checked git 'rev-parse', 'HEAD:windows/entry/src', 'HEAD:windows/src/guard.rs'
-    $entrySource = ($entrySources | ForEach-Object { $_.Substring(0, 7) }) -join '-'
+    $entrySource = (Invoke-Checked git 'rev-parse', 'HEAD:windows/entry/src').Substring(0, 7)
 } finally {
     Pop-Location
 }

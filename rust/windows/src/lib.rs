@@ -9,6 +9,7 @@
 pub mod advisor;
 mod attributes;
 mod document;
+#[path = "../../../windows/entry/src/guard.rs"]
 pub mod guard;
 mod keys;
 pub mod lessons;
@@ -72,7 +73,7 @@ fn system_proc(
     }
 }
 
-#[path = "../entry/src/identity.rs"]
+#[path = "../../../windows/entry/src/identity.rs"]
 mod identity;
 pub use identity::TEXT_SERVICE;
 const DICTIONARY_FILE: &str = "aun.dict";

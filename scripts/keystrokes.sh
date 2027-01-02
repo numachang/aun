@@ -11,22 +11,25 @@ if [ "$1" = --same ]; then
 fi
 before=$(cd "$1" && pwd)
 after=$(cd "$2" && pwd)
-program=examples/keystrokes.rs
+# 比べるプログラムの場所。昔の版では、変換コアが一番上にあった。
+program_in() { if [ -d "$1/rust/core" ]; then echo "$1/rust/core/examples/keystrokes.rs"; else echo "$1/examples/keystrokes.rs"; fi; }
+before_program=$(program_in "$before")
+after_program=$(program_in "$after")
 results=$(mktemp -d)
 
 # 比べる道具の違いが差に見えないように、変更前も、変更後の版のプログラムで記録する。
 had_program=
-if [ -f "$before/$program" ]; then
+if [ -f "$before_program" ]; then
   had_program=1
-  cp "$before/$program" "$results/original.rs"
+  cp "$before_program" "$results/original.rs"
 fi
 restore() {
-  if [ "$had_program" ]; then cp "$results/original.rs" "$before/$program"; else rm -f "$before/$program"; fi
+  if [ "$had_program" ]; then cp "$results/original.rs" "$before_program"; else rm -f "$before_program"; fi
 }
 trap 'restore; rm -rf "$results"' EXIT
 trap 'exit 130' INT TERM HUP
-mkdir -p "$before/examples"
-cp "$after/$program" "$before/$program"
+mkdir -p "$(dirname "$before_program")"
+cp "$after_program" "$before_program"
 
 build() { (cd "$1" && cargo build --release --locked --quiet --target-dir target --example keystrokes); }
 cannot_compare() {

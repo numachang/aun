@@ -1,27 +1,5 @@
 [workspace]
-members = ["windows", "windows/entry"]
+members = ["rust/core", "rust/windows", "windows/entry"]
 # WindowsのDLLは、Macではビルドできない。
-default-members = ["."]
-
-[package]
-name = "aun"
-version = "0.1.0"
-edition = "2024"
-publish = false
-
-[features]
-blood = []
-
-[dependencies]
-memmap2 = "0.9"
-rayon = "1"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-
-[[example]]
-name = "keystrokes"
-test = true
-
-[[example]]
-name = "compare_blood"
-required-features = ["blood"]
+default-members = ["rust/core"]
+resolver = "3"

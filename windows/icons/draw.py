@@ -2,7 +2,7 @@
 # requires-python = ">=3.12"
 # dependencies = ["pillow==12.3.0"]
 # ///
-"""aunのアイコンを描く。直したら、`uv run windows/src/icons/draw.py`で作り直す。
+"""aunのアイコンを描く。直したら、`uv run windows/icons/draw.py`で作り直す。
 
 どの大きさも、縮めずに画素に合わせて描く。字の形は、Windows 11に入っているNoto Sans JP（OFL）を使う。
 """
@@ -14,7 +14,7 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 
 HERE = Path(__file__).parent
-ENTRY = HERE.parents[1] / "entry" / "src"
+ENTRY = HERE.parent / "entry" / "src"
 FONT = "C:/Windows/Fonts/NotoSansJP-VF.ttf"
 FINE = 32
 BLACK = (0, 0, 0)

@@ -6,7 +6,6 @@
 //!
 //! `unsafe`の前提は、`aun_windows`と同じ。
 
-#[path = "../../src/guard.rs"]
 #[allow(dead_code, reason = "本体と同じファイルを使い、ここでは一部だけが要る")]
 mod guard;
 mod identity;
