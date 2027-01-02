@@ -59,7 +59,7 @@ priv fn session_commit(d: [u8], mut s: Session, prefs: Vec<Preference>, mut out:
     if !next.is_empty() { out.pass_key = !session_start(d, mut s, next, context, prefs, true) }
 }
 
-priv fn session_key(d: [u8], mut s: Session, key: str, context: str, prefs: Vec<Preference>, answer: Vec<Segment>, mut out: Display) {
+priv fn session_key(d: [u8], senses: [u8], mut s: Session, key: str, context: str, prefs: Vec<Preference>, answer: Vec<Segment>, mut out: Display) {
     if key == "Reset" { s = Session {}; return }
     if key == "Forget" { s.remembered = ""; return }
     if key == "Terminated" {
@@ -112,7 +112,7 @@ priv fn session_key(d: [u8], mut s: Session, key: str, context: str, prefs: Vec<
             session_move(mut s, false, true)
         }
         let n = s.choices.len()
-        if n == 0 { s.choices = session_candidates(d, s, prefs) }
+        if n == 0 { s.choices = session_candidates(d, senses, s, prefs) }
         else {
             let step: u64 = if key == "ShiftSpace" || key == "Up" { n-1 } else { 1 }
             let at = (s.selected+step)%n
@@ -152,14 +152,15 @@ priv fn session_key(d: [u8], mut s: Session, key: str, context: str, prefs: Vec<
     }
 }
 
-priv fn press(d: [u8], mut session: Session, key: str, context: str, prefs: Vec<Preference>, answer: Vec<Segment>) -> Display {
+priv fn press(d: [u8], senses: [u8], mut session: Session, key: str, context: str, prefs: Vec<Preference>, answer: Vec<Segment>) -> Display {
     let out = Display {}
-    session_key(d, mut session, key, context, prefs, answer, mut out)
+    session_key(d, senses, mut session, key, context, prefs, answer, mut out)
     if key != "Answer" && !session.keys.is_empty() && !session.choosing { session_complete(d, mut session, prefs) }
     if out.pass_key && key.len() == 1 && has("[](){}<>", key.byte(0)) {
         session.remembered.push(key)
         session.remembered = session_recent(session.remembered)
     }
+    if !session.choices.is_empty() { out.meaning = meanings(senses,session.choices[session.selected].words) }
     session_display(session,move out)
 }
 
@@ -178,8 +179,10 @@ priv fn session_display(session:Session, move out:Display) -> Display {
         if focused && !session.choices.is_empty() {
             out.focus_keys = session.keys[phrase.start..phrase.end].clone()
             out.selected = session.selected
-            out.meaning_words = session.choices[session.selected].words.clone()
-            for c in session.choices { out.candidates.push(c.text.clone()) }
+            for c in session.choices {
+                out.candidates.push(c.text.clone())
+                out.notes.push(c.note.clone())
+            }
         }
     }
     out
@@ -202,10 +205,10 @@ test "backspace leaves the current choice in place before deleting kana" {
     let empty = Vec.filled<u8>(212,0)
     let word = Segment { keys: "kyou", reading: "きょう", surface: "今日", kind: "japanese" }
     let s = Session { keys: "kyou", choosing: true, phrases: grouped([word], []) }
-    let typing = press(empty, mut s, "Backspace", "", [], [])
+    let typing = press(empty, "", mut s, "Backspace", "", [], [])
     assert typing.keys == "kyou" && typing.phrases[0].text == "今日" && !typing.phrases[0].focused
-    let shorter = press(empty, mut s, "Backspace", "", [], [])
+    let shorter = press(empty, "", mut s, "Backspace", "", [], [])
     assert shorter.keys == "kyo" && shorter.phrases[0].text == "きょ" && !shorter.typing
-    let enter = press(empty, mut s, "Enter", "", [], [])
+    let enter = press(empty, "", mut s, "Enter", "", [], [])
     assert enter.commit == "きょ" && enter.keys.is_empty() && !enter.pass_key
 }

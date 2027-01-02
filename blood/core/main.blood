@@ -15,8 +15,7 @@ priv fn reply(d: [u8], senses: [u8], mut session: Session, mut recent: Recent, m
     }
     if line[0] == 'P' {
         let action = std.json.decode_bytes<Action>(data)?
-        let display = press(d,mut session,action.key,action.context,prefs,action.answer)
-        display.meaning = meanings(senses,display.meaning_words)
+        let display = press(d,senses,mut session,action.key,action.context,prefs,action.answer)
         return std.json.encode(display)
     }
     if line[0] == 'C' || line[0] == 'A' || line[0] == 'Q' {

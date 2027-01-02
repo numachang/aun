@@ -73,7 +73,7 @@ mise install
    sh scripts/fetch-data.sh
    ```
 
-2. 取得した辞書、語の並び、単語ベクトルを、変換で使う約550MBのファイル（`data/aun.dict`）にまとめる。約30秒かかり、メモリを3.5GBほど使う。`convert`と`eval`は、小型AIモデルのほかはこのファイルだけを読む。候補の意味は、別の約4MBのファイル（`data/meanings.tsv`）にまとめる。最初に1回実行し、データを取得し直したときと、「辞書の形式の版が違う」と表示されたときに、もう一度実行する
+2. 取得した辞書、語の並び、単語ベクトルを、変換で使う約550MBのファイル（`data/aun.dict`）にまとめる。約30秒かかり、メモリを3.5GBほど使う。`convert`と`eval`は、小型AIモデルのほかはこのファイルだけを読む。候補の意味、英訳、絵文字は、別の約12MBのファイル（`data/meanings.tsv`）にまとめる。最初に1回実行し、データを取得し直したときと、「辞書の形式の版が違う」と表示されたときに、もう一度実行する
 
    ```sh
    cargo run --release -- prepare
@@ -207,6 +207,11 @@ Mozcにない人名と固有名詞は、次の2つ（どちらもApache-2.0）�
 - [Japanese usage dictionary](https://github.com/hiroyuki-komatsu/japanese-usage-dictionary)（BSD 2-Clause）: 同音異義語の使い分けのために書かれた約1700語。先に使う。
 - [ウィクショナリー日本語版](https://ja.wiktionary.org/)（CC BY-SA 4.0）: [kaikki.org](https://kaikki.org/jawiktionary/)が取り出したデータ。Mozcの辞書にある、漢字を含む語だけを使う。配布元が作り直すので、内容は取得した日で変わる。新しくするときは、`data/wiktionary/ja.jsonl`を消してから取得し直す。
 
+候補に足す英訳と絵文字は、次の2つから作ります。どちらも、`aun.dict`にある読みや表記と結び付けます。
+
+- [JMdict](https://www.edrdg.org/wiki/index.php/JMdict-EDICT_Dictionary_Project)（CC BY-SA 4.0）: [jmdict-simplified](https://github.com/scriptin/jmdict-simplified)がJSONに変えた、版を固定したデータ。aunで変換できる語の、短い英訳だけを使う。
+- Mozcの[絵文字の一覧](https://github.com/google/mozc/blob/master/src/data/emoji/emoji_data.tsv)（BSD 3-Clause）
+
 `meanings.tsv`は、出典とライセンスを先頭に書いた、表記の順のテキストです。CC BY-SAのデータを含むので、`aun.dict`には混ぜません。
 
 小型AIモデルは、[zenz-v3.1](https://huggingface.co/Miwa-Keita/zenz-v3.1-small-gguf)のxsmallとsmall（CC BY-SA 4.0）です。
@@ -227,7 +232,7 @@ Mozcにない人名と固有名詞は、次の2つ（どちらもApache-2.0）�
    cargo test -p aun-windows -p aun-entry -p aun-tray
    ```
 
-本体のDLLは、同じフォルダーの`aun.dict`と`meanings.tsv`を読みます。`aun.dict`がなければ、すべてのキーをアプリに渡します。`meanings.tsv`がなければ、候補の意味を出しません。
+本体のDLLは、同じフォルダーの`aun.dict`と`meanings.tsv`を読みます。`aun.dict`がなければ、すべてのキーをアプリに渡します。`meanings.tsv`がなければ、候補の意味、英訳、絵文字を出しません。
 
 小型AIモデルのプログラム（`aun_model.exe`）も、一緒に`target/release/`にできます。同じフォルダーの`model-small.gguf`（small）を読み、終わらせるまで動き続けます。`model.gguf`（xsmall）は、[選んだとき](windows-trial.md#モデルを選ぶ)だけ使います。
 

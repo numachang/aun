@@ -229,7 +229,7 @@ TSFを呼ぶと、その途中でDLLのどの入り口も呼ばれることが�
 
 ## 登録と配布
 
-- `C:\Program Files\aun\<版>\`に、本体のDLL、`aun.dict`、候補の意味の`meanings.tsv`、モデルの`aun_model.exe`と`model.gguf`と`model-small.gguf`、設定の`aun_tray.exe`、使わせてもらっているデータと部品のライセンス（`licenses`）を置く。この場所は、制限の強いアプリからも読める。使用中のDLLは上書きできないので、版ごとにフォルダーを分ける。
+- `C:\Program Files\aun\<版>\`に、本体のDLL、`aun.dict`、候補の意味、英訳、絵文字の`meanings.tsv`、モデルの`aun_model.exe`と`model.gguf`と`model-small.gguf`、設定の`aun_tray.exe`、使わせてもらっているデータと部品のライセンス（`licenses`）を置く。この場所は、制限の強いアプリからも読める。使用中のDLLは上書きできないので、版ごとにフォルダーを分ける。
 - `C:\Program Files\aun\entry-<ソースの識別子>\`に、入口のDLLを置く。ソースが同じなら、登録したものを使い続ける。
 - 使う版の名前は、`C:\Program Files\aun\current.txt`に書く。全アプリに読み込まれるDLLを選ぶので、管理者だけが書ける場所から動かさない。
 - 登録には、TSFの関数を使う。Windowsの設定を変えるので、管理者の権限が要る。
