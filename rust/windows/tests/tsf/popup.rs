@@ -213,6 +213,19 @@ fn tab_is_left_to_an_app_that_cannot_show_the_words() {
 }
 
 #[test]
+fn tab_chooses_the_next_word_in_a_list_that_the_app_draws() {
+    run(|app| {
+        let screen = screen(app, false);
+        app.enter("relea");
+        screen.draws.set(true);
+        assert!(app.press(VK_TAB));
+        assert_eq!(app.shown(), "[release]");
+        assert!(app.press(VK_TAB));
+        assert_eq!(app.shown(), "[released]");
+    });
+}
+
+#[test]
 fn an_app_that_draws_the_keys_itself_gets_them_and_no_window() {
     run(|app| unsafe {
         let screen = screen(app, true);
@@ -523,6 +536,17 @@ pub(crate) fn check_native(app: &App) {
     assert!(chosen.contains(&"aesthetics".to_owned()), "{chosen:?}");
     assert!(app.press(VK_RETURN));
     app.assert_ended(&format!("aest{}", chosen[0]));
+
+    // 一覧だけをアプリが描くときも、続けてTabで選べる。
+    app.enter("recieve");
+    screen.draws.set(true);
+    assert!(app.press(VK_TAB));
+    assert!(app.press(VK_TAB));
+    let words: ITfCandidateListUIElement = element(app, &screen).unwrap();
+    unsafe { assert_eq!(words.GetSelection().unwrap(), 1) };
+    assert!(app.press(VK_ESCAPE));
+    assert!(app.press(VK_ESCAPE));
+    screen.draws.set(false);
 
     app.enter("kouen");
     assert!(app.press(VK_SPACE));

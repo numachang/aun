@@ -210,7 +210,7 @@ impl Service {
         } else if is_set(&activation.open_close) {
             let key = match pressed(wparam, lparam)? {
                 // 英単語の候補が見えていなければ、Tabで選ばせない。
-                Key::Tab if !self.draws_popup() => Key::Other,
+                Key::Tab if !self.shows_words() => Key::Other,
                 key => key,
             };
             Ok(self.composer.borrow().accepts(key).then_some(key)?)
@@ -555,10 +555,11 @@ impl Service {
         self.place_popup(activation.client);
     }
 
-    fn draws_popup(&self) -> bool {
+    /// 一覧を開いた後は、アプリが描くときにも中身が渡っている。
+    fn shows_words(&self) -> bool {
         let open = self.popup.borrow();
         open.as_ref()
-            .is_some_and(|open| open.popup.is_drawn_by_us())
+            .is_some_and(|open| open.popup.is_list() || open.popup.is_drawn_by_us())
     }
 
     fn open_popup(

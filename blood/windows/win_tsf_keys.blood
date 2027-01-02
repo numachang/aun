@@ -180,9 +180,10 @@ priv fn tsf_execute(p:u64,ec:u64) -> i32 needs {std.Unsafe,WinTsf,WinHost,std.os
     tsf_store(p+TSF_PRIVACY,scope)
     let before = if tsf_load(p+TSF_ACTIVE) == 0 && scope == 0 {tsf_before(ctx,ec,range,tmp+64)} else {"\0"}
     let key=if kind == 3 {"Consult"} else {tsf_key(tsf_load(p+TSF_VK),tsf_load(p+TSF_LP))}
-    // Tab chooses only from words that this popup shows.
+    // Tab chooses only from words on the screen. An app that draws an open list
+    // gets its words, but one that draws the keys does not.
     let element=tsf_load(p+TSF_ELEMENT)
-    if key == "Tab" && (element == 0 || tsf_load(element+UI_SHOW) == 0) {key="Other"}
+    if key == "Tab" && (element == 0 || (tsf_load(element+TSF_KIND) == 6 && tsf_load(element+UI_SHOW) == 0)) {key="Other"}
     let output=win_press(host,key,before,scope != 0)
     if kind == 3 && (output.keys == "" || tsf_load(p+TSF_ACTIVE) == 0) {return 0}
     if kind == 3 && output.typing {tsf_again(p); return 0}
