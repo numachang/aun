@@ -327,6 +327,9 @@ fn operate(
         state["候補の一覧"] = json!([list.keys, list.selected, list.texts]);
         state["候補の意味"] = json!(list.meaning);
     }
+    if !view.completions.is_empty() {
+        state["英単語の候補"] = json!(view.completions);
+    }
     state
 }
 
@@ -491,7 +494,8 @@ mod tests {
     use super::*;
     use aun::{MeaningEntry, Sources};
 
-    const CASES: &str = r#"{"context":"","keys":"kouende kouen"}"#;
+    const CASES: &str = r#"{"context":"","keys":"gith"}
+{"context":"","keys":"kouende kouen"}"#;
     const WORDS: &str = "こうえん 1 1 3000 公園\nこうえん 1 1 3200 講演\nで 1 1 0 で";
     const MEANING: &str = "大勢の前で話すこと。";
 
@@ -500,7 +504,7 @@ mod tests {
         let sources = Sources {
             words: &words,
             connections: "0",
-            english: &[(10, "git".to_owned())],
+            english: &[(10, "git\ngithub".to_owned())],
             names: "",
             pairs: "",
             triples: "",
@@ -571,7 +575,7 @@ mod tests {
                 );
             }
         }
-        assert_eq!(names.len(), 12, "{names:?}");
+        assert_eq!(names.len(), 13, "{names:?}");
         for name in names {
             let broken = before.lines().map(|line| {
                 let mut line: Value = serde_json::from_str(line).unwrap();

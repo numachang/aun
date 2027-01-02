@@ -6,8 +6,9 @@ use crate::convert::{
     Conversion, Converter, Fixed, Kind, LINE_BREAKS, Segment, is_bracket, spans, wide_symbol,
 };
 use crate::form::{Form, cases, numerals};
-use crate::learned::Lesson;
+use crate::learned::{Lesson, is_respelled};
 use crate::romaji::{kana_ends, keep_last_tsu, read, without_last_kana};
+use crate::spelling;
 use crate::topic::is_hiragana;
 
 /// 1打鍵ごとに全体を解き直すので、入力を長くしない。
@@ -20,6 +21,7 @@ const COMMON_SYMBOLS: &[&str] = &[
     "→", "←", "↑", "↓", "⇒", "⇔", "○", "×", "△", "□", "☆", "※", "〒", "♪", "♡", "＋",
 ];
 const REMEMBERED_CHARS: usize = 200;
+const MAX_COMPLETIONS: usize = 5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Key {
@@ -27,6 +29,7 @@ pub enum Key {
     Space,
     ShiftSpace,
     Enter,
+    Tab,
     Escape,
     Backspace,
     Delete,
@@ -68,6 +71,8 @@ pub struct View<'a> {
     pub keys: &'a str,
     pub phrases: Vec<PhraseView<'a>>,
     pub candidates: Option<CandidatesView<'a>>,
+    /// 打っている途中の英単語の候補。Tabで選ぶ。
+    pub completions: Vec<&'a str>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -133,6 +138,8 @@ struct Input {
     advice: Vec<Fixed>,
     is_answered: bool,
     phrases: Vec<Phrase>,
+    /// 最後の打鍵までの綴りを置き換える英単語。
+    completions: Vec<Segment>,
 }
 
 struct Phrase {
@@ -180,6 +187,8 @@ struct Choice {
 struct List {
     candidates: Vec<Candidate>,
     selected: usize,
+    /// Tabで開いた、英単語の候補。続けてTabを押すと、次を選ぶ。
+    is_completion: bool,
 }
 
 struct Candidate {
@@ -250,6 +259,9 @@ impl Composer {
             State::Choosing(input, choice) => choosing(converter, input, choice, key),
         };
         self.state = state;
+        if let State::Typing(input) = &mut self.state {
+            input.complete(converter);
+        }
         if let Some(text) = &response.commit {
             self.remember(text);
         }
@@ -289,6 +301,12 @@ impl Composer {
                     selected: list.selected,
                     meaning: &list.candidates[list.selected].meaning,
                 }),
+            completions: match choice {
+                Some(_) => Vec::new(),
+                None => (input.completions.iter())
+                    .map(|word| word.surface.as_str())
+                    .collect(),
+            },
         }
     }
 
@@ -339,6 +357,7 @@ impl Composer {
         }
         match (&self.state, key) {
             (State::Typing(input), Key::Space) => !input.takes_space(),
+            (State::Typing(input), Key::Tab) => input.completions.is_empty(),
             (
                 State::Typing(_),
                 Key::ShiftSpace | Key::Up | Key::Down | Key::Left | Key::Enter | Key::Other,
@@ -408,6 +427,10 @@ fn typing(converter: &Converter, mut input: Input, key: Key) -> (State, Response
             choice.step(converter, &mut input, Direction::Next);
             return (State::Choosing(input, choice), USED);
         }
+        Key::Tab if !input.completions.is_empty() => {
+            let choice = Choice::of_completions(converter, &mut input);
+            return (State::Choosing(input, choice), USED);
+        }
         Key::Left => {
             let choice = Choice::new(&input, input.previous_focus(input.phrases.len()));
             return (State::Choosing(input, choice), USED);
@@ -428,7 +451,9 @@ fn typing(converter: &Converter, mut input: Input, key: Key) -> (State, Response
         }
         Key::Escape => return (State::Empty, USED),
         Key::Enter => return (State::Empty, input.commit(converter, false)),
-        Key::Char(_) | Key::Other => return (State::Empty, input.commit(converter, true)),
+        Key::Char(_) | Key::Tab | Key::Other => {
+            return (State::Empty, input.commit(converter, true));
+        }
         Key::Right | Key::ShiftLeft | Key::ShiftRight | Key::Delete => {}
     }
     (State::Typing(input), USED)
@@ -443,6 +468,9 @@ fn choosing(
     match key {
         Key::Space | Key::Down => choice.step(converter, &mut input, Direction::Next),
         Key::ShiftSpace | Key::Up => choice.step(converter, &mut input, Direction::Previous),
+        Key::Tab if choice.list.as_ref().is_some_and(|list| list.is_completion) => {
+            choice.step(converter, &mut input, Direction::Next);
+        }
         Key::Left => choice.focus_on(input.previous_focus(choice.focus)),
         Key::Right => choice.focus_on(input.next_focus(Some(choice.focus))),
         Key::ShiftLeft => {
@@ -473,7 +501,7 @@ fn choosing(
             };
             choice.select(converter, &mut input, at);
         }
-        Key::Other => return (State::Empty, input.commit(converter, true)),
+        Key::Tab | Key::Other => return (State::Empty, input.commit(converter, true)),
         Key::Delete => {}
     }
     (State::Choosing(input, choice), USED)
@@ -535,6 +563,28 @@ impl Choice {
         }
     }
 
+    /// 最初の英単語を選ぶ。
+    fn of_completions(converter: &Converter, input: &mut Input) -> Self {
+        let restore = input.fixed.clone();
+        let words = mem::take(&mut input.completions);
+        let keys = input.keys.len() - words[0].keys.len()..input.keys.len();
+        let focus = input.fix(converter, keys, Some(vec![words[0].clone()]));
+        let candidates = words.into_iter().map(|word| Candidate {
+            text: word.surface.clone(),
+            words: vec![word],
+            meaning: Vec::new(),
+        });
+        Self {
+            focus,
+            list: Some(List {
+                candidates: candidates.collect(),
+                selected: 0,
+                is_completion: true,
+            }),
+            restore,
+        }
+    }
+
     fn focus_on(&mut self, phrase: usize) {
         self.focus = phrase;
         self.list = None;
@@ -545,6 +595,7 @@ impl Choice {
             self.list = Some(List {
                 candidates: input.candidates(converter, self.focus),
                 selected: 0,
+                is_completion: false,
             });
             return;
         };
@@ -582,6 +633,7 @@ impl Input {
             advice: Vec::new(),
             is_answered: false,
             phrases: Vec::new(),
+            completions: Vec::new(),
         };
         input.solve(converter);
         input
@@ -647,6 +699,43 @@ impl Input {
         self.is_answered = true;
     }
 
+    /// 書きかけか打ち間違いの英単語で終わっていれば、単語の候補を探す。
+    fn complete(&mut self, converter: &Converter) {
+        self.completions.clear();
+        let words: Vec<_> = self.words().cloned().collect();
+        let has_japanese = words.iter().any(|word| word.kind == Kind::Japanese);
+        if !has_japanese && self.keys.contains(' ') {
+            // コマンドや英文では、Tabをアプリの補完に使う。
+            return;
+        }
+        let letters = (self.keys.bytes().rev())
+            .take_while(u8::is_ascii_alphabetic)
+            .count();
+        let fixed = self.fixed.last().map_or(0, |fixed| fixed.keys.end);
+        let first = fixed.max(self.keys.len() - letters.min(spelling::MAX_LEN));
+        for (at, (keys, word)) in spans(&words).enumerate() {
+            let typed = &self.keys[keys.start..];
+            if keys.start < first || typed.len() < spelling::MIN_LEN {
+                continue;
+            }
+            if !has_english(&words[at..]) {
+                return;
+            }
+            if at + 1 == words.len() && converter.is_english_word(typed) {
+                return;
+            }
+            // 日本語の途中からでは、助詞とつながった打ち間違いに見えるものが多い。
+            let allows_typos = word.kind == Kind::English || at == 0;
+            let found = converter.spellings(typed, allows_typos).into_iter();
+            self.completions = (found.take(MAX_COMPLETIONS))
+                .map(|surface| english(typed, surface))
+                .collect();
+            if !self.completions.is_empty() {
+                return;
+            }
+        }
+    }
+
     fn words(&self) -> impl DoubleEndedIterator<Item = &Segment> + Clone {
         self.phrases.iter().flat_map(|phrase| &phrase.words)
     }
@@ -696,6 +785,12 @@ impl Input {
                     .contains(&word.surface.as_str())
             {
                 lessons.push(Lesson::symbol(word));
+                continue;
+            }
+            if let [word] = &words[chosen.clone()]
+                && let Some(lesson) = Lesson::spelling(word)
+            {
+                lessons.push(lesson);
                 continue;
             }
             let Some(lesson) = Lesson::learn(&words, &chosen) else {
@@ -978,13 +1073,25 @@ fn without_last(word: &Segment) -> Option<Segment> {
     } else {
         shorter.keys.pop();
         shorter.reading.pop();
-        if word.kind == Kind::English && word.surface.chars().count() == word.keys.len() {
+        if word.kind == Kind::English
+            && word.surface.chars().count() == word.keys.len()
+            && !is_respelled(&word.keys, &word.surface)
+        {
             shorter.surface.pop();
         } else {
             shorter.surface.clone_from(&shorter.keys);
         }
     }
     Some(shorter)
+}
+
+/// 英字のままの語があるか。「感g」の`g`のように、かなになる途中の打鍵は数えない。
+fn has_english(words: &[Segment]) -> bool {
+    let is_unfinished_kana = |at: usize| {
+        at > 0 && at + 1 == words.len() && words[at].keys.chars().all(spelling::is_consonant)
+    };
+    (words.iter().enumerate())
+        .any(|(at, word)| word.kind == Kind::English && !is_unfinished_kana(at))
 }
 
 fn english(keys: &str, surface: String) -> Segment {
@@ -1109,10 +1216,11 @@ mod tests {
 
     const ENGLISH: &str = "make\ngit\nstatus\nmerge\nPR\ncd";
 
-    const KEYS: [Key; 18] = [
+    const KEYS: [Key; 19] = [
         Key::Space,
         Key::ShiftSpace,
         Key::Enter,
+        Key::Tab,
         Key::Escape,
         Key::Backspace,
         Key::Delete,
@@ -2216,6 +2324,141 @@ mod tests {
         assert_eq!(typed.shown().replace('|', ""), "ｺｳｴﾝ");
         let typed = session("10-20").then(&[Key::To(Form::HalfKatakana)]);
         assert_eq!(typed.shown().replace('|', ""), "10-20");
+    }
+
+    fn writing() -> Session {
+        let words = WORDS.replace(' ', "\t") + "\nてぇ\t1\t1\t3000\tてぇ";
+        let english = [
+            (35, "aesthetic\nstatus\nstatuses".to_owned()),
+            (40, "aesthetics\nAesop".to_owned()),
+            (50, "aesthete\nreceive\naesthete's".to_owned()),
+        ];
+        let sources = Sources {
+            words: &words,
+            english: &english,
+            names: "Snowflake\nSnowflake Cortex\nAES",
+            ..EMPTY
+        };
+        Session::with(Converter::new(open(sources, NO_VECTORS)))
+    }
+
+    fn completions(keys: &str) -> Vec<String> {
+        let session = writing().enter(keys);
+        let view = session.composer.view();
+        view.completions.into_iter().map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn an_unfinished_english_word_offers_words_without_changing_the_input() {
+        assert_eq!(completions("aes"), [""; 0]);
+        assert_eq!(
+            completions("aesthe"),
+            ["aesthetic", "aesthetics", "aesthete"]
+        );
+        assert_eq!(writing().enter("aesthe").shown(), "AES|てぇ");
+        assert_eq!(completions("konoaesthe"), completions("aesthe"));
+        assert_eq!(
+            completions("Aesth"),
+            ["Aesthetic", "Aesthetics", "Aesthete"]
+        );
+        assert_eq!(completions("AESTH")[0], "AESTHETIC");
+        assert_eq!(completions("snowf"), ["Snowflake", "Snowflake Cortex"]);
+    }
+
+    #[test]
+    fn a_misspelled_english_word_offers_the_closest_words() {
+        for typed in [
+            "aestetics",
+            "asthetics",
+            "aesthteics",
+            "aestheticcs",
+            "aesthatics",
+        ] {
+            assert_eq!(completions(typed)[0], "aesthetics", "{typed}");
+        }
+        assert_eq!(completions("recieve"), ["receive"]);
+        assert_eq!(completions("aesteti")[0], "aesthetic");
+    }
+
+    #[test]
+    fn finished_words_particles_and_commands_offer_nothing() {
+        for keys in [
+            "status",
+            "statusd",
+            "statusde",
+            "statusdek",
+            "kouende",
+            "kyoujus",
+            "cd aesth",
+            "1234",
+        ] {
+            assert_eq!(completions(keys), [""; 0], "{keys}");
+        }
+    }
+
+    #[test]
+    fn tab_chooses_a_word_and_escape_brings_the_input_back() {
+        let mut session = writing().enter("aesthe").then(&[Key::Tab]);
+        let words = ["aesthetic", "aesthetics", "aesthete"].map(str::to_owned);
+        assert_eq!(
+            session.screen(),
+            ("[aesthetic]".to_owned(), Some((words.to_vec(), 0)))
+        );
+        assert_eq!(session.composer.view().completions, [""; 0]);
+        for key in [Key::Tab, Key::Down, Key::Space, Key::Char('2')] {
+            session = session.then(&[key]);
+        }
+        assert_eq!(session.shown(), "[aesthetics]");
+        session = session.then(&[Key::Escape]);
+        assert_eq!(session.shown(), "AES|てぇ");
+        assert_eq!(session.composer.view().completions, words);
+        let mut chosen = session.then(&[Key::Tab, Key::Tab]);
+        assert_eq!(
+            chosen.press(Key::Char('n')).commit.as_deref(),
+            Some("aesthetics")
+        );
+        assert_eq!(chosen.shown(), "n");
+    }
+
+    #[test]
+    fn tab_without_words_to_offer_goes_to_the_app() {
+        for keys in ["kouen", "status"] {
+            let mut session = writing().enter(keys);
+            assert!(session.composer.waits_for_answer(Key::Tab));
+            let response = session.press(Key::Tab);
+            assert!(response.pass_key && response.commit.is_some(), "{keys}");
+        }
+        let mut list = writing().enter("kouen").then(&[Key::Space]);
+        assert!(list.press(Key::Tab).pass_key);
+        assert!(
+            !writing()
+                .enter("aesthe")
+                .composer
+                .waits_for_answer(Key::Tab)
+        );
+    }
+
+    #[test]
+    fn a_chosen_spelling_comes_first_next_time_but_never_by_itself() {
+        let mut session = writing().enter("aestet").then(&[Key::Tab, Key::Tab]);
+        let response = session.press(Key::Enter);
+        assert_eq!(response.commit.as_deref(), Some("aesthetics"));
+        let line = r#"{"learn":{"word":{"kind":"english","reading":"aestet","surface":"aesthetics"},"sites":[]}}"#;
+        assert_eq!(serde_json::to_string(&response.lessons[0]).unwrap(), line);
+        assert_eq!(response.lessons.len(), 1);
+        let before = writing().enter("aestetics").shown();
+        session.converter.learn(response.lessons);
+        session = session.enter("aestet");
+        assert_eq!(session.composer.view().completions[0], "aesthetics");
+        assert_eq!(session.enter("ics").shown(), before);
+    }
+
+    #[test]
+    fn erasing_after_a_chosen_word_goes_back_to_the_typed_letters() {
+        let session = writing().enter("recieve").then(&[Key::Tab]);
+        assert_eq!(session.shown(), "[receive]");
+        let session = session.then(&[Key::Backspace, Key::Backspace]);
+        assert_eq!(session.shown(), "reciev");
     }
 
     #[test]

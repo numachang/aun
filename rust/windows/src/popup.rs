@@ -22,15 +22,27 @@ const KEYS_ELEMENT: GUID = GUID::from_u128(0x1c0f8a52_6b7e_4d39_9e14_7ad25b3c60f
 /// 打鍵の表示に出す最後の文字数。窓が画面の幅を超えないようにする。
 const SHOWN_KEYS: usize = 60;
 
+const COMPLETION_HINT: &str = "Tabで選ぶ";
+
 #[derive(Clone, PartialEq)]
 pub enum Content {
-    Keys(String),
+    Typing(Typing),
     List(List),
 }
 
+/// 打っている途中の、打鍵と、英単語の候補。
+#[derive(Clone, PartialEq)]
+pub struct Typing {
+    keys: String,
+    completions: Vec<String>,
+}
+
 impl Content {
-    pub fn keys(keys: &str) -> Self {
-        Self::Keys(end_of(keys))
+    pub fn typing(keys: &str, completions: &[&str]) -> Self {
+        Self::Typing(Typing {
+            keys: end_of(keys),
+            completions: completions.iter().map(|&text| text.to_owned()).collect(),
+        })
     }
 
     pub fn is_list(&self) -> bool {
@@ -119,6 +131,11 @@ impl Popup {
 
     pub fn is_list(&self) -> bool {
         self.contents.content.borrow().is_list()
+    }
+
+    /// 窓をアプリに任せていれば`false`。アプリに渡す打鍵の型には、英単語の候補が入らない。
+    pub fn is_drawn_by_us(&self) -> bool {
+        self.contents.is_drawn_by_us.get()
     }
 
     /// 打鍵と候補の一覧は、入れ替えない。TSFに渡す型が違うため。
@@ -561,7 +578,7 @@ impl Painter {
         size.cx = size.cx.min(work.right - work.left);
         lay_out(phrase, size, work, |room| match content {
             Content::List(list) => self.measure_meaning(&list.meaning, room),
-            Content::Keys(_) => SIZE::default(),
+            Content::Typing(_) => SIZE::default(),
         })
     }
 
@@ -569,12 +586,7 @@ impl Painter {
         let sides = 2 * self.scale(PADDING);
         let list = match content {
             Content::List(list) => list,
-            Content::Keys(keys) => {
-                return SIZE {
-                    cx: self.width(keys, &self.small) + sides,
-                    cy: self.small_row_height() + self.scale(2),
-                };
-            }
+            Content::Typing(typing) => return self.measure_typing(typing),
         };
         let rows = list.rows();
         let texts = list.texts[rows.clone()].iter();
@@ -591,6 +603,29 @@ impl Painter {
             cx: widest + 2 * self.scale(MARGIN),
             cy: self.row_height() * rows.len() as i32
                 + self.small_row_height() * (1 + has_pages)
+                + 2 * self.scale(MARGIN),
+        }
+    }
+
+    fn measure_typing(&self, typing: &Typing) -> SIZE {
+        let sides = 2 * self.scale(PADDING);
+        let keys = self.width(&typing.keys, &self.small) + sides;
+        if typing.completions.is_empty() {
+            return SIZE {
+                cx: keys,
+                cy: self.small_row_height() + self.scale(2),
+            };
+        }
+        let texts = typing.completions.iter();
+        let widest = texts
+            .map(|text| self.width(text, &self.text) + sides)
+            .chain([keys, self.scale(MIN_LIST_WIDTH)])
+            .max()
+            .unwrap_or_default();
+        SIZE {
+            cx: widest + 2 * self.scale(MARGIN),
+            cy: self.row_height() * typing.completions.len() as i32
+                + 2 * self.small_row_height()
                 + 2 * self.scale(MARGIN),
         }
     }
@@ -648,25 +683,53 @@ impl Painter {
                     self.paint_meaning(&list.meaning, area, layout.list);
                 }
             }
-            Content::Keys(keys) => self.write(
-                keys,
-                self.inside(layout.list),
+            Content::Typing(typing) => self.paint_typing(typing, layout.list),
+        }
+    }
+
+    fn paint_typing(&self, typing: &Typing, area: RECT) {
+        let theme = self.look.theme;
+        let keys = |area| {
+            let row = self.inside(area);
+            self.write(
+                &typing.keys,
+                row,
                 &self.small,
                 DT_LEFT,
                 theme.selected_faint,
-            ),
+            );
+        };
+        if typing.completions.is_empty() {
+            keys(area);
+            return;
+        }
+        let mut row = self.first_row(area);
+        keys(row);
+        for text in &typing.completions {
+            row.top = row.bottom;
+            row.bottom += self.row_height();
+            self.write(text, self.inside(row), &self.text, DT_LEFT, theme.text);
+        }
+        row.top = row.bottom;
+        row.bottom += self.small_row_height();
+        let hint = self.inside(row);
+        self.write(COMPLETION_HINT, hint, &self.small, DT_LEFT, theme.faint);
+    }
+
+    /// 打鍵を出す、いちばん上の行。
+    fn first_row(&self, area: RECT) -> RECT {
+        let margin = self.scale(MARGIN);
+        RECT {
+            left: area.left + margin,
+            top: area.top + margin,
+            right: area.right - margin,
+            bottom: area.top + margin + self.small_row_height(),
         }
     }
 
     fn paint_list(&self, list: &List, area: RECT) {
         let theme = self.look.theme;
-        let margin = self.scale(MARGIN);
-        let mut row = RECT {
-            left: area.left + margin,
-            top: area.top + margin,
-            right: area.right - margin,
-            bottom: area.top + margin + self.small_row_height(),
-        };
+        let mut row = self.first_row(area);
         let keys = end_of(&list.keys);
         self.write(&keys, self.inside(row), &self.small, DT_LEFT, theme.faint);
         for (number, at) in list.rows().enumerate() {
@@ -901,7 +964,7 @@ impl ITfReadingInformationUIElement_Impl for KeysElement_Impl {
 
     fn GetString(&self) -> Result<BSTR> {
         enter(&self.0, |contents| match &*contents.content.borrow() {
-            Content::Keys(keys) => Ok(BSTR::from(keys.as_str())),
+            Content::Typing(typing) => Ok(BSTR::from(typing.keys.as_str())),
             Content::List(_) => Err(E_UNEXPECTED.into()),
         })
     }
@@ -923,7 +986,7 @@ impl CandidateElement_Impl {
     fn list<R>(&self, read: impl FnOnce(&List) -> Result<R>) -> Result<R> {
         enter(&self.0, |contents| match &*contents.content.borrow() {
             Content::List(list) => read(list),
-            Content::Keys(_) => Err(E_UNEXPECTED.into()),
+            Content::Typing(_) => Err(E_UNEXPECTED.into()),
         })
     }
 }
@@ -1107,14 +1170,11 @@ mod tests {
 
     #[test]
     fn long_keys_keep_their_end() {
-        let shown = |count| match Content::keys(&"a".repeat(count)) {
-            Content::Keys(keys) => keys.chars().count(),
-            Content::List(_) => unreachable!(),
-        };
+        let shown = |count| end_of(&"a".repeat(count)).chars().count();
         assert_eq!([1, 60, 61, 300].map(shown), [1, 60, 61, 61]);
-        assert!(
-            Content::keys(&format!("{}kyou", "a".repeat(99)))
-                == Content::Keys(format!("…{}kyou", "a".repeat(56)))
+        assert_eq!(
+            end_of(&format!("{}kyou", "a".repeat(99))),
+            format!("…{}kyou", "a".repeat(56))
         );
     }
 

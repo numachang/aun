@@ -117,6 +117,7 @@ pub enum Key {
     Char(char),
     Space, ShiftSpace, Enter, Escape, Backspace, Delete,
     Left, Right, Up, Down, ShiftLeft, ShiftRight,
+    Tab, // 英単語の候補を選ぶ
     To(Form), // F6〜F10。ひらがな、カタカナ、半角カタカナ、全角英字、半角英字
     Other, // CtrlやAltとの組み合わせを含む、ほかのキー
 }
@@ -132,7 +133,7 @@ impl Composer {
     pub fn accepts(&self, key: Key) -> bool;
     /// `context`は入力の始まりにだけ呼ぶ。`None`なら直近の確定文を使う。
     pub fn press(&mut self, converter: &Converter, context: impl FnOnce() -> Option<String>, key: Key) -> Response;
-    pub fn view(&self) -> View<'_>; // 打鍵、文節ごとの表記、選択中の文節、候補の一覧
+    pub fn view(&self) -> View<'_>; // 打鍵、文節ごとの表記、選択中の文節、候補の一覧、英単語の候補
     pub fn is_empty(&self) -> bool;
     /// アプリが入力を打ち切ったとき。表示中の文字を確定したことにする。
     pub fn terminated(&mut self);
@@ -158,7 +159,7 @@ DLLは`press`の後に、`commit`があれば書き込み、`view`を表示し�
 | `rust/windows/src/keys.rs` | WindowsのキーをComposerのキーに直す |
 | `rust/windows/src/document.rs` | 文書の読み書き。直前の文章、変換中の表示、確定 |
 | `rust/windows/src/attributes.rs` | 下線の見た目 |
-| `rust/windows/src/popup.rs` | 入力の下に出す窓（打鍵の表示、候補の一覧、候補の意味）。自分で描くアプリには、中身だけを渡す |
+| `rust/windows/src/popup.rs` | 入力の下に出す窓（打鍵の表示、英単語の候補、候補の一覧、候補の意味）。自分で描くアプリには、中身だけを渡す |
 | `rust/windows/src/mode.rs` | タスクバーに出す「あ」と「A」 |
 | `windows/icons/` | アイコンと、それを描く`draw.py` |
 | `rust/windows/src/theme.rs` | 窓とタスクバーのアイコンの配色。Windowsの明るい、暗い、ハイコントラストの設定に合わせる |

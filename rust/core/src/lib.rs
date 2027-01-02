@@ -13,6 +13,7 @@ mod meanings;
 mod rescore;
 mod romaji;
 mod sequences;
+mod spelling;
 mod topic;
 mod vectors;
 

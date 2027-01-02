@@ -32,6 +32,20 @@ pub(crate) struct Cased<'a> {
     pub precedes_typed: bool,
 }
 
+/// 英単語の1件。打ち方は、ASCIIとは限らない。
+#[derive(Clone, Copy)]
+pub(crate) struct Spelling<'a> {
+    pub typed: &'a [u8],
+    pub level: u8,
+    surface: &'a [u8],
+}
+
+impl<'a> Spelling<'a> {
+    pub(crate) fn surface(&self) -> Option<&'a str> {
+        std::str::from_utf8(self.surface).ok()
+    }
+}
+
 struct EnglishEntry<'a> {
     level: u8,
     cased: Option<Cased<'a>>,
@@ -424,6 +438,24 @@ impl<'a> English<'a> {
                 .unwrap_or(0)
         };
         longest(text).max(longest(&text.to_ascii_lowercase()))
+    }
+
+    /// 打ち方が`prefix`で始まる語。大文字と小文字は区別する。
+    pub(crate) fn starting_with(self, prefix: &str) -> impl Iterator<Item = Spelling<'a>> {
+        let typed = move |record: &[u8; ENGLISH_LEN]| format::string_at(self.strings, record, 0);
+        let start = (self.words).partition_point(|record| typed(record) < prefix.as_bytes());
+        let after = self.words[start..].iter();
+        after
+            .take_while(move |&record| typed(record).starts_with(prefix.as_bytes()))
+            .map(move |record| Spelling {
+                typed: typed(record),
+                level: record[5],
+                surface: format::string_at(
+                    self.strings,
+                    record,
+                    if record[11] != 0 { 6 } else { 0 },
+                ),
+            })
     }
 
     pub(crate) fn level(&self, word: &str) -> Option<u8> {

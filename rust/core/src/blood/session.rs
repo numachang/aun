@@ -24,6 +24,7 @@ struct Display {
     wait_space: bool,
     typing: bool,
     meaning: Vec<String>,
+    completions: Vec<String>,
     commit: String,
     pass_key: bool,
     lessons: Vec<crate::Lesson>,
@@ -77,6 +78,7 @@ impl Remote {
                 selected: d.selected,
                 meaning: &d.meaning,
             }),
+            completions: d.completions.iter().map(String::as_str).collect(),
         }
     }
 
@@ -102,6 +104,7 @@ impl Remote {
             && !self.display.phrases.iter().any(|p| p.focused)
             && match key {
                 Key::Space => self.display.wait_space,
+                Key::Tab => self.display.completions.is_empty(),
                 Key::ShiftSpace | Key::Up | Key::Down | Key::Left | Key::Enter | Key::Other => true,
                 _ => false,
             }

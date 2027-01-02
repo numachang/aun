@@ -11,6 +11,7 @@ use crate::learned::{Choice, Learned, Lesson, Strength};
 use crate::meanings::Meanings;
 use crate::romaji::{Kana, kana_at};
 use crate::sequences::{History, WordId};
+use crate::spelling;
 use crate::topic::{Topic, is_hiragana};
 
 // Mozcの`id.def`の番号。
@@ -343,6 +344,21 @@ impl Converter {
     /// 表記の違う変換結果を並べる。先頭は[`convert`](Self::convert)の結果で、残りはコストの安い順。
     pub fn candidates(&self, context: &str, keys: &str) -> Result<Vec<Conversion>, UnsupportedKey> {
         self.candidates_fixed(context, keys, &[])
+    }
+
+    pub(crate) fn is_english_word(&self, word: &str) -> bool {
+        self.dictionary.tables().english.level(word).is_some()
+    }
+
+    /// 書きかけか打ち間違いの綴りから、打とうとした英単語を探す。前に選んだ語を先頭にする。
+    pub(crate) fn spellings(&self, typed: &str, allows_typos: bool) -> Vec<String> {
+        let mut found = spelling::find(self.dictionary.tables().english, typed, allows_typos);
+        let learned = self.learned();
+        let chosen = learned.spelling(typed);
+        if let Some(at) = chosen.and_then(|chosen| found.iter().position(|word| word == chosen)) {
+            found[..=at].rotate_right(1);
+        }
+        found
     }
 
     pub(crate) fn symbols(&self, reading: &str) -> Vec<&str> {

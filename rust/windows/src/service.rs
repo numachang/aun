@@ -208,7 +208,11 @@ impl Service {
         let key = if let Some(switch) = switch(wparam) {
             Err(switch)
         } else if is_set(&activation.open_close) {
-            let key = pressed(wparam, lparam)?;
+            let key = match pressed(wparam, lparam)? {
+                // 英単語の候補が見えていなければ、Tabで選ばせない。
+                Key::Tab if !self.draws_popup() => Key::Other,
+                key => key,
+            };
             Ok(self.composer.borrow().accepts(key).then_some(key)?)
         } else {
             trace(|| "turned off".into());
@@ -523,7 +527,9 @@ impl Service {
                     selected: candidates.selected,
                     meaning: candidates.meaning.to_vec(),
                 })),
-                None => (!view.keys.is_empty()).then(|| Content::keys(view.keys)),
+                None => {
+                    (!view.keys.is_empty()).then(|| Content::typing(view.keys, &view.completions))
+                }
             }
         };
         let Some(content) = current(self) else {
@@ -547,6 +553,12 @@ impl Service {
             return;
         }
         self.place_popup(activation.client);
+    }
+
+    fn draws_popup(&self) -> bool {
+        let open = self.popup.borrow();
+        open.as_ref()
+            .is_some_and(|open| open.popup.is_drawn_by_us())
     }
 
     fn open_popup(

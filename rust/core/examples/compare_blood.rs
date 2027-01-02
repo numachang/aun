@@ -84,6 +84,64 @@ fn verify(cases: &[Case], engines: [&Converter; 2]) {
     println!("verified {} cases, {count} candidates", cases.len());
 }
 
+/// 書きかけや打ち間違いの英単語を、Tabで選ぶところまで照合する。
+fn complete(engines: [&Converter; 2]) {
+    let mut composers = [Composer::default(), Composer::default()];
+    let mut offered = 0;
+    let mut learned = 0;
+    for keys in [
+        "aest",
+        "Aest",
+        "AEST",
+        "aestetics",
+        "aestetics",
+        "recieve",
+        "kyounoaest",
+        "aestheticcs",
+        "environmnet",
+        "databr",
+        "snowf",
+        "Slackd",
+        "statusde",
+        "cd docum",
+        "kyouha",
+    ] {
+        for ending in [
+            &[Key::Tab, Key::Enter, Key::Enter][..],
+            &[Key::Tab, Key::Tab, Key::Down, Key::Up, Key::Enter],
+            &[Key::Tab, Key::Escape, Key::Tab, Key::Char('2'), Key::Enter],
+            &[Key::Tab, Key::Backspace, Key::Backspace, Key::Enter],
+            &[Key::Tab, Key::Left, Key::Tab, Key::Other],
+            &[Key::Tab, Key::Char('n'), Key::Char('o'), Key::Enter],
+            &[Key::Space, Key::Tab, Key::Other],
+            &[Key::Backspace, Key::Tab, Key::Other],
+        ] {
+            for k in keys.chars().map(key).chain(ending.iter().copied()) {
+                let name = format!("{keys} {ending:?} {k:?}");
+                let [a, b] = [0, 1].map(|i| {
+                    let waits = composers[i].waits_for_answer(k);
+                    let response = composers[i].press(engines[i], || Some(String::new()), k);
+                    (waits, response)
+                });
+                assert_eq!(a, b, "{name}");
+                assert_eq!(composers[0].view(), composers[1].view(), "{name}");
+                assert_eq!(composers[0].question(), composers[1].question(), "{name}");
+                offered += usize::from(!composers[0].view().completions.is_empty());
+                learned += a.1.lessons.len();
+                for (engine, (_, response)) in engines.iter().zip([a, b]) {
+                    engine.learn(response.lessons);
+                }
+            }
+            for composer in &mut composers {
+                composer.terminated();
+                composer.forget();
+            }
+        }
+    }
+    assert!(offered > 0 && learned > 0 && engines[1].blood_active());
+    println!("verified {offered} English completions, {learned} lessons");
+}
+
 fn learn(engines: [&Converter; 2]) {
     let mut composers = [Composer::default(), Composer::default()];
     let mut changes = 0;
@@ -269,4 +327,5 @@ fn main() {
     });
     assert!(found.contains(&true), "モデルがない");
     learn(engines);
+    complete(engines);
 }

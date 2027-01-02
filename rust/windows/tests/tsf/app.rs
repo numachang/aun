@@ -27,7 +27,7 @@ use windows_core::*;
 const WORDS: &str = "こうえん 1 1 3000 公園\nこうえん 1 1 3200 講演\nはなす 1 1 3000 話す\n\
                      まけ 1 1 3000 負け\nわたし 1 1 3000 私\nきょうじゅ 1 1 3000 教授\nきょうじゅ 1 1 4500 享受\n\
                      で 1 1 0 で\nの 1 1 0 の\nを 1 1 0 を\nは 1 1 0 は\nゐ 1 1 0 雨";
-const ENGLISH: &str = "make\ngit\nstatus\nmerge\nPR\ncd";
+const ENGLISH: &str = "make\ngit\nstatus\nmerge\nPR\ncd\nrelease\nreleased";
 const VECTORS: &str = "3 3\n教授 1 0 0\n講演 1 0.5 0\n公園 0 1 0\n";
 
 struct Bytes {

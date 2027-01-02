@@ -121,6 +121,10 @@ priv fn session_lessons(d: [u8], prefs: Vec<Preference>, words: Vec<Segment>,
             lessons.push(Lesson {symbol: .Some(word)})
             continue
         }
+        if first+1 == last && word.kind == "english" && respelled(word.reading, word.surface) {
+            if learnable(word) { lessons.push(Lesson {learn: .Some(LessonChange {word, sites: []})}) }
+            continue
+        }
         let uniform = for i in first+1..last {
             if words[i].kind != word.kind { break false }
             word.reading.push(words[i].reading)
