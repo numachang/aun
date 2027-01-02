@@ -1,0 +1,240 @@
+namespace aun
+
+priv const TSF_ELEMENT:u64=416
+priv const TSF_BITMAP:u64=424
+priv const UI_MGR:TsfId=TsfId {lo:0x11d719dfea1ea135,hi:0x5c43845b0600d2a6}
+priv const UI_ELEMENT:TsfId=TsfId {lo:0x11d719dfea1ea137,hi:0x5c43845b0600d2a6}
+priv const UI_LIST:TsfId=TsfId {lo:0x11d719dfea1ea138,hi:0x5c43845b0600d2a6}
+priv const UI_KEYS:TsfId=TsfId {lo:0x11d719dfea1ea139,hi:0x5c43845b0600d2a6}
+priv const UI_LAYOUT:TsfId=TsfId {lo:0x4927dd5b2af2d06a,hi:0xdefa919cf154b4a0}
+
+// An app can retain its own interface after EndUIElement. Disconnect it
+// before releasing the context, window or contents owned by the TIP.
+priv const UI_OWNER:u64=16
+priv const UI_DATA:u64=24
+priv const UI_MANAGER:u64=48
+priv const UI_ID:u64=56
+priv const UI_SHOW:u64=64
+priv const UI_SOURCE:u64=72
+priv const UI_COOKIE:u64=80
+priv const UI_POINTER:i32=-2147467261
+
+priv fn ui_owner(e:u64) -> u64 needs {WinTsf,std.Unsafe} {
+    if tsf_load(e+TSF_THREAD) != WinTsf.thread().to_u64() {return 0}
+    tsf_load(e+UI_OWNER)
+}
+priv fn ui_contents(e:u64) -> Display needs {WinTsf,std.Unsafe} {
+    if ui_owner(e) == 0 {return Display {}}
+    let h=tsf_load(e+UI_DATA)
+    if h != 0 && std.hot.try_box_take<Display>(h) is .Some(d) {
+        let copy=d.clone()
+        let _=std.hot.try_box_put(h,move d)
+        return copy
+    }
+    Display {}
+}
+priv fn ui_drop_data(e:u64) needs {std.Unsafe} {
+    let h=tsf_load(e+UI_DATA)
+    tsf_store(e+UI_DATA,0)
+    if h != 0 {let _=std.hot.try_box_into_inner<Display>(h)}
+}
+priv fn ui_end(p:u64) needs {WinTsf,std.Unsafe} {
+    let e=tsf_load(p+TSF_ELEMENT)
+    if e == 0 {return}
+    tsf_store(p+TSF_ELEMENT,0)
+    tsf_store(e+UI_OWNER,0)
+    ui_drop_data(e)
+    let source=tsf_load(e+UI_SOURCE)
+    if source != 0 {
+        let _=WinTsf.one(tsf_slot(source,4),source,tsf_load(e+UI_COOKIE))
+        tsf_release(source)
+    }
+    let mgr=tsf_load(e+UI_MANAGER)
+    if mgr != 0 {
+        let _=WinTsf.one(tsf_slot(mgr,5),mgr,tsf_load(e+UI_ID))
+        tsf_release(mgr)
+    }
+    tsf_release(e)
+}
+priv fn ui_new(p:u64,h:u64,kind:u64) -> u64 needs {WinTsf,std.Unsafe} {
+    let e=WinTsf.alloc(WinTsf.heap(),8,752)
+    if e == 0 {return 0}
+    // The first vtable uses two adjacent slots. The layout sink occupies slot 2.
+    let methods:Vec<u64>=[WinTsf.symbol(h,c"tsf_ui_description"),WinTsf.symbol(h,c"tsf_ui_guid"),
+        WinTsf.symbol(h,c"tsf_ui_show"),WinTsf.symbol(h,c"tsf_ui_shown"),
+        WinTsf.symbol(h,c"tsf_ui_flags"),WinTsf.symbol(h,c"tsf_ui_context")]
+    if kind == 5 {
+        methods.push(WinTsf.symbol(h,c"tsf_ui_count"))
+        methods.push(WinTsf.symbol(h,c"tsf_ui_selected"))
+        methods.push(WinTsf.symbol(h,c"tsf_ui_string"))
+        methods.push(WinTsf.symbol(h,c"tsf_ui_pages"))
+        methods.push(WinTsf.symbol(h,c"tsf_ui_set_pages"))
+        methods.push(WinTsf.symbol(h,c"tsf_ui_page"))
+    } else {
+        methods.push(WinTsf.symbol(h,c"tsf_ui_keys"))
+        methods.push(WinTsf.symbol(h,c"tsf_ui_limit"))
+        methods.push(WinTsf.symbol(h,c"tsf_ui_error"))
+        methods.push(WinTsf.symbol(h,c"tsf_ui_vertical"))
+    }
+    if !tsf_table(e,0,h,methods) || !tsf_table(e,2,h,[WinTsf.symbol(h,c"tsf_ui_layout")]) {
+        tsf_free(e)
+        return 0
+    }
+    tsf_store(e+TSF_KIND,kind)
+    tsf_store(e+TSF_THREAD,tsf_load(p+TSF_THREAD))
+    tsf_store(e+TSF_REFS,1)
+    tsf_store(e+UI_OWNER,p)
+    tsf_store(e+UI_SHOW,1)
+    tsf_store(p+TSF_ELEMENT,e)
+    e
+}
+priv fn ui_update(p:u64,h:u64,ctx:u64,d:Display) -> bool needs {WinTsf,std.Unsafe} {
+    let kind:u64=if d.candidates.is_empty() {6} else {5}
+    let e=tsf_load(p+TSF_ELEMENT)
+    if e != 0 && tsf_load(e+TSF_KIND) != kind {
+        ui_end(p)
+        e=0
+    }
+    let new_element=e == 0
+    if new_element {e=ui_new(p,h,kind)}
+    if e == 0 {return true}
+    let _=tsf_add(e)
+    defer tsf_release(e)
+    ui_drop_data(e)
+    let .Ok(data)=std.hot.try_box_new(d.clone()) else {ui_end(p);return true}
+    tsf_store(e+UI_DATA,data)
+    if new_element {
+        let mgr=tsf_get(tsf_load(p+TSF_KEY_HANDLE),UI_MGR)
+        if mgr != 0 {
+            if WinTsf.three(tsf_slot(mgr,3),mgr,e,e+UI_SHOW,e+UI_ID) >= 0 {
+                if ui_owner(e) == 0 {
+                    let _=WinTsf.one(tsf_slot(mgr,5),mgr,tsf_load(e+UI_ID))
+                    tsf_release(mgr)
+                    return false
+                }
+                tsf_store(e+UI_MANAGER,mgr)
+            } else {tsf_release(mgr)}
+        }
+        let source=tsf_get(ctx,TSF_SOURCE)
+        if source != 0 {
+            let cookie:u32=0
+            if WinTsf.advise(tsf_slot(source,3),source,UI_LAYOUT,e+32,mut cookie) >= 0 {
+                tsf_store(e+UI_SOURCE,source)
+                tsf_store(e+UI_COOKIE,cookie.to_u64())
+            } else {tsf_release(source)}
+        }
+    } else {
+        let mgr=tsf_load(e+UI_MANAGER)
+        if mgr != 0 {let _=WinTsf.one(tsf_slot(mgr,4),mgr,tsf_load(e+UI_ID))}
+    }
+    ui_owner(e) != 0 && tsf_load(e+UI_SHOW) != 0
+}
+
+priv fn ui_number(dst:u64,value:u32) -> i32 needs {std.Unsafe} {
+    if dst == 0 {return UI_POINTER}
+    std.ffi.MutPtr.from_raw<u32>(dst).write(value)
+    0
+}
+priv fn ui_string(dst:u64,value:str) -> i32 needs {WinTsf,std.Unsafe} {
+    if dst == 0 {return UI_POINTER}
+    let bstr=WinTsf.bstr(std.sys.utf8_to_utf16_nul(value))
+    tsf_store(dst,bstr)
+    if bstr == 0 {-2147024882} else {0}
+}
+@export("tsf_ui_description") pub fn ui_description(e:u64,dst:u64) -> i32 {
+    provide {WinTsf,std.Unsafe} {ui_string(dst,if tsf_load(e+TSF_KIND) == 5 {"aun Blood 候補"} else {"aun Blood 打鍵"})}
+}
+@export("tsf_ui_guid") pub fn ui_guid(e:u64,dst:u64) -> i32 {
+    provide {std.Unsafe} {
+        if dst == 0 {return UI_POINTER}
+        let id=if tsf_load(e+TSF_KIND) == 5 {TsfId {lo:0x4eefa1475e87d9c9,hi:0x3c15ab54aef36b83}}
+            else {TsfId {lo:0x4c37b56572d4ab9b,hi:0xdf3a259dddfe6392}}
+        std.ffi.MutPtr.from_raw<TsfId>(dst).write(id)
+        0
+    }
+}
+priv fn ui_refresh(e:u64) needs {WinTsf,std.Unsafe} {
+    let p=ui_owner(e)
+    if p != 0 {
+        let _=tsf_add(p)
+        defer tsf_release(p)
+        let _=tsf_request(p,tsf_load(p+TSF_DOCUMENT),4,0,0)
+    }
+}
+@export("tsf_ui_layout") pub fn ui_layout(obj:u64,ctx:u64,code:u32,view:u64) -> i32 {
+    provide {WinTsf,std.Unsafe} {ui_refresh(tsf_load(obj+8))}
+    0
+}
+@export("tsf_ui_show") pub fn ui_show(e:u64,show:i32) -> i32 {
+    provide {WinTsf,std.Unsafe} {
+        if ui_owner(e) == 0 {return TSF_FAIL}
+        tsf_store(e+UI_SHOW,if show == 0 {0} else {1})
+        ui_refresh(e)
+        0
+    }
+}
+@export("tsf_ui_shown") pub fn ui_shown(e:u64,dst:u64) -> i32 {
+    provide {WinTsf,std.Unsafe} {
+        let p=ui_owner(e)
+        ui_number(dst,if p != 0 && tsf_load(p+TSF_POPUP) == 2 && WinTsf.popup_visible(tsf_load(p+TSF_WINDOW)) != 0 {1} else {0})
+    }
+}
+@export("tsf_ui_flags") pub fn ui_flags(e:u64,dst:u64) -> i32 {
+    provide {std.Unsafe} {ui_number(dst,if tsf_load(e+TSF_KIND) == 5 {63} else {7})}
+}
+@export("tsf_ui_context") pub fn ui_context(e:u64,dst:u64) -> i32 {
+    provide {WinTsf,std.Unsafe} {
+        if dst == 0 {return UI_POINTER}
+        tsf_store(dst,0)
+        let p=ui_owner(e)
+        if p == 0 {return TSF_FAIL}
+        let ctx=tsf_load(p+TSF_DOCUMENT)
+        if ctx == 0 {return TSF_FAIL}
+        if tsf_load(e+TSF_KIND) == 5 {return WinTsf.one(tsf_slot(ctx,16),ctx,dst)}
+        let _=WinTsf.call(tsf_slot(ctx,1),ctx)
+        tsf_store(dst,ctx)
+        0
+    }
+}
+@export("tsf_ui_keys") pub fn ui_keys(e:u64,dst:u64) -> i32 {
+    provide {WinTsf,std.Unsafe} {ui_string(dst,popup_keys(ui_contents(e)))}
+}
+@export("tsf_ui_limit") pub fn ui_limit(e:u64,dst:u64) -> i32 {
+    provide {std.Unsafe} {ui_number(dst,61)}
+}
+@export("tsf_ui_vertical") pub fn ui_vertical(e:u64,dst:u64) -> i32 {
+    provide {std.Unsafe} {ui_number(dst,0)}
+}
+@export("tsf_ui_error") pub fn ui_error(e:u64,dst:u64) -> i32 {-2147467263}
+@export("tsf_ui_count") pub fn ui_count(e:u64,dst:u64) -> i32 {
+    provide {WinTsf,std.Unsafe} {ui_number(dst,ui_contents(e).candidates.len().to_u32())}
+}
+@export("tsf_ui_selected") pub fn ui_selected(e:u64,dst:u64) -> i32 {
+    provide {WinTsf,std.Unsafe} {ui_number(dst,ui_contents(e).selected.to_u32())}
+}
+@export("tsf_ui_string") pub fn ui_candidate(e:u64,i:u32,dst:u64) -> i32 {
+    provide {WinTsf,std.Unsafe} {
+        if dst == 0 {return UI_POINTER}
+        tsf_store(dst,0)
+        let d=ui_contents(e)
+        if i.to_u64() >= d.candidates.len() {return -2147024809}
+        ui_string(dst,d.candidates[i.to_u64()])
+    }
+}
+@export("tsf_ui_pages") pub fn ui_pages(e:u64,starts:u64,size:u32,count:u64) -> i32 {
+    provide {WinTsf,std.Unsafe} {
+        let n=(ui_contents(e).candidates.len()+8)/9
+        if starts != 0 {
+            for i in 0..n {
+                if i == size.to_u64() {break}
+                let _=ui_number(starts+4*i,(i*9).to_u32())
+            }
+        }
+        if count != 0 {let _=ui_number(count,n.to_u32())}
+        0
+    }
+}
+@export("tsf_ui_set_pages") pub fn ui_set_pages(e:u64,starts:u64,size:u32) -> i32 {-2147467263}
+@export("tsf_ui_page") pub fn ui_page(e:u64,dst:u64) -> i32 {
+    provide {WinTsf,std.Unsafe} {ui_number(dst,(ui_contents(e).selected/9).to_u32())}
+}

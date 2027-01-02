@@ -3,7 +3,7 @@ namespace aun
 priv fn records_corrections() -> bool needs {WinHost} {
     let value = Vec.filled<u16>(16,0)
     let size:u32 = 32
-    let key = std.sys.utf8_to_utf16_nul("Software\\aun")
+    let key = std.sys.utf8_to_utf16_nul("Software\\aun-blood")
     let name = std.sys.utf8_to_utf16_nul("Record")
     if WinHost.setting(0xffffffff80000001,key,name,2,0,mut value,mut size) != 0 || size != 18 { return false }
     let text = std.sys.utf16_slice_to_utf8(value[..8]) ?? ""

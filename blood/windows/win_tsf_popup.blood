@@ -47,35 +47,50 @@ priv fn tsf_cancel(p:u64,hwnd:u64) needs {WinTsf,std.Unsafe} {
     let id=tsf_load(p+TSF_TIMER)
     if id != 0 {
         tsf_store(p+TSF_TIMER,0)
-        let _ = WinTsf.cancel(hwnd,id)
+        if hwnd == 0 || WinTsf.data(hwnd,c"aun.TsfOwner") == p {let _ = WinTsf.cancel(hwnd,id)}
         if hwnd == 0 {
             tsf_store(tsf_load(p+TSF_PARENT)+TSF_WAITER,0)
             tsf_release(p)
         }
     }
 }
-priv fn tsf_hide(p:u64) needs {WinTsf,std.Unsafe} {
+priv fn popup_dismiss(p:u64) needs {WinTsf,std.Unsafe} {
     let hwnd=tsf_load(p+TSF_WINDOW)
-    tsf_cancel(p,hwnd)
     if tsf_load(p+TSF_POPUP) == 2 {
         tsf_store(p+TSF_POPUP,1)
-        let _ = WinTsf.show(hwnd,0)
-        let _ = WinTsf.title(hwnd,[0])
+        if hwnd != 0 && WinTsf.data(hwnd,c"aun.TsfOwner") == p {
+            let _=WinTsf.show(hwnd,0)
+            WinTsf.popup_notify(32808,hwnd,0,0)
+            let _=WinTsf.popup_msg(hwnd,0x172,0,0)
+        }
+        popup_delete(tsf_load(p+TSF_BITMAP))
+        tsf_store(p+TSF_BITMAP,0)
     }
 }
-priv fn tsf_destroy(p:u64) needs {WinTsf,std.Unsafe} {
+priv fn popup_destroy(p:u64) needs {WinTsf,std.Unsafe} {
     let hwnd=tsf_load(p+TSF_WINDOW)
-    if hwnd == 0 {return}
-    tsf_hide(p)
+    popup_dismiss(p)
     tsf_store(p+TSF_WINDOW,0)
     tsf_store(p+TSF_POPUP,0)
-    let _ = WinTsf.remove_data(hwnd,c"aun.TsfOwner")
-    let _ = WinTsf.destroy(hwnd)
+    if hwnd != 0 && (WinTsf.data(hwnd,c"aun.TsfOwner") == p || tsf_load(p+TSF_KIND) == 4) {
+        let _ = WinTsf.remove_data(hwnd,c"aun.TsfOwner")
+        let _ = WinTsf.destroy(hwnd)
+    }
+}
+priv fn tsf_hide(p:u64) needs {WinTsf,std.Unsafe} {
+    tsf_cancel(p,tsf_load(p+TSF_WINDOW))
+    ui_end(p)
+    if tsf_load(p+TSF_POPUP) != 0 {popup_destroy(p)}
+}
+priv fn tsf_destroy(p:u64) needs {WinTsf,std.Unsafe} {
+    tsf_hide(p)
+    popup_destroy(p)
 }
 priv fn tsf_location(ctx:u64,ec:u64,comp:u64,rect:u64) -> bool needs {WinTsf,std.Unsafe} {
     let view:u64=0
     if WinTsf.out(tsf_slot(ctx,9),ctx,mut view) == 0 && view != 0 {
         defer tsf_release(view)
+        let _=WinTsf.one(tsf_slot(view,6),view,rect+64)
         let range:u64=0
         if WinTsf.out(tsf_slot(comp,3),comp,mut range) == 0 && range != 0 {
             defer tsf_release(range)
@@ -90,97 +105,68 @@ priv fn tsf_location(ctx:u64,ec:u64,comp:u64,rect:u64) -> bool needs {WinTsf,std
 priv fn tsf_coord(addr:u64) -> i32 needs {std.Unsafe} {
     std.ffi.Ptr.from_raw<i32>(addr).read()
 }
-priv fn tsf_label(d:Display) -> str {
-    let keys = if d.candidates.is_empty() { d.keys } else { d.focus_keys }
-    let label = "  "
-    if keys.len() > 60 {label.push(keys[keys.len()-60..])} else {label.push(keys)}
-    let start=(d.selected/9)*9
-    let count=if d.candidates.len()-start < 9 {d.candidates.len()-start} else {9}
-    for i in start..start+count {
-        label.push("\r\n")
-        label.push(if i == d.selected {" ▶ "} else {"　 "})
-        std.text.push_scalar(mut label,(49+i-start).to_u32())
-        label.push("  ")
-        label.push(d.candidates[i])
+priv fn popup_window(p:u64,h:u64,owner:u64,visible:bool) -> u64 needs {WinTsf,std.Unsafe} {
+    let hwnd=tsf_load(p+TSF_WINDOW)
+    if hwnd != 0 {
+        if WinTsf.data(hwnd,c"aun.TsfOwner") == p &&
+           (!visible || (tsf_load(p+TSF_POPUP) != 0 && WinTsf.popup_parent(hwnd) == owner)) {return hwnd}
+        tsf_cancel(p,hwnd)
+        popup_destroy(p)
     }
-    if count > 0 {
-        for i in 0..d.meaning.len() {
-            if i == 3 {break}
-            label.push("\r\n  ・")
-            let n:u64=0
-            for c in d.meaning[i].chars() {
-                if n == 60 {break}
-                if n == 28 || n == 56 {label.push("\r\n    ")}
-                std.text.push_scalar(mut label,c)
-                n=n+1
-            }
-        }
+    let name=std.sys.utf8_to_utf16_nul("STATIC")
+    if !visible {
+        hwnd=WinTsf.window(0,name,0,0,0,0,0,0,0xfffffffffffffffd,0,h,0)
+    } else {
+        // WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST, WS_POPUP | SS_BITMAP.
+        hwnd=WinTsf.window(0x080000a8,name,0,0x8000000e,0,0,0,0,owner,0,h,0)
     }
-    label
+    if hwnd == 0 {return 0}
+    if WinTsf.set_data(hwnd,c"aun.TsfOwner",p) == 0 {
+        let _=WinTsf.destroy(hwnd)
+        return 0
+    }
+    tsf_store(p+TSF_WINDOW,hwnd)
+    if visible {tsf_store(p+TSF_POPUP,1)}
+    hwnd
 }
-
-priv fn tsf_candidates(hwnd:u64,tmp:u64,d:Display) needs {WinTsf,std.Unsafe} {
-    let label=tsf_label(d)
-    let lines:i32=1
-    for c in label.chars() {if c == 10 {lines=lines+1}}
-    let title=tsf_units(label)
-    title.push(0)
-    let _ = WinTsf.title(hwnd,title)
-    let width:i32=if lines == 1 {label.len().to_i32()*10+16} else if d.meaning.is_empty() {320} else {520}
-    let height:i32=lines*20+6
-    let x=tsf_coord(tmp)
-    let y=tsf_coord(tmp+12)+4
-    if tsf_coord(tmp+4) == tsf_coord(tmp+12) {y=y+20}
-    let info=tmp+24
-    tsf_store(info,40)
-    let monitor=WinTsf.monitor(tmp,2)
-    if monitor != 0 && WinTsf.info(monitor,info) != 0 {
-        if x+width > tsf_coord(info+28) {x=tsf_coord(info+28)-width}
-        if x < tsf_coord(info+20) {x=tsf_coord(info+20)}
-        if y+height > tsf_coord(info+32) {y=tsf_coord(tmp+4)-height-4}
-        if y < tsf_coord(info+24) {y=tsf_coord(info+24)}
+priv fn popup_show(p:u64,h:u64,ctx:u64,ec:u64,tmp:u64,d:Display) needs {WinTsf,std.Unsafe} {
+    tsf_store(tmp+64,0)
+    if tsf_load(p+TSF_BACKGROUND) != 0 || !tsf_location(ctx,ec,tsf_load(p+TSF_ACTIVE),tmp) {
+        popup_dismiss(p)
+        return
     }
-    let _ = WinTsf.place(hwnd,0,x,y,width,height,0x0054)
+    let hwnd=popup_window(p,h,tsf_load(tmp+64),true)
+    if hwnd != 0 {
+        tsf_store(p+TSF_POPUP,2)
+        if !popup_draw(p,hwnd,tmp,d) {popup_dismiss(p)}
+    }
 }
-priv fn tsf_present(p:u64,ctx:u64,ec:u64,tmp:u64,d:Display,consult:bool) needs {WinTsf,std.Unsafe} {
-    tsf_hide(p)
-    let idle=consult && d.typing
-    tsf_store(p+TSF_POLLS,0)
-    let visible=(!d.candidates.is_empty() || consult) && tsf_location(ctx,ec,tsf_load(p+TSF_ACTIVE),tmp)
-    if !idle && !visible {return}
+priv fn popup_refresh(p:u64,ctx:u64,ec:u64,tmp:u64) needs {WinTsf,std.Unsafe} {
+    let e=tsf_load(p+TSF_ELEMENT)
+    if e == 0 || tsf_load(p+TSF_ACTIVE) == 0 {return}
+    if tsf_load(e+UI_SHOW) == 0 {popup_dismiss(p);return}
     let h:u64=0
     if WinTsf.module(6,tsf_anchor,mut h) == 0 {return}
-    if visible && tsf_load(p+TSF_POPUP) == 0 {tsf_destroy(p)}
-    let hwnd=tsf_load(p+TSF_WINDOW)
-    if hwnd == 0 {
-        if !visible && tsf_thread_timer(p,h,80) {return}
-        let name=tsf_units("STATIC")
-        name.push(0)
-        if !visible {
-            hwnd=WinTsf.window(0,name,0,0,0,0,0,0,0xfffffffffffffffd,0,h,0)
-        } else {
-            hwnd=WinTsf.window(0x080000a8,name,0,0x80800080,0,0,0,0,0,0,h,0)
-        }
-        if hwnd == 0 {return}
-        if WinTsf.set_data(hwnd,c"aun.TsfOwner",p) == 0 {
-            let _ = WinTsf.destroy(hwnd)
-            return
-        }
-        tsf_store(p+TSF_WINDOW,hwnd)
-        if visible {tsf_store(p+TSF_POPUP,1)}
-    }
-    if idle {
-        tsf_schedule(p,h,hwnd,80)
-    }
-    if visible {
-        tsf_store(p+TSF_POPUP,2)
-        tsf_candidates(hwnd,tmp,d)
+    let timer=tsf_load(p+TSF_TIMER)
+    popup_show(p,h,ctx,ec,tmp,ui_contents(e))
+    if timer != 0 && tsf_load(p+TSF_TIMER) == 0 && tsf_load(p+TSF_WINDOW) != 0 {
+        tsf_schedule(p,h,tsf_load(p+TSF_WINDOW),80)
     }
 }
-
-test "the popup includes the selected phrase keys and its dictionary senses" {
-    let d=Display {keys:"kouen",focus_keys:"kouen",candidates:["公園","講演"],selected:1,meaning:["大勢の前で話すこと。"]}
-    assert tsf_label(d) == "  kouen\r\n　 1  公園\r\n ▶ 2  講演\r\n  ・大勢の前で話すこと。"
+priv fn tsf_present(p:u64,ctx:u64,ec:u64,tmp:u64,d:Display,consult:bool) needs {WinTsf,std.Unsafe} {
+    tsf_cancel(p,tsf_load(p+TSF_WINDOW))
+    tsf_store(p+TSF_POLLS,0)
+    if !consult && d.candidates.is_empty() {tsf_hide(p);return}
+    let h:u64=0
+    if WinTsf.module(6,tsf_anchor,mut h) == 0 {return}
+    if ui_update(p,h,ctx,d) {
+        popup_show(p,h,ctx,ec,tmp,d)
+    } else {popup_dismiss(p)}
+    if consult && d.typing {
+        if tsf_load(p+TSF_WINDOW) == 0 && tsf_thread_timer(p,h,80) {return}
+        let hwnd=popup_window(p,h,0,false)
+        if hwnd != 0 {tsf_schedule(p,h,hwnd,80)}
+    }
 }
 priv fn tsf_schedule(p:u64,h:u64,hwnd:u64,delay:u32) needs {WinTsf,std.Unsafe} {
     let proc=WinTsf.symbol(h,c"tsf_idle")
@@ -216,5 +202,26 @@ priv fn tsf_again(p:u64) needs {WinTsf,std.Unsafe} {
                 let _ = tsf_request(p,ctx,3,0,0)
             }
         }
+    }
+}
+
+
+@export("tsf_background") pub fn popup_background(obj:u64) -> i32 {
+    provide {std.Unsafe,WinTsf} {
+        let p=tsf_load(obj+8)
+        if tsf_load(p+TSF_THREAD) != WinTsf.thread().to_u64() {return TSF_FAIL}
+        tsf_store(p+TSF_BACKGROUND,1)
+        popup_dismiss(p)
+        0
+    }
+}
+@export("tsf_foreground") pub fn popup_foreground(obj:u64) -> i32 {
+    provide {std.Unsafe,WinTsf} {
+        let p=tsf_load(obj+8)
+        if tsf_load(p+TSF_THREAD) != WinTsf.thread().to_u64() {return TSF_FAIL}
+        tsf_store(p+TSF_BACKGROUND,0)
+        let e=tsf_load(p+TSF_ELEMENT)
+        if e != 0 {ui_refresh(e)}
+        0
     }
 }

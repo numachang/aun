@@ -72,8 +72,9 @@ fn system_proc(
     }
 }
 
-/// 入口のDLL（`aun_entry.dll`）が、同じ値で本体を探す。
-pub const TEXT_SERVICE: GUID = GUID::from_u128(0x3e3c8ae6_dd5d_4203_8d95_453a4c290ea2);
+#[path = "../entry/src/identity.rs"]
+mod identity;
+pub use identity::TEXT_SERVICE;
 const DICTIONARY_FILE: &str = "aun.dict";
 const MEANINGS_FILE: &str = "meanings.tsv";
 const MAX_PATH_UNITS: usize = 32_768;

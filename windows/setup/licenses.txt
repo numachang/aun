@@ -51,3 +51,4 @@
 
 プログラムの部品（DLLとaun_model.exe）
   rust-crates.txt（Rustのライブラリ）、rust-standard-library.html（Rustの標準ライブラリ）
+  Bloodを使う版には、blood-LICENSE、blood-THIRD-PARTY-NOTICES.md、blood-UNICODE-LICENSE.txtも入っています。

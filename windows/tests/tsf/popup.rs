@@ -445,3 +445,57 @@ fn the_window_appears_after_the_service_restarts_behind_another_app() {
         assert!(visible_at().is_some());
     });
 }
+
+#[cfg(all(feature = "blood", target_arch = "x86_64"))]
+pub(crate) fn check_native(app: &App) {
+    let screen = screen(app, true);
+    app.field.owner.position.set(at(200, 100));
+    app.enter("kouen");
+    assert_eq!(shown_keys(app, &screen).as_deref(), Some("kouen"));
+    assert!(app.press(VK_SPACE));
+    unsafe {
+        let list: ITfCandidateListUIElement = element(app, &screen).unwrap();
+        assert!(!list.IsShown().unwrap().as_bool());
+        assert_eq!(list.GetDocumentMgr().unwrap(), app.field.document);
+        assert_eq!(texts(&list)[0], "公園");
+        screen.updates.set(0);
+        assert!(app.press(VK_SPACE));
+        assert_eq!(screen.updates.get(), 1);
+        assert_eq!(list.GetSelection().unwrap(), 1);
+        let mut pages = 0;
+        let mut starts = [u32::MAX; 4];
+        list.GetPageIndex(&mut starts, &mut pages).unwrap();
+        assert_eq!(pages, list.GetCount().unwrap().div_ceil(9));
+        assert_eq!(starts[0], 0);
+        assert!(list.GetString(list.GetCount().unwrap()).is_err());
+    }
+    assert!(app.press(VK_ESCAPE));
+    assert!(app.press(VK_ESCAPE));
+    assert_eq!(screen.element.get(), None);
+
+    screen.draws.set(false);
+    app.enter("kouen");
+    assert!(app.press(VK_SPACE));
+    let list: ITfCandidateListUIElement = element(app, &screen).unwrap();
+    unsafe {
+        assert!(list.IsShown().unwrap().as_bool());
+        let focus: ITfThreadFocusSink = app.service.cast().unwrap();
+        focus.OnKillThreadFocus().unwrap();
+        assert!(!list.IsShown().unwrap().as_bool());
+        focus.OnSetThreadFocus().unwrap();
+        assert!(list.IsShown().unwrap().as_bool());
+        list.Show(false).unwrap();
+        assert!(!list.IsShown().unwrap().as_bool());
+        list.Show(true).unwrap();
+        assert!(list.IsShown().unwrap().as_bool());
+        app.field.move_to(None);
+        app.settle();
+        assert!(!list.IsShown().unwrap().as_bool());
+        app.field.move_to(at(230, 160));
+        app.settle();
+        assert!(list.IsShown().unwrap().as_bool());
+        assert!(app.press(VK_RETURN));
+        assert!(!list.IsShown().unwrap().as_bool());
+        assert_eq!(screen.element.get(), None);
+    }
+}

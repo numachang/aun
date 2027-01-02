@@ -11,7 +11,7 @@ use serde::Serialize;
 
 /// 使う人のフォルダー。ストアアプリなどの制限の強いアプリでは、別の場所を指す。
 pub(crate) fn folder() -> Option<PathBuf> {
-    Some(Path::new(&env::var_os("LOCALAPPDATA")?).join("aun"))
+    Some(Path::new(&env::var_os("LOCALAPPDATA")?).join(crate::settings::FOLDER))
 }
 
 pub fn path() -> Option<PathBuf> {

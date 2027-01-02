@@ -68,7 +68,10 @@ enum Request {
 pub fn pipe_name() -> Result<String> {
     let mut session = 0;
     unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut session)? };
-    Ok(format!(r"\\.\pipe\aun-model-3-{session}"))
+    Ok(format!(
+        r"\\.\pipe\{}-model-3-{session}",
+        crate::settings::FOLDER
+    ))
 }
 
 /// アプリからの問い合わせに、終わるまで答え続ける。同じ名前で動いているものがあれば、エラーを返す。

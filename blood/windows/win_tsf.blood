@@ -4,7 +4,7 @@ namespace aun
 // owning allocation. All interface tables live at the end of that allocation.
 @repr(C) @derive(Copy)
 priv struct TsfId {lo:u64,hi:u64}
-priv const TSF_SELF: TsfId = TsfId { lo:0x4203dd5d3e3c8ae6, hi:0xa20e294c3a45958d }
+priv const TSF_SELF: TsfId = TsfId { lo:0x4c03cdda00c9dd11, hi:0xe9546a2f625f67b1 }
 priv const TSF_UNKNOWN: TsfId = TsfId { lo:0x0000000000000000, hi:0x46000000000000c0 }
 priv const TSF_FACTORY: TsfId = TsfId { lo:0x0000000000000001, hi:0x46000000000000c0 }
 priv const TSF_TIP: TsfId = TsfId { lo:0x11d22021aa80e7f7, hi:0x6eb867b06000e093 }
@@ -26,6 +26,29 @@ priv const TSF_DISABLED: TsfId = TsfId { lo:0x466b195171a5b253, hi:0xf284fa08889
 priv const TSF_EMPTY: TsfId = TsfId { lo:0x41c5804ed7487dbf, hi:0x13ea4efd96ad4d89 }
 
 extern service WinTsf {
+    fn popup_system(key:u32,size:u32,@ptr mut info:[u32],flags:u32) -> i32 = "SystemParametersInfoW"
+    fn popup_color(index:i32) -> u32 = "GetSysColor"
+    fn popup_value(root:u64,@ptr key:[u16],@ptr name:[u16],flags:u32,kind:u64,mut value:u32,mut size:u32) -> i32 = "RegGetValueW"
+    fn popup_metrics(key:u32,size:u32,info:u64,flags:u32,dpi:u32) -> i32 = "SystemParametersInfoForDpi"
+    fn popup_dpi(hwnd:u64) -> u32 = "GetDpiForWindow"
+    fn popup_font(font:u64) -> u64 = "CreateFontIndirectW"
+    fn popup_delete(obj:u64) -> i32 = "DeleteObject"
+    fn popup_brush(color:u32) -> u64 = "CreateSolidBrush"
+    fn popup_fill(dc:u64,@ptr rect:[i32],brush:u64) -> i32 = "FillRect"
+    fn popup_size(dc:u64,@ptr text:[u16],count:i32,@ptr mut size:[i32]) -> i32 = "GetTextExtentPoint32W"
+    fn popup_text_color(dc:u64,color:u32) -> u32 = "SetTextColor"
+    fn popup_draw(dc:u64,@ptr text:[u16],count:i32,@ptr mut rect:[i32],flags:u32) -> i32 = "DrawTextW"
+    fn popup_transparent(dc:u64,mode:i32) -> i32 = "SetBkMode"
+    fn popup_screen(hwnd:u64) -> u64 = "GetDC"
+    fn popup_release(hwnd:u64,dc:u64) -> i32 = "ReleaseDC"
+    fn popup_dc(screen:u64) -> u64 = "CreateCompatibleDC"
+    fn popup_delete_dc(dc:u64) -> i32 = "DeleteDC"
+    fn popup_bitmap(screen:u64,width:i32,height:i32) -> u64 = "CreateCompatibleBitmap"
+    fn popup_select(dc:u64,obj:u64) -> u64 = "SelectObject"
+    fn popup_msg(hwnd:u64,msg:u32,w:u64,l:u64) -> u64 = "SendMessageW"
+    fn popup_notify(event:u32,hwnd:u64,obj:i32,child:i32) = "NotifyWinEvent"
+    fn popup_visible(hwnd:u64) -> i32 = "IsWindowVisible"
+    fn popup_parent(hwnd:u64) -> u64 = "GetParent"
     fn create(cls:TsfId,outer:u64,flags:u32,id:TsfId,mut target:u64) -> i32 = "CoCreateInstance"
     fn bstr(@ptr text:[u16]) -> u64 = "SysAllocString"
     fn window(ex:u32,@ptr class_name:[u16],title:u64,style:u32,x:i32,y:i32,w:i32,h:i32,parent:u64,menu:u64,mod:u64,param:u64) -> u64 = "CreateWindowExW"
@@ -37,7 +60,6 @@ extern service WinTsf {
     fn destroy(hwnd:u64) -> i32 = "DestroyWindow"
     fn place(hwnd:u64,above:u64,x:i32,y:i32,width:i32,height:i32,flags:u32) -> i32 = "SetWindowPos"
     fn show(hwnd:u64,how:i32) -> i32 = "ShowWindow"
-    fn title(hwnd:u64,@ptr text:[u16]) -> i32 = "SetWindowTextW"
     fn caret(point:u64) -> i32 = "GetCaretPos"
     fn focus() -> u64 = "GetFocus"
     fn screen(hwnd:u64,point:u64) -> i32 = "ClientToScreen"

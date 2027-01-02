@@ -52,7 +52,7 @@ priv fn utf8(text: [u16]) -> str needs { Win } {
 priv fn setting(name: str, expected: str) -> bool needs { Win } {
     let value = Vec.filled<u16>(32,0)
     let size: u32 = 64
-    if Win.registry(0xffffffff80000001,utf16("Software\\aun"),utf16(name),2,0,mut value,mut size) != 0 { return false }
+    if Win.registry(0xffffffff80000001,utf16("Software\\aun-blood"),utf16(name),2,0,mut value,mut size) != 0 { return false }
     size >= 2 && utf8(value[..(size/2-1).to_u64()]) == expected
 }
 
@@ -181,7 +181,7 @@ priv fn append(file: str, lines: [u8]) needs { Win } {
     if n == 0 || n >= path.len() { return }
     let out = std.bytes.Bytes.new()
     out.push_str(utf8(path[..n]))
-    out.push_str("\\aun")
+    out.push_str("\\aun-blood")
     let _ = Win.mkdir(utf16(out),0)
     out.push_str(file)
     // GENERIC_READ | FILE_APPEND_DATA, shared for readers and rotation.
@@ -300,7 +300,7 @@ priv fn daemon() needs { Win, std.os.Libc, std.tasks.Tasks } {
     let session: u32 = 0
     if Win.session(Win.pid(),mut session) == 0 { return }
     let name = std.bytes.Bytes.new()
-    name.push_str(r#"\\.\pipe\aun-model-3-"#)
+    name.push_str(r#"\\.\pipe\aun-blood-model-3-"#)
     name.push_i64(session.to_i64())
     let sd = owner_only()
     if sd == 0 { return }

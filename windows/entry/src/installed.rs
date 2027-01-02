@@ -12,7 +12,7 @@ use windows::Win32::System::LibraryLoader::*;
 use windows::Win32::UI::TextServices::ITfTextInputProcessorEx;
 use windows_core::{Error, GUID, HRESULT, HSTRING, IUnknown, Interface, PCWSTR, Result, s};
 
-use crate::register::TEXT_SERVICE;
+use crate::identity::TEXT_SERVICE;
 use crate::service::Versions;
 
 /// 使う版のフォルダー名を書いたファイル。`setup.ps1`が書く。

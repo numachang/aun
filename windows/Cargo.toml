@@ -11,6 +11,7 @@ doctest = false
 [features]
 trace = []
 blood = ["aun/blood"]
+blood-edition = ["blood"]
 
 [dependencies]
 aun = { path = ".." }

@@ -238,7 +238,7 @@ Windows x64で、[辞書とデータ](#辞書とデータ)の手順を済ませ�
 $env:AUN_BLOOD_DIR = (Get-ChildItem target\aun-native-trial\package\aun -Directory -Filter '*-native').FullName
 ```
 
-試すときは `target\aun-native-trial\aun.wsb` を開きます。通常版と登録先が共通なので、ホストでは登録せず、Windowsサンドボックスの中でだけ登録、入力、解除を確かめます。
+試すときは `target\aun-native-trial\aun.wsb` を開きます。Rust版とは登録先が別です。64ビットと32ビットの入口を `blood-edition` 機能付きで作り、Blood版のクラスIDを使います。候補とタスクバーの表示は `native_popup` と `native_mode_button` で確認できます。
 
 AVX-512 VNNI対応のPCでは、次の手順で[推論を高速化した版](../eval/performance.md)も作れます。出力先は `target\aun-vnni-trial` です。`aun_model.exe` だけに `BLOOD_CPU=native` を指定するので、ビルドしたPCと同じ命令を使える環境で試してください。実行時にAVX2版へ切り替わる機能はありません。
 
@@ -265,13 +265,15 @@ cargo run --release --locked --features blood --example compare_blood -- $env:AU
 
 `native_fresh` の `module` 行には、対象DLLが測定開始前と一打目の完了時点で読み込まれていたかが順に出ます。比較時は、試験プログラムが対象DLLを先に読み込んでいないかも確認します。
 
-`native_model` は、同じフォルダーの `aun_model.exe` が標準のsmallで動いているときに限り実行します。登録した通常版とパイプ名が共通なので、専用のゲスト内で実行してください。
+`native_model` は、同じフォルダーの `aun_model.exe` が標準のsmallで動いているときに限り実行します。インストール済みの同じ版とパイプ名が共通なので、専用のゲスト内で実行してください。
 
 `native_timing` は1文ごとに入力サービスを有効化し、`native_continuous` は同じサービスに12文続けて入力します。`AUN_PREVIOUS_DIR` に変更前の64ビットBlood版の版別フォルダーを絶対パスで指定すると、比較対象を子プロセス版から変更前のDLLに切り替えられます。
 
 高速化前の `aun_model.exe` または `aun_score.exe` を保存してあれば、環境変数 `AUN_PREVIOUS_SCORE` にそのフルパスを設定して `compare_blood` を実行すると3版を比較できます。現在のソースで `-Blood` を作り直すと採点だけは新しい実装になります。
 
 #### 変換と採点を別プロセスで動かす比較版
+
+`-Blood` は移植途中の構成を評価するための指定です。Rust版と同じ登録先を使います。製品として両方を入れる場合は `-Native` を使います。
 
 1. リポジトリのルートからPowerShellで試用版を作ります。Bloodのテストが通ると、実行ファイルと再配布用の `vcruntime140.dll` がパッケージに入ります。
 
@@ -306,11 +308,13 @@ cargo test --workspace --target i686-pc-windows-msvc
 
 ### インストーラー
 
-`aun-<版>-setup.exe`を、`target/aun-installer/`に作ります。辞書と小型AIモデルを、先に用意しておきます。PCの設定は変えません。
+[辞書と小型AIモデル](#辞書とデータ)を先に用意します。Blood版には[BloodとLLVM](#blood版を試す)も必要です。次のコマンドで `target/aun-installer/` にRust版の `aun-<版>-setup.exe` とBlood版の `aun-blood-<版>-setup.exe` を作れます。ビルドだけではPCの入力設定は変わりません。
 
 ```powershell
-.\windows\setup\installer.ps1
+.\windows\setup\installer.ps1 -Both
 ```
+
+引数なしでRust版のみ、`-Native` でBlood版のみを作れます。Blood版のインストーラーはAVX2向けです。両方を入れたサンドボックスでは、64ビットと32ビットのTSF試験プログラムをそれぞれ `--ignored installed_pair` で実行します。同じスレッドでRust→Blood→Rustと切り替え、入口から本体を呼べることを確認します。続いて片方だけを削除し、もう一方の入力とモデル設定が残ることを確かめます。
 
 - 作るのには[Inno Setup](https://jrsoftware.org/isinfo.php)を使う。スクリプトが決まった版を`target/`にダウンロードし、中身を照合する。PCには入れない。
 - できたインストーラーに署名はない。ダウンロードして開くと、Windowsが警告を出すことがある。

@@ -44,8 +44,13 @@ try {
     $metadata = Invoke-Checked cargo 'metadata', '--no-deps', '--format-version', '1' | ConvertFrom-Json
     $features = if ($Trace) { '--features', 'aun-windows/trace' } else { @() }
     $build = @('build', '--release', '-p', 'aun-windows', '-p', 'aun-entry') + $features
-    if ($Blood -or $Native) { $build += '--features', 'aun-windows/blood' }
-    if (-not $Native) { Invoke-Checked cargo $build }
+    if ($Native) {
+        Invoke-Checked cargo 'build', '--release', '-p', 'aun-entry', '--features', 'blood-edition'
+        $build += '--features', 'aun-windows/blood-edition,aun-entry/blood-edition'
+    } else {
+        if ($Blood) { $build += '--features', 'aun-windows/blood' }
+        Invoke-Checked cargo $build
+    }
     if ($target32 -notin (Invoke-Checked rustup 'target', 'list', '--installed')) {
         Invoke-Checked rustup 'target', 'add', $target32
     }
@@ -75,9 +80,9 @@ New-Item -ItemType Directory -Force -Path $package, $log | Out-Null
 Get-ChildItem -LiteralPath $package | Remove-Item -Recurse
 New-Item -ItemType Directory -Path $files, $entry | Out-Null
 $release = Join-Path $metadata.target_directory 'release'
+Copy-Item -LiteralPath (Join-Path $release 'aun_entry.dll') -Destination $entry
 if (-not $Native) {
     Copy-Item -LiteralPath (Join-Path $release 'aun_windows.dll'), (Join-Path $release 'aun_model.exe') -Destination $files
-    Copy-Item -LiteralPath (Join-Path $release 'aun_entry.dll') -Destination $entry
 }
 Copy-Item -LiteralPath $dictionaries -Destination $files
 foreach ($name in $models.Keys) {
@@ -90,6 +95,8 @@ Copy-Item -LiteralPath (Join-Path $release32 'aun_entry.dll') -Destination (Join
 if ($Blood -or $Native) {
     & (Join-Path $root 'blood\build.ps1') $files -Native:$Native -Vnni:$Vnni
 }
+$edition = if ($Native) { 'blood.psd1' } else { 'edition.psd1' }
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot $edition) -Destination (Join-Path $package 'edition.psd1')
 foreach ($name in 'setup.ps1', 'trial.ps1', 'trace.ps1', 'fields.ps1', 'fields.html') {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination $package
 }

@@ -94,7 +94,7 @@ priv fn tsf_request(p:u64,ctx:u64,kind:u64,vk:u64,lp:u64) -> bool needs {WinTsf,
     tsf_store(p+TSF_LP,lp)
     tsf_store(p+TSF_EATEN,0)
     tsf_store(p+TSF_HRESULT,0)
-    let flags:u64=if kind == 1 {3} else {7}
+    let flags:u64=if kind == 1 || kind == 4 {3} else {7}
     let hr=WinTsf.four(tsf_slot(ctx,3),ctx,tsf_load(p+TSF_CLIENT),p+32,flags,p+TSF_HRESULT)
     tsf_store(p+TSF_CONTEXT,0)
     hr >= 0 && tsf_load(p+TSF_HRESULT) == 0 && tsf_load(p+TSF_EATEN) != 0
@@ -159,6 +159,7 @@ priv fn tsf_execute(p:u64,ec:u64) -> i32 needs {std.Unsafe,WinTsf,WinHost,std.os
     let tmp=WinTsf.alloc(WinTsf.heap(),8,160)
     if tmp == 0 {return TSF_FAIL}
     defer tsf_free(tmp)
+    if kind == 4 {popup_refresh(p,ctx,ec,tmp);return 0}
     if WinTsf.five(tsf_slot(ctx,5),ctx,ec,4294967295,1,tmp,tmp+16) < 0 || tsf_load(tmp+16) != 1 {return TSF_FAIL}
     let range=tsf_load(tmp)
     if range == 0 {return TSF_FAIL}

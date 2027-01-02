@@ -72,6 +72,45 @@ pub fn run(test: impl FnOnce(&mut App) + Send + 'static) {
 #[cfg(all(feature = "blood", target_arch = "x86_64"))]
 mod native;
 
+#[test]
+#[ignore = "WindowsサンドボックスでRust版とBlood版を両方登録して実行"]
+fn installed_pair() {
+    thread::spawn(|| {
+        enter_desktop();
+        unsafe {
+            CoInitializeEx(None, COINIT_APARTMENTTHREADED).unwrap();
+            let manager: ITfThreadMgr =
+                CoCreateInstance(&CLSID_TF_ThreadMgr, None, CLSCTX_INPROC_SERVER).unwrap();
+            let mut client = 0;
+            manager
+                .cast::<ITfThreadMgrEx>()
+                .unwrap()
+                .ActivateEx(&mut client, TF_TMAE_NOACTIVATETIP)
+                .unwrap();
+            let rust = GUID::from_u128(0x3e3c8ae6_dd5d_4203_8d95_453a4c290ea2);
+            let blood = GUID::from_u128(0x00c9dd11_cdda_4c03_b167_5f622f6a54e9);
+            for id in [rust, blood, rust] {
+                let service: ITfTextInputProcessorEx =
+                    CoCreateInstance(&id, None, CLSCTX_INPROC_SERVER).unwrap();
+                service.ActivateEx(&manager, client, 0).unwrap();
+                let provider: ITfDisplayAttributeProvider = service.cast().unwrap();
+                let mut items = [None, None];
+                let mut count = 0;
+                provider
+                    .EnumDisplayAttributeInfo()
+                    .unwrap()
+                    .Next(&mut items, &mut count)
+                    .unwrap();
+                assert_eq!(count, 2);
+                service.Deactivate().unwrap();
+            }
+            manager.Deactivate().unwrap();
+        }
+    })
+    .join()
+    .unwrap();
+}
+
 #[cfg(feature = "blood")]
 #[test]
 #[ignore = "AUN_BLOOD_DIR に試用版の版別フォルダーが必要"]

@@ -23,7 +23,7 @@ priv fn model_endpoint(dir:str) -> Endpoint needs {WinHost} {
     let id:u32 = 0
     let ok = WinHost.session(WinHost.pid(),mut id)
     let path = std.bytes.Bytes.new()
-    path.push_str(r#"\\.\pipe\aun-model-3-"#)
+    path.push_str(r#"\\.\pipe\aun-blood-model-3-"#)
     path.push_i64(id.to_i64())
     let name = std.sys.utf8_to_utf16_nul(std.text.from_utf8_lossy(path))
     let program = dir.clone()

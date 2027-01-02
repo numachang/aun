@@ -55,6 +55,14 @@ if ($Native) {
     try {
         Get-ChildItem "$PSScriptRoot\core\*.blood" -Exclude main.blood,package.blood | Copy-Item -Destination $source
         Copy-Item "$PSScriptRoot\windows\*.blood" -Destination $source
+        # Bloodのリンク指定は.libを探す。LLVMとMSVCは拡張子にかかわらずリソースを識別する。
+        Push-Location "$PSScriptRoot\..\windows\src\icons"
+        try {
+            & llvm-rc /fo "$source\aunicons.lib" icons.rc
+            if ($LASTEXITCODE) { throw '言語バーのアイコンをコンパイルできません。' }
+        } finally {
+            Pop-Location
+        }
         Build-Blood $source 'aun_windows.dll' '--emit', 'cdylib'
         $imports = & llvm-readobj --coff-imports (Join-Path $folder 'aun_windows.dll')
         if ($LASTEXITCODE -or -not ($imports -match 'Name: kernel32\.dll') -or ($imports -match 'Name: (bcrypt|vcruntime140)\.dll')) {
@@ -64,6 +72,8 @@ if ($Native) {
         $lib = Join-Path $folder 'aun_windows.lib'
         if (Test-Path -LiteralPath $lib) { Remove-Item -LiteralPath $lib }
     } finally {
+        $icons = Join-Path $source 'aunicons.lib'
+        if (Test-Path -LiteralPath $icons) { Remove-Item -LiteralPath $icons }
         Get-ChildItem -LiteralPath $source -File -Filter '*.blood' | Remove-Item
         Remove-Item -LiteralPath $source
     }

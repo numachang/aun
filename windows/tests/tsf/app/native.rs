@@ -9,7 +9,8 @@ fn load(folder: &std::path::Path) -> IClassFactory {
 
 fn load_timed(folder: &std::path::Path) -> (IClassFactory, Instant) {
     let path = folder.join("aun_windows.dll");
-    let clsid = GUID::from_u128(0x3e3c8ae6_dd5d_4203_8d95_453a4c290ea2);
+    let blood = GUID::from_u128(0x00c9dd11_cdda_4c03_b167_5f622f6a54e9);
+    let rust = GUID::from_u128(0x3e3c8ae6_dd5d_4203_8d95_453a4c290ea2);
     type GetClassObject =
         unsafe extern "system" fn(*const GUID, *const GUID, *mut *mut std::ffi::c_void) -> HRESULT;
     // SAFETY: 試験用パッケージの標準COMエントリ。試験中にDLLは解放しない。
@@ -24,9 +25,15 @@ fn load_timed(folder: &std::path::Path) -> (IClassFactory, Instant) {
         let address = GetProcAddress(module, s!("DllGetClassObject")).unwrap();
         let get_class_object: GetClassObject = std::mem::transmute(address);
         let mut factory = std::ptr::null_mut();
-        get_class_object(&clsid, &IClassFactory::IID, &mut factory)
-            .ok()
-            .unwrap();
+        let result = get_class_object(&blood, &IClassFactory::IID, &mut factory);
+        // Rust版と共存対応前のBlood版には従来のクラスIDを使う。
+        if result == CLASS_E_CLASSNOTAVAILABLE {
+            get_class_object(&rust, &IClassFactory::IID, &mut factory)
+                .ok()
+                .unwrap();
+        } else {
+            result.ok().unwrap();
+        }
         (IClassFactory::from_raw(factory), mapped)
     }
 }
@@ -223,6 +230,24 @@ fn native_fresh() {
             (ready - activated).as_micros(),
             ready.as_micros()
         );
+    })
+    .join()
+    .unwrap();
+}
+
+#[test]
+#[ignore = "版別DLLで言語バーの表示と切り替えを確認する"]
+fn native_mode_button() {
+    thread::spawn(|| {
+        enter_desktop();
+        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).unwrap() };
+        let factory = load(&directory());
+        let mut app = editor(&factory);
+        crate::mode::check_mode_icon(&mut app);
+        crate::mode::check_taskbar_updates(&mut app);
+        crate::mode::check_mode_click(&mut app);
+        crate::mode::check_mode_removal(&mut app);
+        app.deactivate();
     })
     .join()
     .unwrap();
@@ -462,6 +487,21 @@ fn measure_input(reactivate: bool) {
         }
         app.field.close();
         unsafe { app.manager.Deactivate().unwrap() };
+    })
+    .join()
+    .unwrap();
+}
+
+#[test]
+#[ignore = "64ビットBlood版の候補ウィンドウとTSFのアプリ描画を確認"]
+fn native_popup() {
+    thread::spawn(|| {
+        enter_desktop();
+        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).unwrap() };
+        let factory = load(&directory());
+        let app = editor(&factory);
+        crate::popup::check_native(&app);
+        app.deactivate();
     })
     .join()
     .unwrap();

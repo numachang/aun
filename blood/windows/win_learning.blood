@@ -9,7 +9,7 @@ priv fn lesson_file() -> str needs {WinHost} {
     }
     if n == 0 || n >= path.len() { return "" }
     let file = std.sys.utf16_slice_to_utf8(path[..n]) catch { std.sys.Utf16Invalid { .. } => { return "" } }
-    file.push("\\aun\\learned.jsonl")
+    file.push("\\aun-blood\\learned.jsonl")
     file
 }
 
