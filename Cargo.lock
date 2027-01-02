@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "aun"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "memmap2",
  "rayon",
@@ -14,7 +14,7 @@ dependencies = [
 
 [[package]]
 name = "aun-entry"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "embed-resource",
  "windows",
@@ -23,7 +23,7 @@ dependencies = [
 
 [[package]]
 name = "aun-tray"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aun-windows",
  "embed-resource",
@@ -34,7 +34,7 @@ dependencies = [
 
 [[package]]
 name = "aun-windows"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aun",
  "embed-resource",
