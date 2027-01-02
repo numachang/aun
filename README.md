@@ -5,7 +5,7 @@
 名前は「阿吽の呼吸」から取りました。
 
 > [!NOTE]
-> Windows向けに **aun Rust** と **aun Blood** の2つの試作版を提供しています。Mac版はまだありません。学習は、直した語をすぐ覚えるところまでです。
+> Windows向けに **aun Rust** と **aun Blood** の2つの版を提供しています。Mac版はまだありません。学習は、直した語をすぐ覚えるところまでです。
 
 ## Windowsで試す
 
@@ -59,7 +59,7 @@ flowchart TD
 - [x] 小型AIモデルの有無で、正解率と速度を比べる
 - [x] 既存のIMEと同じ文例で比べる
 - [ ] Mac版
-- [x] Windows版を試作する（Rust版とBlood版）
+- [x] Windows版（Rust版とBlood版）
 
 ## 開発
 
