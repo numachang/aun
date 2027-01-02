@@ -1,16 +1,21 @@
 //! インストーラーをダウンロードし、中身を確かめてから、管理者の権限で動かす。
 
+use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
+use std::os::windows::ffi::OsStringExt;
 use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::time::SystemTime;
 use std::{env, process};
 
-use windows::Win32::Foundation::{CloseHandle, ERROR_CANCELLED};
+use windows::Win32::Foundation::{CloseHandle, ERROR_CANCELLED, HANDLE};
 use windows::Win32::Security::Cryptography::*;
-use windows::Win32::Storage::FileSystem::FILE_SHARE_READ;
+use windows::Win32::Storage::FileSystem::{
+    FILE_SHARE_READ, GetFinalPathNameByHandleW, VOLUME_NAME_DOS,
+};
 use windows::Win32::System::Threading::{INFINITE, WaitForSingleObject};
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
@@ -28,10 +33,10 @@ pub struct Progress {
 struct Folder(PathBuf);
 
 impl Folder {
-    fn new() -> io::Result<Self> {
+    fn new(parent: &Path) -> io::Result<Self> {
         let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
         let name = format!("{}-{}", process::id(), now.unwrap_or_default().as_nanos());
-        let folder = downloads().join(name);
+        let folder = parent.join(name);
         fs::create_dir_all(&folder)?;
         Ok(Self(folder))
     }
@@ -43,7 +48,7 @@ impl Drop for Folder {
     }
 }
 
-fn downloads() -> PathBuf {
+pub fn downloads() -> PathBuf {
     env::temp_dir().join("aun-update")
 }
 
@@ -61,8 +66,14 @@ pub struct Verified {
 }
 
 impl Verified {
-    pub fn save(from: impl Read, installer: &Installer, progress: &Progress) -> io::Result<Self> {
-        let folder = Folder::new()?;
+    /// `parent`の中に新しいフォルダーを作り、そこに置く。
+    pub fn save(
+        from: impl Read,
+        installer: &Installer,
+        progress: &Progress,
+        parent: &Path,
+    ) -> io::Result<Self> {
+        let folder = Folder::new(parent)?;
         let path = folder.0.join(&installer.name);
         write(from, &path, installer.size, progress)?;
         // 書き込めるように開いたままでは、起動できない。閉じた間に変えられてもよいように、開き直してから確かめる。
@@ -76,8 +87,8 @@ impl Verified {
             ));
         }
         Ok(Self {
+            path: real_path(&locked)?,
             _locked: locked,
-            path,
             _folder: folder,
         })
     }
@@ -112,6 +123,23 @@ impl Verified {
         }
         Ok(())
     }
+}
+
+/// 途中のフォルダーがリンクなら、開いた後に別の場所へ向けられる。リンクをたどり終えた場所を返す。
+/// そこまでのフォルダーは、ファイルを開いている間は動かせない。
+fn real_path(file: &File) -> io::Result<PathBuf> {
+    let file = HANDLE(file.as_raw_handle());
+    let mut units = vec![0; 1 << 15];
+    let length = unsafe { GetFinalPathNameByHandleW(file, &mut units, VOLUME_NAME_DOS) } as usize;
+    if length == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let path = units.get(..length).ok_or(io::ErrorKind::InvalidFilename)?;
+    // `\\?\C:\`の形では、受け取れないプログラムがある。
+    let verbatim: Vec<_> = r"\\?\".encode_utf16().collect();
+    let plain = path.strip_prefix(&verbatim[..]);
+    let plain = plain.filter(|plain| plain.get(1) == Some(&u16::from(b':')));
+    Ok(OsString::from_wide(plain.unwrap_or(path)).into())
 }
 
 fn write(mut from: impl Read, path: &Path, size: u64, progress: &Progress) -> io::Result<()> {
@@ -189,7 +217,7 @@ mod tests {
     #[test]
     fn a_verified_installer_cannot_be_replaced_and_is_removed_afterwards() {
         let progress = Progress::default();
-        let verified = Verified::save(&b"abc"[..], &installer(3), &progress).unwrap();
+        let verified = Verified::save(&b"abc"[..], &installer(3), &progress, &downloads()).unwrap();
         let path = verified.path.clone();
         assert_eq!(fs::read(&path).unwrap(), b"abc");
         assert_eq!(progress.received.load(Relaxed), 3);
@@ -203,9 +231,40 @@ mod tests {
     }
 
     #[test]
+    fn repointing_a_linked_folder_does_not_change_what_is_run() {
+        let base = env::temp_dir().join(format!("aun-tray-linked-{}", process::id()));
+        let [link, real, fake] = ["link", "real", "fake"].map(|name| base.join(name));
+        let point = |to: &Path| {
+            let _ = fs::remove_dir(&link);
+            let mut command = process::Command::new("cmd");
+            let command = command.args(["/c", "mklink", "/J"]).arg(&link).arg(to);
+            assert!(command.output().unwrap().status.success());
+        };
+        fs::create_dir_all(&real).unwrap();
+        point(&real);
+        let (installer, progress) = (installer(3), Progress::default());
+        let verified = Verified::save(&b"abc"[..], &installer, &progress, &link).unwrap();
+        let folder = fs::read_dir(&real).unwrap().next().unwrap().unwrap();
+        let fake = fake.join(folder.file_name());
+        fs::create_dir_all(&fake).unwrap();
+        fs::write(fake.join(&installer.name), "xyz").unwrap();
+        point(fake.parent().unwrap());
+        assert_eq!(fs::read(&verified.path).unwrap(), b"abc");
+        assert!(fs::rename(&real, base.join("moved")).is_err());
+        drop(verified);
+        let _ = fs::remove_dir(&link);
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
     fn files_that_differ_from_the_release_are_refused() {
         for (content, size) in [(&b"abd"[..], 3), (b"ab", 3), (b"abcd", 3)] {
-            let saved = Verified::save(content, &installer(size), &Progress::default());
+            let saved = Verified::save(
+                content,
+                &installer(size),
+                &Progress::default(),
+                &downloads(),
+            );
             assert!(saved.is_err(), "{content:?}");
         }
     }
@@ -215,7 +274,7 @@ mod tests {
         let progress = Progress::default();
         progress.is_cancelled.store(true, Relaxed);
         // 止めなければ、終わらない。
-        let saved = Verified::save(io::repeat(0), &installer(u64::MAX), &progress);
+        let saved = Verified::save(io::repeat(0), &installer(u64::MAX), &progress, &downloads());
         assert!(saved.is_err());
     }
 }

@@ -17,7 +17,7 @@ use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows_core::{HRESULT, HSTRING, PCWSTR, w};
 
-use crate::download::{Progress, Verified, clean};
+use crate::download::{Progress, Verified, clean, downloads};
 use crate::edition::Edition;
 use crate::release::{Installer, Release, Version};
 use crate::{icon_of, web};
@@ -226,7 +226,7 @@ fn fetch(installer: &Installer, progress: &Progress) -> io::Result<Verified> {
     if response.status != 200 {
         return Err(refused(response.status));
     }
-    Verified::save(response, installer, progress)
+    Verified::save(response, installer, progress, &downloads())
 }
 
 struct Download {
