@@ -25,12 +25,24 @@ priv fn reading_ends(parts: Vec<Vec<Kana>>, start: u64, reading: [u8]) -> Vec<u6
 
 priv fn latest_choice(prefs: Vec<Preference>, keys: [u8], start: u64, end: u64, kind: str, reading: str) -> u64 {
     let index = prefs.len()
+    let fallback = prefs.len()
     while index > 0 {
         index = index-1
         let p = prefs[index]
-        if p.kind == kind && p.reading == reading && applies(p,keys,start,end) { return index }
+        if p.kind != kind || p.reading != reading || !applies(p,keys,start,end) { continue }
+        if p.site != "" { return index }
+        if fallback == prefs.len() { fallback = index }
     }
-    prefs.len()
+    fallback
+}
+
+test "a matching site wins over a more recent global spelling" {
+    let prefs: Vec<Preference> = [
+        Preference {kind:"japanese",reading:"こうえん",surface:"講演",site:"after",before:"kyoujuno",discount:10000},
+        Preference {kind:"japanese",reading:"こうえん",surface:"公園",discount:1000}
+    ]
+    assert latest_choice(prefs,"kyoujunokouen",8,13,"japanese","こうえん") == 0
+    assert latest_choice(prefs,"kouen",0,5,"japanese","こうえん") == 1
 }
 
 priv fn favor(keys: [u8], start: u64, prefs: Vec<Preference>, parts: Vec<Vec<Kana>>, mut nodes: Vec<Vec<Word>>) {
