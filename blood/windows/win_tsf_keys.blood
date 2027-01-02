@@ -129,7 +129,7 @@ priv fn tsf_pressed(obj:u64,ctx:u64,vk:u64,lp:u64,eaten:u64,testing:bool) -> i32
     if tsf_load(p+TSF_ACTIVE) == 0 {
         if key.len() != 1 {return 0}
         let c=key.byte(0)
-        if !(letter(c) || digit(c) || has(".,[](){}<>",c)) {return 0}
+        if !(letter(c) || digit(c) || has(".,[](){}<>?!",c)) {return 0}
     }
     let result=tsf_request(p,ctx,if testing {1} else {0},vk,lp)
     tsf_bool(eaten,result)

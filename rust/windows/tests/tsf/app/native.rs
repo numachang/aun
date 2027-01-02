@@ -86,6 +86,12 @@ fn native_document() {
         assert!(app.press_character('3'));
         assert!(app.press(VK_RETURN));
         app.assert_ended("講演");
+        assert!(app.press_character('?'));
+        app.assert_ended("講演？");
+        assert!(!app.press_character('/'));
+        app.field.write("OK");
+        assert!(!app.press_character('?'));
+        app.assert_ended("講演？OK");
         app.deactivate();
     })
     .join()
