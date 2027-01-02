@@ -181,6 +181,14 @@ sh scripts/keystrokes.sh <変更前のフォルダー> <変更後のフォルダ
 
 小型AIモデルの採点、応答時間、メモリ、Windowsの画面と文書への書き込みは比べません。
 
+### Rust版とBlood版を照合する
+
+CIの「Blood版」は、Bloodのソースをビルドしてテストし、Rust版と照合します。公開の文例を1打鍵ずつ打ち、候補、表示、直した語の学習、小型AIモデル（xsmall）の選択が1つでも違えば失敗します。変換や入力の変更は、同じPRで両方の版に入れます。
+
+失敗したときは、違いが出た打鍵と、両版の値がログに出ます。`left`がRust版、`right`がBlood版です。手元で動かす方法は[Blood版を試す](#blood版を試す)にあります。
+
+速さ、標準のモデル（small）、32ビットのアプリ、VNNI向けのビルドは、CIでは確かめません。
+
 ### 辞書とデータ
 
 辞書は配布元から取得し、リポジトリには入れません。日本語は[Mozc](https://github.com/google/mozc/tree/master/src/data/dictionary_oss)、英語は[SCOWL](https://github.com/en-wl/wordlist)のデータです。SCOWLにない技術用語や製品名は、[`src/technical-words.txt`](../src/technical-words.txt)に1行に1つ、正しい大文字と小文字で足し、`aun prepare`で辞書を作り直します。ふつうの英単語でもある名前には、`Slack?`のように`?`を付けます。付けると、打ったとおりの綴りを先に出します。
