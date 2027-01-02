@@ -2379,6 +2379,8 @@ mod tests {
         assert_eq!(completions("recieve"), ["receive"]);
         assert_eq!(completions("snowflke")[0], "Snowflake");
         assert_eq!(completions("aesteti")[0], "aesthetic");
+        assert_eq!(completions("aesthaticcs")[0], "aesthetics");
+        assert_eq!(completions("aaxthetics"), [""; 0]);
     }
 
     #[test]

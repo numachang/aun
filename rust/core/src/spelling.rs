@@ -1,8 +1,9 @@
 //! 書きかけか打ち間違いの綴りから、打とうとした英単語を探す。
 
 use std::collections::BTreeSet;
+use std::ops::Range;
 
-use crate::dictionary::English;
+use crate::dictionary::{English, Spelling};
 use crate::romaji::read;
 
 /// これより短い綴りには、合う語が多すぎる。
@@ -10,6 +11,9 @@ pub(crate) const MIN_LEN: usize = 4;
 pub(crate) const MAX_LEN: usize = 20;
 const MIN_TYPO_LEN: usize = 6;
 const MIN_TWO_TYPOS_LEN: usize = 8;
+/// 語の始めのこの字数までは、違いを1つまでにする。2つまで許すと、調べる語が多すぎる。
+const CAREFUL_LEN: usize = 4;
+const FAR: u8 = 100;
 /// 語の後に続く「で」や「を」の打鍵の、最も長いもの。
 const MAX_PARTICLE_LEN: usize = 3;
 
@@ -28,17 +32,8 @@ pub(crate) fn find(english: English<'_>, typed: &str, allows_typos: bool) -> Vec
         .map(|entry| (0, false, entry))
         .collect();
     if found.is_empty() && allows_typos && !is_followed_by_kana(english, typed) {
-        let typo = Typo::new(typed_lower.as_bytes());
-        found = (english.starting_with(""))
-            .filter_map(|entry| {
-                let is_name = entry.typed.first()?.is_ascii_uppercase();
-                if is_name && !is_capitalized {
-                    return None;
-                }
-                let (distance, is_unfinished) = typo.compare(entry.typed)?;
-                Some((distance, is_unfinished, entry))
-            })
-            .collect();
+        found = Typos::find(english, typed_lower.as_bytes(), is_capitalized);
+        found.retain(|(.., entry)| is_word(entry.typed));
     }
     found.sort_by_key(|(distance, is_unfinished, entry)| {
         let typed = entry.typed;
@@ -97,64 +92,127 @@ fn in_case_of(typed: &str, surface: &str) -> String {
     }
 }
 
-struct Typo<'a> {
+/// 違いの数。`i`番目は、打った綴りの始めの`i`字と、語の始めとの違い。
+type Row = [u8; MAX_LEN + 1];
+
+/// 綴りの順に並んだ語を、始まりの同じ語ごとにたどる。始まりが違いすぎる語は、まとめて飛ばす。
+struct Typos<'a> {
+    english: English<'a>,
     typed: &'a [u8],
-    letters: u32,
-    max: usize,
+    max: u8,
+    /// 違いの数と、書きかけの語か。同じ語が2度入ることがある。
+    found: Vec<(u8, bool, Spelling<'a>)>,
 }
 
-impl<'a> Typo<'a> {
-    fn new(typed: &'a [u8]) -> Self {
-        Self {
+impl<'a> Typos<'a> {
+    fn find(
+        english: English<'a>,
+        typed: &'a [u8],
+        finds_names: bool,
+    ) -> Vec<(u8, bool, Spelling<'a>)> {
+        let max = match typed.len() {
+            ..MIN_TYPO_LEN => return Vec::new(),
+            MIN_TYPO_LEN..MIN_TWO_TYPOS_LEN => 1,
+            _ => 2,
+        };
+        let found = Vec::new();
+        let mut typos = Self {
+            english,
             typed,
-            letters: letters(typed),
-            max: match typed.len() {
-                ..MIN_TYPO_LEN => 0,
-                MIN_TYPO_LEN..MIN_TWO_TYPOS_LEN => 1,
-                _ => 2,
-            },
+            max,
+            found,
+        };
+        let all = 0..english.len();
+        let names = english.end_of(all.clone(), |word| word < b"a".as_slice());
+        let words = if finds_names { all } else { names..all.end };
+        let row = std::array::from_fn(|at| at as u8);
+        typos.walk(words, 0, [&row, &row], false);
+        typos.found
+    }
+
+    /// `words`は、始めの`len`字が同じ語。`rows`は、1字前までとの違いと、`len`字との違い。
+    /// 1つの違いは、抜けた字、余分な字、別の字、隣と入れ替わった字のどれか。
+    fn walk(&mut self, mut words: Range<usize>, len: usize, rows: [&Row; 2], is_unfinished: bool) {
+        let [before, row] = rows;
+        let distance = row[self.typed.len()];
+        let starts_unfinished = distance == 1 && !is_unfinished;
+        if starts_unfinished {
+            let unfinished = words.clone().map(|at| (1, true, self.english.at(at)));
+            self.found.extend(unfinished);
+        }
+        if self.english.at(words.start).typed.len() == len {
+            if distance <= self.max {
+                let word = self.english.at(words.start);
+                self.found.push((distance, false, word));
+            }
+            words.start += 1;
+        }
+        if words.is_empty() {
+            return;
+        }
+        let max = if len < CAREFUL_LEN { 1 } else { self.max };
+        let previous = (len.checked_sub(1)).map(|at| self.english.at(words.start).typed[at]);
+        let letters = self.next_letters(max, previous, rows);
+        while !words.is_empty() {
+            let letter = self.english.at(words.start).typed[len];
+            if letters & bit(letter) == 0 {
+                let Some(next) = (letter..=b'z').find(|&next| letters & bit(next) != 0) else {
+                    return;
+                };
+                words.start = (self.english).end_of(words.clone(), |word| word[len] < next);
+                continue;
+            }
+            let end = (self.english).end_of(words.clone(), |word| word[len] <= letter);
+            let next = self.next_row(len + 1, letter, previous, [before, row]);
+            if next.iter().any(|&distance| distance <= max) {
+                let is_unfinished = is_unfinished || starts_unfinished;
+                self.walk(words.start..end, len + 1, [row, &next], is_unfinished);
+            }
+            words.start = end;
         }
     }
 
-    /// 違いの数と、書きかけの語か。1つの違いは、抜けた字、余分な字、別の字、隣と入れ替わった字のどれか。
-    fn compare(&self, word: &[u8]) -> Option<(usize, bool)> {
-        let Self { typed, max, .. } = *self;
-        if max == 0 || word.len() + max < typed.len() {
-            return None;
+    /// 次に続いても、違いが`max`を超えない字。
+    fn next_letters(&self, max: u8, previous: Option<u8>, [before, row]: [&Row; 2]) -> u32 {
+        if row.iter().any(|&distance| distance < max) {
+            return u32::MAX;
         }
-        let near = &word[..word.len().min(typed.len() + max)];
-        let is_far = (self.letters & !letters(near)).count_ones() as usize > max;
-        if is_far || !is_word(word) {
-            return None;
-        }
-        // `rows[i][j]`は、`typed`の始めのi字と、語の始めのj字の違い。
-        let mut rows = [[0; MAX_LEN + 3]; MAX_LEN + 1];
-        rows[0] = std::array::from_fn(|at| at);
-        for (i, &key) in typed.iter().enumerate() {
-            rows[i + 1][0] = i + 1;
-            for (j, letter) in near.iter().map(u8::to_ascii_lowercase).enumerate() {
-                let mut least = (rows[i][j] + usize::from(key != letter))
-                    .min(rows[i][j + 1] + 1)
-                    .min(rows[i + 1][j] + 1);
-                if i > 0
-                    && j > 0
-                    && key == near[j - 1].to_ascii_lowercase()
-                    && typed[i - 1] == letter
-                {
-                    least = least.min(rows[i - 1][j - 1] + 1);
-                }
-                rows[i + 1][j + 1] = least;
+        let is_swapped = |at: usize| {
+            before[at] < max
+                && previous.is_some_and(|previous| {
+                    self.typed.get(at + 1) == Some(&previous.to_ascii_lowercase())
+                })
+        };
+        (self.typed.iter().enumerate())
+            .filter(|&(at, _)| row[at] == max || is_swapped(at))
+            .fold(0, |letters, (_, &letter)| letters | bit(letter))
+    }
+
+    fn next_row(&self, len: usize, letter: u8, previous: Option<u8>, rows: [&Row; 2]) -> Row {
+        let [before, row] = rows;
+        let is = |at: usize, letter: u8| self.typed[at] == letter.to_ascii_lowercase();
+        let mut next = [FAR; MAX_LEN + 1];
+        // 長さが`max`より違えば、違いも`max`より多い。
+        let max = usize::from(self.max);
+        for at in len.saturating_sub(max)..=self.typed.len().min(len + max) {
+            if at == 0 {
+                next[0] = len as u8;
+                continue;
             }
+            let mut least = (row[at - 1] + u8::from(!is(at - 1, letter)))
+                .min(row[at] + 1)
+                .min(next[at - 1] + 1);
+            if at > 1 && is(at - 2, letter) && previous.is_some_and(|previous| is(at - 1, previous))
+            {
+                least = least.min(before[at - 2] + 1);
+            }
+            next[at] = least;
         }
-        let last = &rows[typed.len()][..=near.len()];
-        if near.len() == word.len() && last[near.len()] <= max {
-            return Some((last[near.len()], false));
-        }
-        last.contains(&1).then_some((1, true))
+        next
     }
 }
 
-/// 使われている英字を、1ビットずつで表す。
-fn letters(word: &[u8]) -> u32 {
-    (word.iter()).fold(0, |letters, byte| letters | 1 << (byte & 31))
+/// 英字を1ビットで表す。大文字と小文字は同じにする。
+fn bit(letter: u8) -> u32 {
+    1 << (letter & 31)
 }

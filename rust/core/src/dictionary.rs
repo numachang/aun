@@ -440,22 +440,34 @@ impl<'a> English<'a> {
         longest(text).max(longest(&text.to_ascii_lowercase()))
     }
 
+    pub(crate) fn len(self) -> usize {
+        self.words.len()
+    }
+
+    /// 打ち方の順で`at`番目の語。大文字は小文字より前に並ぶ。
+    pub(crate) fn at(self, at: usize) -> Spelling<'a> {
+        let record = &self.words[at];
+        let surface = if record[11] != 0 { 6 } else { 0 };
+        Spelling {
+            typed: format::string_at(self.strings, record, 0),
+            level: record[5],
+            surface: format::string_at(self.strings, record, surface),
+        }
+    }
+
+    /// `words`のうち、打ち方が`is_before`に合う、前のほうの語の終わり。
+    pub(crate) fn end_of(self, words: Range<usize>, is_before: impl Fn(&[u8]) -> bool) -> usize {
+        let start = words.start;
+        let typed = |record: &[u8; ENGLISH_LEN]| format::string_at(self.strings, record, 0);
+        start + self.words[words].partition_point(|record| is_before(typed(record)))
+    }
+
     /// 打ち方が`prefix`で始まる語。大文字と小文字は区別する。
     pub(crate) fn starting_with(self, prefix: &str) -> impl Iterator<Item = Spelling<'a>> {
-        let typed = move |record: &[u8; ENGLISH_LEN]| format::string_at(self.strings, record, 0);
-        let start = (self.words).partition_point(|record| typed(record) < prefix.as_bytes());
-        let after = self.words[start..].iter();
-        after
-            .take_while(move |&record| typed(record).starts_with(prefix.as_bytes()))
-            .map(move |record| Spelling {
-                typed: typed(record),
-                level: record[5],
-                surface: format::string_at(
-                    self.strings,
-                    record,
-                    if record[11] != 0 { 6 } else { 0 },
-                ),
-            })
+        let prefix = prefix.as_bytes();
+        let start = self.end_of(0..self.len(), |typed| typed < prefix);
+        let end = self.end_of(start..self.len(), |typed| typed.starts_with(prefix));
+        (start..end).map(move |at| self.at(at))
     }
 
     pub(crate) fn level(&self, word: &str) -> Option<u8> {

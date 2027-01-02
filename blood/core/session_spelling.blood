@@ -42,46 +42,99 @@ priv fn spelling_then_kana(d: [u8], dict: Dict, typed: str) -> bool {
 
 priv fn spelling_lower(c: u8) -> u8 { if upper(c) { c+32 } else { c } }
 
-priv fn spelling_letters(word: [u8]) -> u32 {
+priv fn spelling_bit(letter: u8) -> u32 { 1u32 << (letter&31).to_u32() }
+
+// The end of the words whose letter at `at` comes before `letter`, or equals it.
+priv fn spelling_end(d: [u8], dict: Dict, from: u64, end: u64, at: u64, letter: u8, equal: bool) -> u64 {
+    let lo = from
+    let hi = end
+    while lo < hi {
+        let mid = (lo+hi)/2
+        let c = field(d,dict,dict.en+mid*12)[at]
+        if c < letter || (equal && c == letter) { lo = mid+1 } else { hi = mid }
+    }
+    lo
+}
+
+// rows[len*21+i] is the distance between the first i typed letters and the
+// first len letters of a word. Missing, extra, wrong and swapped letters each
+// count as one. Lengths that differ by more than `most` are too far.
+priv fn spelling_row(typed: [u8], most: u64, len: u64, letter: u8, previous: u8, mut rows: Vec<u64>) -> u64 {
+    let c = spelling_lower(letter)
+    let p = spelling_lower(previous)
+    let least: u64 = 100
+    for i in 0..21 { rows[len*21+i] = 100 }
+    for i in 0..typed.len()+1 {
+        if i+most < len || i > len+most { continue }
+        let n = len
+        if i > 0 {
+            n = rows[(len-1)*21+i-1]+(if typed[i-1] == c { 0 } else { 1 })
+            n = std.num.min(n,std.num.min(rows[(len-1)*21+i],rows[len*21+i-1])+1)
+            if i > 1 && len > 1 && typed[i-2] == c && typed[i-1] == p {
+                n = std.num.min(n,rows[(len-2)*21+i-2]+1)
+            }
+        }
+        rows[len*21+i] = n
+        least = std.num.min(least,n)
+    }
+    least
+}
+
+// The letters that can follow without exceeding `most`.
+priv fn spelling_next(typed: [u8], most: u64, len: u64, previous: u8, rows: Vec<u64>) -> u32 {
     let bits: u32 = 0
-    for c in word { bits = bits | (1u32 << (c&31).to_u32()) }
+    for i in 0..typed.len()+1 {
+        if rows[len*21+i] < most { return 0xffffffff }
+        if i == typed.len() { break }
+        let swapped = len > 0 && i+1 < typed.len() && rows[(len-1)*21+i] < most &&
+            typed[i+1] == spelling_lower(previous)
+        if rows[len*21+i] == most || swapped { bits = bits | spelling_bit(typed[i]) }
+    }
     bits
 }
 
-priv fn spelling_bits(bits: u32) -> u64 {
-    let n: u64 = 0
-    let left = bits
-    while left != 0 { left = left & (left-1); n = n+1 }
-    n
+// The words are sorted, so skip every word whose beginning is already too far.
+// Words from..end share their first len letters. Allowing two typos among the
+// first four letters would leave too many words to visit.
+priv fn spelling_walk(d: [u8], dict: Dict, typed: [u8], most: u64, from: u64, end: u64, len: u64,
+                      unfinished: bool, mut rows: Vec<u64>, mut all: Vec<Spelling>) {
+    let distance = rows[len*21+typed.len()]
+    let starts = distance == 1 && !unfinished
+    if starts { for i in from..end { spelling_add(d,dict,dict.en+i*12,101,mut all) } }
+    let at = from
+    if field(d,dict,dict.en+at*12).len() == len {
+        if distance <= most { spelling_add(d,dict,dict.en+at*12,distance,mut all) }
+        at = at+1
+    }
+    if at >= end { return }
+    let limit: u64 = if len < 4 { 1 } else { most }
+    let previous: u8 = if len == 0 { 0 } else { field(d,dict,dict.en+at*12)[len-1] }
+    let bits = spelling_next(typed,limit,len,previous,rows)
+    while at < end {
+        let letter = field(d,dict,dict.en+at*12)[len]
+        if bits & spelling_bit(letter) == 0 {
+            let next = letter
+            while next <= 'z' && bits & spelling_bit(next) == 0 { next = next+1 }
+            if next > 'z' { return }
+            at = spelling_end(d,dict,at,end,len,next,false)
+            continue
+        }
+        let last = spelling_end(d,dict,at,end,len,letter,true)
+        if spelling_row(typed,most,len+1,letter,previous,mut rows) <= limit {
+            spelling_walk(d,dict,typed,most,at,last,len+1,unfinished || starts,mut rows,mut all)
+        }
+        at = last
+    }
 }
 
-// Missing, extra, wrong and swapped letters each count as one. The result is
-// the distance, plus 100 when only the beginning of the word matches.
-priv fn spelling_distance(typed: [u8], letters: u32, most: u64, word: [u8]) -> u64 {
-    let none: u64 = 1000
-    if word.len()+most < typed.len() { return none }
-    let width = std.num.min(word.len(),typed.len()+most)
-    let near = word[..width]
-    if spelling_bits(letters & (spelling_letters(near) ^ 0xffffffff)) > most { return none }
-    for c in word { if !letter(c) { return none } }
-    let rows: [u64;483] = [0;483]
-    for j in 0..width+1 { rows[j] = j }
-    for i in 0..typed.len() {
-        rows[(i+1)*23] = i+1
-        for j in 0..width {
-            let c = spelling_lower(near[j])
-            let least = rows[i*23+j]+(if typed[i] == c { 0 } else { 1 })
-            least = std.num.min(least,std.num.min(rows[i*23+j+1],rows[(i+1)*23+j])+1)
-            if i > 0 && j > 0 && typed[i] == spelling_lower(near[j-1]) && typed[i-1] == c {
-                least = std.num.min(least,rows[(i-1)*23+j-1]+1)
-            }
-            rows[(i+1)*23+j+1] = least
-        }
-    }
-    let last = typed.len()*23
-    if width == word.len() && rows[last+width] <= most { return rows[last+width] }
-    for j in 0..width+1 { if rows[last+j] == 1 { return 101 } }
-    none
+priv fn spelling_typos(d: [u8], dict: Dict, typed: [u8], names: bool, mut all: Vec<Spelling>) {
+    if typed.len() < 6 { return }
+    let most: u64 = if typed.len() < 8 { 1 } else { 2 }
+    let rows = Vec.filled<u64>(24*21,100)
+    for i in 0..21 { rows[i] = i }
+    // Capitalized names come before every lowercase word.
+    let first = if names { 0 } else { spelling_end(d,dict,0,dict.n_en,0,'a',false) }
+    if first < dict.n_en { spelling_walk(d,dict,typed,most,first,dict.n_en,0,false,mut rows,mut all) }
 }
 
 priv fn spelling_case(typed: str, surface: str) -> str {
@@ -106,6 +159,7 @@ priv fn spelling_before(a: Spelling, b: Spelling) -> bool {
 }
 
 priv fn spelling_add(d: [u8], dict: Dict, p: u64, distance: u64, mut all: Vec<Spelling>) {
+    for c in field(d,dict,p) { if !letter(c) { return } }
     let surface = if d[p+11] != 0 { field(d,dict,p+6) } else { field(d,dict,p) }
     let item = Spelling {distance: distance%100, unfinished: distance >= 100, level: d[p+5],
         typed: std.text.from_utf8_lossy(field(d,dict,p)), surface: std.text.from_utf8_lossy(surface)}
@@ -123,8 +177,7 @@ priv fn spelling_prefix(d: [u8], dict: Dict, prefix: str, mut all: Vec<Spelling>
         let p = dict.en+i*12
         let word = field(d,dict,p)
         if !std.bytes.starts_with(word,prefix) { break }
-        let plain = for c in word { if !letter(c) { break false } } else { true }
-        if plain { spelling_add(d,dict,p,0,mut all) }
+        spelling_add(d,dict,p,0,mut all)
     }
 }
 
@@ -139,16 +192,8 @@ priv fn spellings(d: [u8], prefs: Vec<Preference>, typed: str, typos: bool) -> V
         name.push(lower[1..])
         spelling_prefix(d,dict,name,mut found)
     }
-    if found.is_empty() && typos && lower.len() >= 6 && !spelling_then_kana(d,dict,typed) {
-        let most: u64 = if lower.len() < 8 { 1 } else { 2 }
-        let bits = spelling_letters(lower)
-        for i in 0..dict.n_en {
-            let p = dict.en+i*12
-            let word = field(d,dict,p)
-            if word.len() == 0 || (upper(word[0]) && !capital) { continue }
-            let distance = spelling_distance(lower,bits,most,word)
-            if distance < 1000 { spelling_add(d,dict,p,distance,mut found) }
-        }
+    if found.is_empty() && typos && !spelling_then_kana(d,dict,typed) {
+        spelling_typos(d,dict,lower,capital,mut found)
     }
     let chosen = ""
     for p in prefs { if p.kind == "spelling" && p.reading == typed { chosen = p.surface.clone() } }
@@ -237,12 +282,16 @@ priv fn respelled(typed: str, surface: str) -> bool {
 }
 
 test "one typo is a missing, extra, wrong or swapped letter" {
-    for typed in ["aestetics","aestheticcs","aesthatics","aesthteics"] {
-        assert spelling_distance(typed,spelling_letters(typed),2,"aesthetics") == 1
+    let word = "aesthetics"
+    for typed in ["aestetics","aestheticcs","aesthatics","aesthteics","easthetics"] {
+        let rows = Vec.filled<u64>(24*21,100)
+        for i in 0..21 { rows[i] = i }
+        for i in 0..word.len() {
+            let previous: u8 = if i == 0 { 0 } else { word.byte(i-1) }
+            let _ = spelling_row(typed,2,i+1,word.byte(i),previous,mut rows)
+        }
+        assert rows[word.len()*21+typed.len()] == 1
     }
-    assert spelling_distance("recieve",spelling_letters("recieve"),1,"receive") == 1
-    assert spelling_distance("aesteti",spelling_letters("aesteti"),1,"aesthetics") == 101
-    assert spelling_distance("aestetics",spelling_letters("aestetics"),2,"statistics") == 1000
 }
 
 test "particles in progress are not misspellings" {
