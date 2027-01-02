@@ -56,7 +56,8 @@ priv fn apply_lesson(mut prefs:Vec<Preference>, lesson:Lesson) {
         }
         if std.text.char_count(w.reading) > 1 { remember(mut prefs,w,"","","") }
         for site in change.sites {
-            if !site.after.is_empty() { remember(mut prefs,w,"after",site.after,"") }
+            if !site.after_text.is_empty() { remember(mut prefs,w,"after_text",site.after_text,"") }
+            else if !site.after.is_empty() { remember(mut prefs,w,"after",site.after,"") }
             else if !site.before.is_empty() { remember(mut prefs,w,"before","",site.before) }
             else if site.between.len() == 2 { remember(mut prefs,w,"between",site.between[0],site.between[1]) }
         }

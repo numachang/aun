@@ -5,6 +5,7 @@ pub struct LessonWord { kind: str, reading: str, surface: str }
 
 @derive(std.Json)
 pub struct LessonSite {
+    @std.Json(omit_empty) after_text: str = ""
     @std.Json(omit_empty) after: str = ""
     @std.Json(omit_empty) before: str = ""
     @std.Json(omit_empty) between: Vec<str> = []
@@ -53,7 +54,7 @@ priv fn lesson_content(word: Segment) -> bool {
 }
 
 // Preserve the closest content word and intervening particles on either side.
-priv fn lesson_sites(words: Vec<Segment>, first: u64, last: u64) -> Vec<LessonSite> {
+priv fn lesson_sites(context: str, words: Vec<Segment>, first: u64, last: u64) -> Vec<LessonSite> {
     let sites = Vec.new<LessonSite>()
     let left = first
     while left > 0 && !lesson_content(words[left-1]) { left = left-1 }
@@ -65,8 +66,13 @@ priv fn lesson_sites(words: Vec<Segment>, first: u64, last: u64) -> Vec<LessonSi
     let end = if right == words.len() { right } else { right+1 }
     for i in start..first { before.push(words[i].keys) }
     for i in last..end { after.push(words[i].keys) }
+    let text = context.clone()
+    for i in 0..first { text.push(words[i].surface) }
+    let place = word_before(text)
+    let placed = !place.is_empty()
+    if placed { sites.push(LessonSite {after_text: place}) }
     if left == 0 && right == words.len() {
-        if before.len()+after.len() <= 24 { sites.push(LessonSite {between: [before, after]}) }
+        if !placed && before.len()+after.len() <= 24 { sites.push(LessonSite {between: [before, after]}) }
     } else {
         if left > 0 && before.len() <= 24 { sites.push(LessonSite {after: before}) }
         if right < words.len() && after.len() <= 24 { sites.push(LessonSite {before: after}) }
@@ -91,7 +97,7 @@ priv fn forget_replaced(mut lessons: Vec<Lesson>, prefs: Vec<Preference>, old: V
     }
 }
 
-priv fn session_lessons(d: [u8], prefs: Vec<Preference>, words: Vec<Segment>,
+priv fn session_lessons(d: [u8], context: str, prefs: Vec<Preference>, words: Vec<Segment>,
                         old: Vec<Segment>, fixed: Vec<Fixed>) -> Vec<Lesson> {
     let lessons = Vec.new<Lesson>()
     let offsets: Vec<u64> = [0]
@@ -137,7 +143,7 @@ priv fn session_lessons(d: [u8], prefs: Vec<Preference>, words: Vec<Segment>,
         } else { true }
         if !uniform || !learnable(word) { continue }
         forget_replaced(mut lessons, prefs, old, offsets[first], offsets[last], word)
-        let sites = lesson_sites(words, first, last)
+        let sites = lesson_sites(context, words, first, last)
         lessons.push(Lesson {learn: .Some(LessonChange {word, sites})})
     }
     lessons
@@ -151,6 +157,6 @@ test "choosing an English name replaces learned kana and ignores unchanged parti
     let prefs: Vec<Preference> = [Preference {kind: "japanese", reading: "まけ", surface: "負け", discount: 1000}]
     let original: Vec<Segment> = [before.clone(), old, de.clone(), after.clone()]
     let changed: Vec<Segment> = [before, session_english("make", "Make"), de, after]
-    let lessons = session_lessons("", prefs, changed, original, [Fixed {start: 4, end: 10, words: []}])
-    assert std.json.encode(lessons) == r#"[{"forget":{"kind":"japanese","reading":"まけ","surface":"負け"}},{"learn":{"word":{"kind":"english","reading":"make","surface":"Make"},"sites":[{"after":"kyou"},{"before":"deasobu"}]}}]"#
+    let lessons = session_lessons("", "", prefs, changed, original, [Fixed {start: 4, end: 10, words: []}])
+    assert std.json.encode(lessons) == r#"[{"forget":{"kind":"japanese","reading":"まけ","surface":"負け"}},{"learn":{"word":{"kind":"english","reading":"make","surface":"Make"},"sites":[{"after_text":"今日"},{"after":"kyou"},{"before":"deasobu"}]}}]"#
 }

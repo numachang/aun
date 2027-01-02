@@ -187,25 +187,46 @@ fn choose_last(engines: [&Converter; 2]) {
 fn learn(engines: [&Converter; 2]) {
     let mut composers = [Composer::default(), Composer::default()];
     let mut changes = 0;
-    for keys in ["kouen", "kouen", "kyounokouen", "ame", "ame"] {
+    let cases = [
+        ("", "kouen"),
+        ("", "kouen"),
+        ("", "kyounokouen"),
+        ("", "ame"),
+        ("", "ame"),
+        ("昼食に", "hashi"),
+        ("公園に", "hashi"),
+        ("食べた。昼食に、", "hashiwotukau"),
+        ("文の終わり。", "hashi"),
+        ("口座の1234に", "hashi"),
+        ("", "chuushokunihashi"),
+        ("", "kouennihashiwokakeru"),
+        ("gitの", "henkougo"),
+        ("変更", "go"),
+        ("箸を", "toru"),
+        ("写真を", "toru"),
+        ("", "chuushokunihashiwotoru"),
+        ("次はgitで", "kanri"),
+        ("新しいサーバーの", "kousei"),
+    ];
+    for (context, keys) in cases {
         for k in keys
             .chars()
             .map(key)
             .chain([Key::Down, Key::Down, Key::Enter, Key::Enter])
         {
             let response =
-                [0, 1].map(|i| composers[i].press(engines[i], || Some(String::new()), k));
-            assert_eq!(composers[0].view(), composers[1].view(), "{keys}");
+                [0, 1].map(|i| composers[i].press(engines[i], || Some(context.to_owned()), k));
+            assert_eq!(composers[0].view(), composers[1].view(), "{context}{keys}");
             assert_eq!(response[0], response[1]);
             changes += response[0].lessons.len();
             for (engine, r) in engines.iter().zip(response) {
                 engine.learn(r.lessons);
             }
         }
-        assert_eq!(
-            engines[0].candidates("", keys),
-            engines[1].candidates("", keys)
-        );
+        for (context, keys) in cases {
+            let [rust, blood] = engines.map(|engine| engine.candidates(context, keys));
+            assert_eq!(rust, blood, "{context}{keys}");
+        }
     }
     assert!(changes > 0 && engines[1].blood_active());
     println!("verified {changes} lessons");
