@@ -32,8 +32,8 @@
   https://github.com/WorksApplications/chiVe
   chive.txt（Apache License 2.0）
 
-候補の意味（meanings.tsv）
-  次の2つから語を選び、長い意味を短くしたものです。
+候補の意味、英訳、絵文字（meanings.tsv）
+  次の4つから語を選び、長い意味を短くしたものです。
   - ウィクショナリー日本語版の執筆者による記事を、kaikki.orgが取り出したデータ
     https://ja.wiktionary.org/
     https://kaikki.org/jawiktionary/
@@ -42,6 +42,14 @@
   - Japanese usage dictionary
     https://github.com/hiroyuki-komatsu/japanese-usage-dictionary
     usage-dictionary.txt（BSD 2-Clause）
+  - Electronic Dictionary Research and Development Group（EDRDG）のJMdictを、jmdict-simplifiedがJSONに変えたもの
+    https://www.edrdg.org/wiki/index.php/JMdict-EDICT_Dictionary_Project
+    https://www.edrdg.org/edrdg/licence.html
+    https://github.com/scriptin/jmdict-simplified
+    CC BY-SA 4.0（https://creativecommons.org/licenses/by-sa/4.0/）
+    ここから作った英訳は、同じCC BY-SA 4.0で使えます。
+  - Mozcの絵文字の一覧
+    mozc.txt（BSD 3-Clause）
 
 小型AIモデル（model.ggufとmodel-small.gguf）
   Miwa-Keitaのzenz-v3.1-xsmallとzenz-v3.1-smallを、変えずに入れたものです。

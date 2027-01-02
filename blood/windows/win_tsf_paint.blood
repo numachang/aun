@@ -154,7 +154,12 @@ priv fn popup_draw(p:u64,hwnd:u64,tmp:u64,d:Display) -> bool needs {WinTsf,std.U
     let end=if n < first+9 {n} else {first+9}
     let keys=popup_keys(d)
     let indent=popup_scale(26,dpi)+popup_width(dc,"0")
+    let note_gap=popup_scale(24,dpi)
     let width=popup_width(dc,keys)+2*pad
+    let notes=Vec.filled<i32>(end-first,0)
+    for i in first..end {
+        if !d.notes[i].is_empty() {notes[i-first]=note_gap+popup_width(dc,d.notes[i])}
+    }
     let height=header+popup_scale(2,dpi)
     let side=popup_scale(284,dpi)
     let side_height:i32=0
@@ -170,7 +175,7 @@ priv fn popup_draw(p:u64,hwnd:u64,tmp:u64,d:Display) -> bool needs {WinTsf,std.U
         side_height=popup_senses(dc,d.meaning,0,side,pad,work[3]-work[1],false)
         let _=WinTsf.popup_select(dc,normal)
         for i in first..end {
-            width=popup_max(width,indent+popup_width(dc,d.candidates[i])+pad)
+            width=popup_max(width,indent+popup_width(dc,d.candidates[i])+notes[i-first]+pad)
         }
         width=width+2*gap
     }
@@ -220,7 +225,13 @@ priv fn popup_draw(p:u64,hwnd:u64,tmp:u64,d:Display) -> bool needs {WinTsf,std.U
         let _=WinTsf.popup_select(dc,small)
         popup_text(dc,number,x+pad,y,indent-pad,row,if selected {t.selected_faint} else {t.faint})
         let _=WinTsf.popup_select(dc,normal)
-        popup_text(dc,d.candidates[i],x+indent,y,w-indent-pad,row,if selected {t.selected_text} else {t.text})
+        let note=notes[i-first]
+        let right=w-2*gap-pad
+        popup_text(dc,d.candidates[i],x+indent,y,if note > 0 {right-indent-note} else {w-indent-pad},row,if selected {t.selected_text} else {t.text})
+        if note > 0 {
+            let _=WinTsf.popup_select(dc,small)
+            popup_text(dc,d.notes[i],x+right-note+note_gap,y,note-note_gap,row,if selected {t.selected_faint} else {t.faint})
+        }
         y=y+row
     }
     let _=WinTsf.popup_select(dc,small)

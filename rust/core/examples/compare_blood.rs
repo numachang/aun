@@ -159,6 +159,47 @@ fn complete(engines: [&Converter; 2]) {
     println!("verified {offered} English completions, {learned} lessons");
 }
 
+/// 一覧の末尾に並ぶ、英訳、絵文字、半角と全角を選んで確定する。
+fn choose_last(engines: [&Converter; 2]) {
+    let mut composers = [Composer::default(), Composer::default()];
+    let mut noted = 0;
+    for keys in [
+        "kakusinn",
+        "kakusinnwo",
+        "sa-ba",
+        "purlrikuesuto",
+        "ha-toga",
+        "sutereo",
+        "inu",
+        "taberu",
+        "make",
+        "12",
+        "gitHub",
+    ] {
+        for ups in 1..=16 {
+            let ending = [Key::ShiftSpace].into_iter().chain([Key::Up; 16]);
+            let ending = ending.take(1 + ups).chain([Key::Enter]);
+            for k in keys.chars().map(key).chain(ending) {
+                let name = format!("{keys} {ups} {k:?}");
+                let [a, b] =
+                    [0, 1].map(|i| composers[i].press(engines[i], || Some(String::new()), k));
+                assert_eq!(a, b, "{name}");
+                assert_eq!(composers[0].view(), composers[1].view(), "{name}");
+                let candidates = composers[0].view().candidates;
+                noted += candidates.map_or(0, |list| {
+                    usize::from(list.notes[list.selected].ends_with("英訳"))
+                });
+            }
+            for composer in &mut composers {
+                composer.terminated();
+                composer.forget();
+            }
+        }
+    }
+    assert!(noted > 0 && engines[1].blood_active());
+    println!("verified {noted} chosen translations");
+}
+
 fn learn(engines: [&Converter; 2]) {
     let mut composers = [Composer::default(), Composer::default()];
     let mut changes = 0;
@@ -366,4 +407,5 @@ fn main() {
     assert!(found.contains(&true), "モデルがない");
     learn(engines);
     complete(engines);
+    choose_last(engines);
 }

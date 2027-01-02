@@ -62,6 +62,8 @@ fn end_of(keys: &str) -> String {
 pub struct List {
     pub keys: String,
     pub texts: Vec<String>,
+    /// それぞれの候補の種類。種類を出さない候補は空。
+    pub notes: Vec<String>,
     pub selected: usize,
     pub meaning: Vec<String>,
 }
@@ -496,6 +498,8 @@ const PADDING: i32 = 12;
 const ROW_HEIGHT: i32 = 32;
 const SMALL_ROW_HEIGHT: i32 = 26;
 const NUMBER_GAP: i32 = 14;
+/// 候補と、その種類の間。
+const NOTE_GAP: i32 = 24;
 const MIN_LIST_WIDTH: i32 = 160;
 const ROW_CORNER: i32 = 8;
 const BAR_WIDTH: i32 = 3;
@@ -590,8 +594,11 @@ impl Painter {
         };
         let rows = list.rows();
         let texts = list.texts[rows.clone()].iter();
-        let widest = texts
-            .map(|text| self.text_start() + self.width(text, &self.text) + self.scale(PADDING))
+        let widest = (texts.zip(&list.notes[rows.clone()]))
+            .map(|(text, note)| {
+                let text = self.text_start() + self.width(text, &self.text);
+                text + self.note_width(note) + self.scale(PADDING)
+            })
             .chain([
                 self.width(&end_of(&list.keys), &self.small) + sides,
                 self.scale(MIN_LIST_WIDTH),
@@ -605,6 +612,14 @@ impl Painter {
                 + self.small_row_height() * (1 + has_pages)
                 + 2 * self.scale(MARGIN),
         }
+    }
+
+    /// 候補との間を含む幅。
+    fn note_width(&self, note: &str) -> i32 {
+        if note.is_empty() {
+            return 0;
+        }
+        self.scale(NOTE_GAP) + self.width(note, &self.small)
     }
 
     fn measure_typing(&self, typing: &Typing) -> SIZE {
@@ -747,6 +762,14 @@ impl Painter {
             let text_area = RECT {
                 left: row.left + self.text_start(),
                 ..self.inside(row)
+            };
+            let note = &list.notes[at];
+            if !note.is_empty() {
+                self.write(note, text_area, &self.small, DT_RIGHT, faint);
+            }
+            let text_area = RECT {
+                right: text_area.right - self.note_width(note),
+                ..text_area
             };
             self.write(&list.texts[at], text_area, &self.text, DT_LEFT, text);
         }

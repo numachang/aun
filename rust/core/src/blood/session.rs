@@ -19,6 +19,7 @@ struct Display {
     phrases: Vec<Phrase>,
     focus_keys: String,
     candidates: Vec<String>,
+    notes: Vec<String>,
     selected: usize,
     fixed: Vec<Boundary>,
     wait_space: bool,
@@ -75,6 +76,7 @@ impl Remote {
             candidates: (!d.candidates.is_empty()).then(|| CandidatesView {
                 keys: &d.focus_keys,
                 texts: d.candidates.iter().map(String::as_str).collect(),
+                notes: d.notes.iter().map(String::as_str).collect(),
                 selected: d.selected,
                 meaning: &d.meaning,
             }),
@@ -118,6 +120,7 @@ impl Remote {
         let result = self.core.send::<Display>(converter, b"P", &action);
         if let Ok(d) = result
             && (d.candidates.is_empty() || d.selected < d.candidates.len())
+            && d.notes.len() == d.candidates.len()
         {
             self.display = d;
             return Some(());

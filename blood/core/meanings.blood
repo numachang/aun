@@ -57,9 +57,18 @@ priv fn meanings(data: [u8], words: Vec<Segment>) -> Vec<str> {
     []
 }
 
+// Rows marked with "=" list translations, or emoji when the reading is empty.
+priv fn translations(data: [u8], surface: str, reading: str) -> Vec<str> {
+    let marked = "="
+    marked.push(reading)
+    if find_meaning(data,surface,marked,false) is .Some(found) { return found }
+    []
+}
+
 test "meanings distinguish stems and readings" {
-    let data = "# source\n打\tう~\tたたく。\n打ち\tうち\t接頭語。\n"
+    let data = "# source\nうち\t=\t🏠️\n打\tう~\tたたく。\n打ち\t=うち\thit\tstrike\n打ち\tうち\t接頭語。\n"
     let w = Segment {keys:"uchi",kind:"japanese",surface:"打ち",reading:"うち"}
     assert meanings(data,[w]) == ["接頭語。"]
     assert meanings(data,[Segment {keys:"utta",kind:"japanese",surface:"打った",reading:"うった"}]) == ["たたく。"]
+    assert translations(data,"打ち","うち") == ["hit","strike"] && translations(data,"うち","") == ["🏠️"]
 }

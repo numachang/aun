@@ -125,6 +125,8 @@ priv fn session_lessons(d: [u8], context: str, prefs: Vec<Preference>, words: Ve
         if !changed { continue }
         while unchanged[first] && hiragana(words[first].surface) { first = first+1 }
         while unchanged[last-1] && hiragana(words[last-1].surface) { last = last-1 }
+        // A translation is not remembered, since the Japanese is more likely next time.
+        if for i in first..last { if translated(words[i]) { break true } } else { false } { continue }
         let word = lesson_word(words[first])
         if first+1 == last && word.kind == "japanese" && symbols(d, word.reading).contains(word.surface) {
             lessons.push(Lesson {symbol: .Some(word)})
