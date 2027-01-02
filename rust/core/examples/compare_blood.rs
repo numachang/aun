@@ -169,6 +169,7 @@ fn choose_last(engines: [&Converter; 2]) {
         "sa-ba",
         "purlrikuesuto",
         "ha-toga",
+        "sutereo",
         "inu",
         "taberu",
         "make",

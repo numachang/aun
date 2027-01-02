@@ -793,14 +793,14 @@ impl Input {
                 lessons.push(Lesson::symbol(word));
                 continue;
             }
+            if words[chosen.clone()].iter().any(is_translation) {
+                // 次に打つときは、日本語のほうが多い。
+                continue;
+            }
             if let [word] = &words[chosen.clone()]
                 && let Some(lesson) = Lesson::spelling(word)
             {
-                // 英訳を選んでも覚えない。次に打つときは、日本語のほうが多い。
-                let spellings = converter.spellings(&word.keys, true);
-                if spellings.contains(&word.surface) {
-                    lessons.push(lesson);
-                }
+                lessons.push(lesson);
                 continue;
             }
             let Some(lesson) = Lesson::learn(&self.before.context, &words, &chosen) else {
@@ -1128,9 +1128,13 @@ fn translate(
         let text = |part: fn(&Segment) -> &str| word.iter().map(part).collect::<String>();
         let surface = text(|part| &part.surface);
         let keys = text(|part| &part.keys);
-        let translations = converter.translations(&surface, &text(|part| &part.reading));
+        let reading = text(|part| &part.reading);
+        let translations = converter.translations(&surface, &reading);
         let replaced = translations.into_iter().map(|translation| {
-            let word = english(&keys, translation.to_owned());
+            let word = Segment {
+                reading: reading.clone(),
+                ..english(&keys, translation.to_owned())
+            };
             let words = std::iter::once(word).chain(particles.iter().cloned());
             (words.collect(), format!("{surface}の英訳"))
         });
@@ -1155,7 +1159,11 @@ fn without_last(word: &Segment) -> Option<Segment> {
         shorter.keys = keys;
     } else {
         shorter.keys.pop();
-        shorter.reading.pop();
+        if word.kind == Kind::English {
+            shorter.reading.clone_from(&shorter.keys);
+        } else {
+            shorter.reading.pop();
+        }
         if word.kind == Kind::English
             && word.surface.chars().count() == word.keys.len()
             && !is_respelled(&word.keys, &word.surface)
@@ -1184,6 +1192,11 @@ fn english(keys: &str, surface: String) -> Segment {
         surface,
         kind: Kind::English,
     }
+}
+
+/// 英訳だけは、英語の語でも、元の日本語の読みを持つ。
+fn is_translation(word: &Segment) -> bool {
+    word.kind == Kind::English && !word.reading.is_ascii()
 }
 
 /// 語の読み。日本語でない語は、打鍵をローマ字として読み直す。
@@ -1761,11 +1774,20 @@ mod tests {
 
     #[test]
     fn choosing_a_translation_or_an_emoji_teaches_nothing() {
-        for (keys, chosen) in [("kouen", "park"), ("kouende", "parkで"), ("kouen", "🏞️")] {
-            let park = crate::MeaningEntry::translations("公園", "こうえん", vec!["park".into()]);
+        // `merge`は、`meruge`の打ち間違いの直しとしても見つかる。
+        let words = format!("{WORDS}\nめるげ 1 1 0 メルゲ");
+        for (keys, chosen) in [
+            ("kouen", "park"),
+            ("kouende", "parkで"),
+            ("meruge", "merge"),
+            ("kouen", "🏞️"),
+        ] {
+            let translation = crate::MeaningEntry::translations;
+            let park = translation("公園", "こうえん", vec!["park".into()]);
+            let merge = translation("メルゲ", "めるげ", vec!["merge".into()]);
             let emoji = crate::MeaningEntry::emoji("こうえん", vec!["🏞️".into()]);
-            let meanings = crate::Meanings::build(&[], [park, emoji]);
-            let converter = converter_with(WORDS, "", NO_VECTORS)
+            let meanings = crate::Meanings::build(&[], [park, merge, emoji]);
+            let converter = converter_with(&words, "", NO_VECTORS)
                 .with_meanings(crate::Meanings::open(meanings));
             let session = Session::with(converter).enter(keys).then(&[Key::Space]);
             let response = session.choose(&format!("[{chosen}]")).press(Key::Enter);

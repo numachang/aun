@@ -68,6 +68,9 @@ priv fn particle_keys(words: Vec<Segment>) -> u64 {
     if at == 0 { 0 } else { keys }
 }
 
+// Only a translation is English with a Japanese reading.
+priv fn translated(word: Segment) -> bool { word.kind == "english" && !std.text.is_ascii(word.reading) }
+
 // Replace a word with its translations. A phrase such as "確信を" keeps its particles.
 priv fn offer_translations(senses: [u8], mut list: Vec<Candidate>, mut seen: Set<str>, words: Vec<Segment>, particles: u64) -> bool {
     let content = words.len()
@@ -92,7 +95,7 @@ priv fn offer_translations(senses: [u8], mut list: Vec<Candidate>, mut seen: Set
         let note = word.surface.clone()
         note.push("の英訳")
         for text in found {
-            let replaced: Vec<Segment> = [session_english(word.keys,text)]
+            let replaced: Vec<Segment> = [Segment {kind:"english",keys:word.keys.clone(),reading:word.reading.clone(),surface:text.clone()}]
             for i in end..words.len() { replaced.push(words[i].clone()) }
             offer(mut list, mut seen, move replaced, note)
         }
