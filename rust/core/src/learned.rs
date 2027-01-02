@@ -374,10 +374,12 @@ impl Learned {
         self.spellings.get(typed).map(String::as_str)
     }
 
-    /// 入力の途中の語が、直前の表記で覚えた場所にあるか。
-    pub(crate) fn knows_place_within(&self, scene: &Scene) -> bool {
-        let mut within = scene.places.iter().filter(|&(&at, _)| at > 0);
-        within.any(|(_, place)| self.places.contains(place))
+    /// 入力の途中で、直前の表記で覚えた場所に当たる位置と、その表記。
+    pub(crate) fn places_within(&self, scene: &Scene) -> Vec<(usize, &String)> {
+        let within = scene.places.iter().filter(|&(&at, _)| at > 0);
+        within
+            .filter_map(|(&at, place)| Some((at, self.places.get(place)?)))
+            .collect()
     }
 
     pub(crate) fn has_prefix(&self, kind: Kind, prefix: &str) -> bool {

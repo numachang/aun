@@ -57,6 +57,8 @@ const DECISIVE_LEARNED_DISCOUNT: i32 = 10000;
 const LEARNED_UNKNOWN_COST: i32 = 7000;
 const SEQUENCE_PENALTY: i32 = 1000;
 const BEAM_WIDTH: usize = 50;
+/// 覚えた語に変わると次の語の直前の表記も変わるので、落ち着くまで解き直す。その回数の上限。
+const MAX_PLACE_PASSES: usize = 4;
 const MAX_UNSORTED: usize = 4 * BEAM_WIDTH;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
@@ -409,19 +411,29 @@ impl<'a> Tables<'a> {
         let limits = Limits::new(fixed);
         let mut nodes = self.nodes(keys, &limits, learned, &Scene::new(context, keys));
         let first = self.shortest_path(context, keys, &nodes, &mut recent.first);
-        let scene = Scene::with_words(context, keys, &first.segments);
-        let knows_place = learned.knows_place_within(&scene);
-        if knows_place {
-            nodes = self.nodes(keys, &limits, learned, &scene);
+        let mut scene = Scene::with_words(context, keys, &first.segments);
+        let mut places = learned.places_within(&scene);
+        let mut best = None;
+        for _ in 0..MAX_PLACE_PASSES {
+            let is_moved = best.is_some() || !places.is_empty();
+            if is_moved {
+                nodes = self.nodes(keys, &limits, learned, &scene);
+            }
+            let is_replaced = favor_instead_of_words(learned, &scene, &first, &mut nodes);
+            let is_discounted = self.discount_by_topic(context, keys, &first, &mut nodes);
+            if !(is_moved || is_replaced || is_discounted) {
+                break;
+            }
+            let solved = self.shortest_path(context, keys, &nodes, &mut recent.second);
+            scene = Scene::with_words(context, keys, &solved.segments);
+            best = Some(solved);
+            let moved = learned.places_within(&scene);
+            if moved == places {
+                break;
+            }
+            places = moved;
         }
-        let is_replaced =
-            favor_instead_of_words(learned, &scene, &first, &mut nodes) || knows_place;
-        let best = if self.discount_by_topic(context, keys, &first, &mut nodes) || is_replaced {
-            self.shortest_path(context, keys, &nodes, &mut recent.second)
-        } else {
-            first
-        };
-        Ok((nodes, best))
+        Ok((nodes, best.unwrap_or(first)))
     }
 
     fn discount_by_topic(

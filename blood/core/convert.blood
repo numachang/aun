@@ -140,14 +140,23 @@ priv fn conversions_cached(d: [u8], keys: str, context: str, fixed: Vec<Fixed>, 
     if keys.len() != 0 && best.0.len() == 0 { return out }
     let first = render(keys,context,best.0,best.1)
     places = places_before(context,keys.len(),first.segments)
-    let known = knows_place(prefs,places)
-    if known { nodes = lattice(d,dict,keys,fixed,prefs,places) }
-    let replaced = favor_single(keys,places,first,prefs,mut nodes) || known
-    if discount(d,dict,keys,context,first,mut nodes) || replaced {
-        let second = best_path(d,dict,nodes,mut recent.second)
-        first = render(keys,context,second.0,second.1)
+    let within = places_within(prefs,places)
+    let none = Vec.filled<str>(places.len(),"")
+    // A learned word is the place of the next one, so solve again until the places settle.
+    for pass in 0..4 {
+        let moved = pass > 0 || within != none
+        if moved { nodes = lattice(d,dict,keys,fixed,prefs,places) }
+        let replaced = favor_single(keys,places,first,prefs,mut nodes)
+        if !discount(d,dict,keys,context,first,mut nodes) && !replaced && !moved { break }
+        let solved = best_path(d,dict,nodes,mut recent.second)
+        let best = render(keys,context,solved.0,solved.1)
+        places = places_before(context,keys.len(),best.segments)
+        if out.is_empty() { out.push(move best) } else { out[0] = move best }
+        let next = places_within(prefs,places)
+        if next == within { break }
+        within = move next
     }
-    out.push(move first)
+    if out.is_empty() { out.push(move first) }
     if !all { return out }
     search(d,dict,nodes,true,mut recent.texts)
     let last = recent.texts.paths[keys.len()]

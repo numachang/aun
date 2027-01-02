@@ -2066,6 +2066,24 @@ mod tests {
     }
 
     #[test]
+    fn a_learned_word_is_the_place_of_the_next_one() {
+        let words = "ひる 1 1 100 昼\nに 1 1 100 に\nはし 1 1 100 橋\nはし 1 1 500 箸\n\
+                     を 1 1 100 を\nとる 1 1 100 撮る\nとる 1 1 500 取る";
+        let choose = |session, context, keys, shown: &str| {
+            let session = after(session, context, keys).then(&[Key::Space]);
+            session.choose(shown).learn()
+        };
+        let session = choose(Session::of(words), "昼に", "hashi", "[箸]");
+        let session = choose(session, "箸を", "toru", "[取る]");
+        let session = choose(session, "川に", "hashi", "[橋]");
+        let session = choose(session, "川を", "toru", "[撮る]");
+        assert_eq!(
+            after(session, "", "hirunihashiwotoru").shown(),
+            "昼に|箸を|取る"
+        );
+    }
+
+    #[test]
     fn a_word_learned_at_the_start_of_a_sentence_is_only_favored_after_a_word() {
         let session = learner().enter("kouen").then(&[Key::Space]);
         let mut session = session.choose("[講演]").learn();

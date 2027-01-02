@@ -162,6 +162,9 @@ fn learn(engines: [&Converter; 2]) {
         ("", "kouennihashiwokakeru"),
         ("gitの", "henkougo"),
         ("変更", "go"),
+        ("箸を", "toru"),
+        ("写真を", "toru"),
+        ("", "chuushokunihashiwotoru"),
         ("次はgitで", "kanri"),
         ("新しいサーバーの", "kousei"),
     ];

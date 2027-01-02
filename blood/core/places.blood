@@ -58,10 +58,12 @@ priv fn places_before(context: str, size: u64, words: Vec<Segment>) -> Vec<str> 
     places
 }
 
-priv fn knows_place(prefs: Vec<Preference>, places: Vec<str>) -> bool {
+// Keep only the places inside the input where some word was learned.
+priv fn places_within(prefs: Vec<Preference>, places: Vec<str>) -> Vec<str> {
+    let within = Vec.filled<str>(places.len(),"")
     for p in prefs {
         if p.site != "after_text" { continue }
-        for i in 1..places.len() { if places[i] == p.before { return true } }
+        for i in 1..places.len() { if places[i] == p.before { within[i] = p.before.clone() } }
     }
-    false
+    within
 }
