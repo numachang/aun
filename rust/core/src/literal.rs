@@ -117,12 +117,24 @@ fn address(token: &str) -> Option<usize> {
     }
     let host = &rest[..rest.find([':', '/']).unwrap_or(rest.len())];
     let end = ending(host, &DOMAINS)?;
+    let end = end + country(&host[end..]);
     let is_path = end == host.len() && host.len() < rest.len();
     Some(if is_path {
         whole(token)
     } else {
         name.len() + 1 + end
     })
+}
+
+/// `.com.au`のように、ドメインの後ろに続く国の2文字の長さ。「.com.ありがとう」と分けるために、2文字で終わるものだけを認める。
+fn country(rest: &str) -> usize {
+    let label = rest.strip_prefix('.').unwrap_or_default();
+    let len = label.find(|c| !is_name_key(c)).unwrap_or(label.len());
+    if len == 2 && label[..len].chars().all(|c| c.is_ascii_alphabetic()) {
+        1 + len
+    } else {
+        0
+    }
 }
 
 /// 全部を残す綴りの終わり。拡張子かドメインの後ろに助詞が続いていれば、その手前まで。
@@ -185,6 +197,8 @@ mod tests {
             "https://example.com/sake?q=tanaka&n=1",
             "tanaka@example.com",
             "tanaka+work@example.co.jp",
+            "tanaka@example.com.au",
+            "git@example.com.au:tanaka/sake.git",
             "git@github.com:tanaka/sake.git",
             "tanaka/main.rs",
             "make/src/sake",
@@ -203,6 +217,7 @@ mod tests {
             ("~/memo.txtnikaku", "~/memo.txt"),
             ("~/app.config", "~/app.config"),
             ("tanaka@example.comniokuru", "tanaka@example.com"),
+            ("tanaka@example.com.arigatou", "tanaka@example.com"),
             ("shousaihahttps://example.com", "https://example.com"),
             ("windows/mac/linuxdeugoku", "windows/mac/"),
             ("@src/tanaka/app.ts", "/tanaka/app.ts"),

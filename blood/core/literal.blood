@@ -74,6 +74,12 @@ priv fn rooted(path: [u8]) -> bool {
     n > 2 && letter(path[0]) && path[1] == ':' && separator(path[2])
 }
 
+// Two letters that end the host, as in ".com.au", but not the Japanese in ".com.arigatou".
+priv fn country_end(rest: [u8]) -> u64 {
+    if rest.len() < 3 || rest[0] != '.' || !letter(rest[1]) || !letter(rest[2]) { return 0 }
+    if rest.len() > 3 && name_char(rest[3]) { 0 } else { 3 }
+}
+
 // Only a complete domain makes an address, since "kaigi@shibuya" is Japanese.
 priv fn address_end(token: [u8]) -> u64 {
     let at = std.bytes.find_byte(token,0,token.len(),'@')
@@ -83,6 +89,7 @@ priv fn address_end(token: [u8]) -> u64 {
     while host < token.len() && token[host] != ':' && token[host] != '/' { host = host+1 }
     let end = known_end(token[at+1..host],domains())
     if end == 0 { return 0 }
+    end = end+country_end(token[at+1+end..host])
     if at+1+end == host && host < token.len() { whole_token(token) } else { at+1+end }
 }
 
@@ -158,8 +165,18 @@ priv fn literals(d: [u8], dict: Dict, context: str, keys: str) -> Vec<Span> {
     found
 }
 
-priv fn ends_in_literal(d: [u8], context: str, keys: str) -> bool {
-    let found = literals(d,header(d),context,keys)
+// A correction by the user comes first.
+priv fn kept_literals(d: [u8], dict: Dict, context: str, keys: str, fixed: Vec<Fixed>) -> Vec<Span> {
+    let kept = Vec.new<Span>()
+    for span in literals(d,dict,context,keys) {
+        let corrected = for f in fixed { if f.start < span.end && span.start < f.end { break true } } else { false }
+        if !corrected { kept.push(span) }
+    }
+    kept
+}
+
+priv fn ends_in_literal(d: [u8], context: str, keys: str, fixed: Vec<Fixed>) -> bool {
+    let found = kept_literals(d,header(d),context,keys,fixed)
     !found.is_empty() && found[found.len()-1].end == keys.len()
 }
 
@@ -169,6 +186,9 @@ test "paths, URLs and addresses are kept as typed" {
     let cases = [("","/make","/make"),("","~/app.config","~/app.config"),("","$$sake.","$$sake"),
         ("","C:\\src\\tanaka\\main.rs","C:\\src\\tanaka\\main.rs"),
         ("","tanaka@example.comniokuru","tanaka@example.com"),
+        ("","tanaka@example.com.au","tanaka@example.com.au"),
+        ("","tanaka@example.com.arigatou","tanaka@example.com"),
+        ("","git@example.com.au:sake","git@example.com.au:sake"),
         ("","git@github.com:tanaka/sake.git","git@github.com:tanaka/sake.git"),
         ("","shousaihahttps://example.com/?q=sake","https://example.com/?q=sake"),
         ("","korehasrc/tanaka/main.rswohiraku.","/tanaka/main.rs"),

@@ -149,12 +149,7 @@ priv fn conversions_cached(d: [u8], keys: str, context: str, fixed: Vec<Fixed>, 
     let out = Vec.new<Conversion>()
     if !valid_input(keys,fixed) { return out }
     let dict = header(d)
-    let kept = Vec.new<Span>()
-    for span in literals(d,dict,context,keys) {
-        // A correction by the user comes first.
-        let corrected = for f in fixed { if f.start < span.end && span.start < f.end { break true } } else { false }
-        if !corrected { kept.push(span) }
-    }
+    let kept = kept_literals(d,dict,context,keys,fixed)
     let places = places_before(context,keys.len(),[])
     let nodes = lattice(d,dict,keys,fixed,prefs,places,kept)
     let best = best_path(d,dict,nodes,mut recent.first)
