@@ -67,20 +67,24 @@ priv fn apply_lesson(mut prefs:Vec<Preference>, lesson:Lesson) {
 // A local correction takes effect before the daemon appends it. Match each
 // echoed record once, then reapply corrections that have not been saved yet.
 priv struct LessonLog {
-    offset:u64 = 0
+    read:Vec<u8> = []
     saved:Vec<Preference> = []
     waiting:Vec<Lesson> = []
     prefs:Vec<Preference> = []
 }
 
 priv fn replay(mut log:LessonLog, data:[u8]) {
-    if data.len() == log.offset { return }
-    if data.len() < log.offset { log = LessonLog {} }
-    while log.offset < data.len() {
-        let end = std.bytes.find_byte(data,log.offset,data.len(),10)
+    if !std.bytes.starts_with(data,log.read) { log = LessonLog {} }
+    let start = log.read.len()
+    if data.len() == start { return }
+    let offset = start
+    while offset < data.len() {
+        let end = std.bytes.find_byte(data,offset,data.len(),10)
         if end == data.len() { break }
-        let lesson = std.json.decode_bytes<Lesson>(data[log.offset..end]) ?? Lesson {}
-        log.offset = end+1
+        let lesson = std.json.decode_bytes<Lesson>(data[offset..end]) ?? Lesson {}
+        offset = end+1
+        // Corrections made just before the erasure are gone from the file too.
+        if lesson.edited.is_some() { log.waiting = [] }
         for i in 0..log.waiting.len() {
             if std.json.encode(log.waiting[i]) == std.json.encode(lesson) {
                 let _ = log.waiting.remove(i) ?? Lesson {}
@@ -89,6 +93,7 @@ priv fn replay(mut log:LessonLog, data:[u8]) {
         }
         apply_lesson(mut log.saved,lesson)
     }
+    for byte in data[start..offset] { log.read.push(byte) }
     log.prefs = log.saved.clone()
     for lesson in log.waiting { apply_lesson(mut log.prefs,lesson) }
 }
@@ -115,6 +120,23 @@ test "replaying lessons retains sites and caps the global spelling discount" {
     assert log.waiting.is_empty() && log.prefs[0].discount == 1000
     replay(mut log,"")
     assert log.prefs.is_empty()
+}
+
+test "erased words are noticed before they are read back and after the file grows" {
+    let line = r#"{"learn":{"word":{"kind":"japanese","reading":"こうえん","surface":"講演"},"sites":[]}}"#
+    let other = r#"{"learn":{"word":{"kind":"japanese","reading":"きょうじゅ","surface":"享受"},"sites":[]}}"#
+    let log = LessonLog {waiting:[std.json.decode_bytes<Lesson>(line)?]}
+    replay(mut log,"{\"edited\":1}\n")
+    assert log.waiting.is_empty() && log.prefs.is_empty()
+    let record = line.clone()
+    record.push("\n")
+    let log = LessonLog {}
+    replay(mut log,record)
+    assert log.prefs.len() == 1
+    let edited = "{\"edited\":1}\n"
+    for _ in 0..2 { edited.push(other); edited.push("\n") }
+    replay(mut log,edited)
+    assert log.prefs.len() == 1 && log.prefs[0].surface == "享受"
 }
 
 test "a chosen spelling only orders the offered words" {

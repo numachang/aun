@@ -152,17 +152,15 @@ Remove-Item "$env:LOCALAPPDATA\aun\retyped.jsonl"
 
 直した語は、`%LOCALAPPDATA%\aun\learned.jsonl`に、1行に1つずつ残ります。この記録をネットワークに送ることはありません。登録を解除しても、このファイルは残ります。
 
-見る:
+設定の窓で「一覧を見る」を押すと、覚えた語が新しい順に並びます。語を選んで「選んだ語を消す」を押すと、次に打ち始めたときから忘れています。CtrlキーかShiftキーを押しながら、いくつも選べます。
+
+前後の語まで含めた記録は、次のコマンドで見られます。
 
 ```powershell
 notepad "$env:LOCALAPPDATA\aun\learned.jsonl"
 ```
 
-1つだけ忘れさせるときは、その行を消して保存します。すべて忘れさせるときは、ファイルを消します。どちらも、次に打ち始めたときから効きます。
-
-```powershell
-Remove-Item "$env:LOCALAPPDATA\aun\learned.jsonl"
-```
+すべて忘れさせるときは、一覧の「すべて消す」を押します。
 
 ### 打てない欄を調べる
 

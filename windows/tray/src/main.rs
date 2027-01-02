@@ -3,10 +3,12 @@
 
 mod download;
 mod edition;
+mod frame;
 mod release;
 mod update;
 mod web;
 mod window;
+mod words;
 
 use std::cell::RefCell;
 use std::env;

@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use aun_windows::advisor::InstalledModel;
-use aun_windows::lessons::append;
+use aun_windows::lessons::{append, forget, forget_all, words};
 use aun_windows::model::Notice;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::TextServices::IS_PRIVATE;
@@ -130,6 +130,74 @@ fn the_record_is_read_as_it_grows_and_forgotten_when_it_is_deleted() {
         fs::remove_file(&record).unwrap();
         expect(app, "公園");
     });
+}
+
+#[test]
+fn a_word_forgotten_right_after_it_is_learned_is_not_used() {
+    for forget_it in [
+        |file: &Path| forget(file, &words(file).unwrap()).unwrap(),
+        |file: &Path| forget_all(file).unwrap(),
+    ] {
+        let (model, file) = writer("forgotten");
+        let record = file.clone();
+        run_with_lessons(model, file.clone(), move |app| {
+            // 直したアプリがファイルを読み戻す前に消す。
+            choose_lecture(app);
+            wait_for(&record);
+            forget_it(&record);
+            expect(app, "公園");
+            choose_lecture(app);
+            expect(app, "講演");
+            forget_it(&record);
+            expect(app, "公園");
+        });
+        fs::remove_file(file).unwrap();
+    }
+}
+
+#[test]
+fn a_forgotten_word_is_noticed_even_after_the_record_grows_again() {
+    let (model, file) = writer("regrown");
+    let other = LECTURE
+        .replace("こうえん", "きょうじゅ")
+        .replace("講演", "享受");
+    fs::write(&file, format!("{LECTURE}\n")).unwrap();
+    let record = file.clone();
+    run_with_lessons(model, file.clone(), move |app| {
+        expect(app, "講演");
+        forget(&record, &words(&record).unwrap()).unwrap();
+        let mut grown = fs::File::options().append(true).open(&record).unwrap();
+        grown
+            .write_all(format!("{other}\n{other}\n").as_bytes())
+            .unwrap();
+        assert!(grown.metadata().unwrap().len() > LECTURE.len() as u64 + 1);
+        expect(app, "公園");
+    });
+    fs::remove_file(file).unwrap();
+}
+
+#[test]
+fn forgetting_erases_only_the_lines_about_that_word() {
+    let (_model, file) = writer("erased");
+    let park = LECTURE.replace("講演", "公園");
+    let symbol = r#"{"symbol":{"kind":"japanese","reading":"みぎ","surface":"→"}}"#;
+    let forgotten = r#"{"forget":{"kind":"japanese","reading":"こうえん","surface":"公園"}}"#;
+    let record = [LECTURE, &park, "壊れた行", symbol, forgotten, LECTURE];
+    fs::write(&file, record.join("\n") + "\n").unwrap();
+    let surfaces = || -> Vec<_> {
+        let words = words(&file).unwrap().into_iter();
+        words.map(|word| word.surface).collect()
+    };
+    assert_eq!(surfaces(), ["講演", "→"]);
+    forget(&file, &words(&file).unwrap()[..1]).unwrap();
+    assert_eq!(surfaces(), ["→"]);
+    let left = [r#"{"edited":1}"#, &park, "壊れた行", symbol, forgotten].join("\n") + "\n";
+    assert_eq!(fs::read_to_string(&file).unwrap(), left);
+    forget_all(&file).unwrap();
+    assert_eq!(fs::read_to_string(&file).unwrap(), "{\"edited\":2}\n");
+    fs::remove_file(&file).unwrap();
+    forget_all(&file).unwrap();
+    assert!(!file.exists() && surfaces().is_empty());
 }
 
 #[test]
