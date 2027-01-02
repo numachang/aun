@@ -15,7 +15,7 @@ priv fn word_tag(k: str) -> u8 {
     match k { "japanese" => 'J', "english" => 'E', "space" => 'B', _ => 'S' }
 }
 
-priv fn lattice(d: [u8], dict: Dict, keys: [u8], fixed: Vec<Fixed>, prefs: Vec<Preference>, places: Vec<str>) -> Vec<Vec<Word>> {
+priv fn lattice(d: [u8], dict: Dict, keys: [u8], fixed: Vec<Fixed>, prefs: Vec<Preference>, places: Vec<str>, literals: Vec<Span>) -> Vec<Vec<Word>> {
     let nodes = Vec.new<Vec<Word>>()
     let parts = Vec.new<Vec<Kana>>()
     let walls = Vec.filled<bool>(keys.len()+1,false)
@@ -27,6 +27,10 @@ priv fn lattice(d: [u8], dict: Dict, keys: [u8], fixed: Vec<Fixed>, prefs: Vec<P
             at = at+segment.keys.len()
             walls[at] = true
         }
+    }
+    for span in literals {
+        walls[span.start] = true
+        walls[span.end] = true
     }
     nodes.push(Vec.new<Word>())
     for i in 0..keys.len() {
@@ -40,6 +44,15 @@ priv fn lattice(d: [u8], dict: Dict, keys: [u8], fixed: Vec<Fixed>, prefs: Vec<P
             wall = i+1
             while wall < keys.len() && !walls[wall] { wall = wall+1 }
         }
+        let literal = false
+        let restarts = false
+        for span in literals {
+            if i == span.start { nodes[span.end].push(word(i,1851,0,std.text.from_utf8_lossy(keys[i..span.end]),'E')) }
+            if i >= span.start && i < span.end { literal = true }
+            // "cat ./a.txt make" stays a command.
+            if i == span.end && !has(keys[..i],' ') { restarts = true }
+        }
+        if literal { continue }
         japanese(d, dict, parts, i, i, 0, dict.count, 0, mut nodes)
         for k in parts[i] { nodes[i+k.width].push(word(i,1851,12000,k.text,'J')) }
         latin(d,dict,keys[..wall],i,mut nodes)
@@ -52,11 +65,13 @@ priv fn lattice(d: [u8], dict: Dict, keys: [u8], fixed: Vec<Fixed>, prefs: Vec<P
         } else if !letter(c) {
             let id: u64 = if c == '.' { 2652 } else if c == ',' { 2658 } else { 2644 }
             let value = if c == '.' { "。" } else if c == ',' { "、" } else { std.text.from_utf8_lossy(keys[i..i+1]) }
-            nodes[i+1].push(word(i,id,0,value,if c == ' ' { 'B' } else { 'S' }))
+            let mark = word(i,id,0,value,if c == ' ' { 'B' } else { 'S' })
+            if c == ' ' && restarts { mark.right = 0 }
+            nodes[i+1].push(move mark)
         }
         if prefs.len() != 0 { favor(keys,places,i,prefs,parts,mut nodes) }
     }
-    if fixed.len() != 0 { apply_fixed(fixed,walls,mut nodes) }
+    if fixed.len() != 0 || literals.len() != 0 { apply_fixed(fixed,walls,mut nodes) }
     nodes
 }
 
@@ -134,8 +149,14 @@ priv fn conversions_cached(d: [u8], keys: str, context: str, fixed: Vec<Fixed>, 
     let out = Vec.new<Conversion>()
     if !valid_input(keys,fixed) { return out }
     let dict = header(d)
+    let kept = Vec.new<Span>()
+    for span in literals(d,dict,context,keys) {
+        // A correction by the user comes first.
+        let corrected = for f in fixed { if f.start < span.end && span.start < f.end { break true } } else { false }
+        if !corrected { kept.push(span) }
+    }
     let places = places_before(context,keys.len(),[])
-    let nodes = lattice(d,dict,keys,fixed,prefs,places)
+    let nodes = lattice(d,dict,keys,fixed,prefs,places,kept)
     let best = best_path(d,dict,nodes,mut recent.first)
     if keys.len() != 0 && best.0.len() == 0 { return out }
     let first = render(keys,context,best.0,best.1)
@@ -145,7 +166,7 @@ priv fn conversions_cached(d: [u8], keys: str, context: str, fixed: Vec<Fixed>, 
     // A learned word is the place of the next one, so solve again until the places settle.
     for pass in 0..4 {
         let moved = pass > 0 || within != none
-        if moved { nodes = lattice(d,dict,keys,fixed,prefs,places) }
+        if moved { nodes = lattice(d,dict,keys,fixed,prefs,places,kept) }
         let replaced = favor_single(keys,places,first,prefs,mut nodes)
         if !discount(d,dict,keys,context,first,mut nodes) && !replaced && !moved { break }
         let solved = best_path(d,dict,nodes,mut recent.second)

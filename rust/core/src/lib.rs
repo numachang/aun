@@ -9,6 +9,7 @@ mod gguf;
 mod gpt2;
 mod kernel;
 mod learned;
+mod literal;
 mod meanings;
 mod rescore;
 mod romaji;

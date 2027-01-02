@@ -848,7 +848,12 @@ impl Input {
     /// 消すたびに別の漢字に変わらないように、続きを打つか変換キーを押すまで変換し直さない。
     fn erase(&mut self, converter: &Converter) -> bool {
         let mut words: Vec<_> = self.words().cloned().collect();
-        let Some(shorter) = words.pop().and_then(|last| without_last(&last)) else {
+        // 打ったまま残したパスなどは、短くなると残す条件から外れることがあるので、変換し直す。
+        let is_corrected = (self.fixed.last()).is_some_and(|f| f.keys.end == self.keys.len());
+        let is_literal =
+            !is_corrected && converter.ends_in_literal(&self.before.context, &self.keys);
+        let last = words.pop().filter(|_| !is_literal);
+        let Some(shorter) = last.and_then(|last| without_last(&last)) else {
             let keys = self.keys[..self.keys.len() - 1].to_owned();
             self.replace_keys(keys);
             if !self.keys.is_empty() {
@@ -1472,6 +1477,42 @@ mod tests {
         assert_eq!(session.press(Key::Char('(')), PASSED);
         assert_eq!(session.press(Key::Char(')')), PASSED);
         assert_eq!(session.enter("kouen)").shown(), "公園|）");
+    }
+
+    #[test]
+    fn a_marker_passed_to_the_app_keeps_the_name_until_it_is_corrected() {
+        for marker in ['/', '$'] {
+            let mut session = Session::new();
+            session.context = Some(marker.to_string());
+            assert_eq!(session.press(Key::Char(marker)), PASSED);
+            let session = session.enter("make");
+            assert_eq!(session.shown(), "make");
+            let session = session.then(&[Key::ShiftSpace, Key::Down]);
+            assert_eq!(session.shown(), "[負け]");
+            let mut session = session.then(&[Key::Escape]);
+            assert_eq!(session.shown(), "make");
+            assert_eq!(session.press(Key::Space), USED);
+            assert_eq!(session.press(Key::Enter), committed("make ", false));
+        }
+    }
+
+    #[test]
+    fn an_address_replaces_the_converted_name_only_while_it_is_complete() {
+        let session = session("make@make.co");
+        assert_eq!(session.shown(), "負け|@|負け|。|co");
+        let session = session.enter("m");
+        assert_eq!(session.shown(), "make@make.com");
+        let session = session.then(&[Key::Backspace]);
+        assert_eq!(session.shown(), "負け|@|負け|。|co");
+        let mut session = session.then(&[Key::Backspace; 4]);
+        assert_eq!(session.press(Key::Enter), committed("負け@ま", false));
+
+        let mut session = Session::new();
+        session.context = Some("tanaka@".to_owned());
+        let session = session.enter("make.com");
+        assert_eq!(session.shown(), "make.com");
+        let session = session.then(&[Key::Backspace]);
+        assert_eq!(session.shown(), "負け|。|co");
     }
 
     #[test]

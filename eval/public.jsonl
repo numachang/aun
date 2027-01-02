@@ -103,3 +103,12 @@
 {"keys":"insuto-","context":"","expected":"インストー","tags":["ambiguous"]}
 {"keys":"ashita(kinyou)niiku.","context":"","expected":"明日（金曜）に行く。","tags":["ambiguous"]}
 {"keys":"10%fueta.","context":"","expected":"10%増えた。","tags":["mixed"]}
+{"keys":"tanaka","context":"@","expected":"田中","tags":["literal","ambiguous"]}
+{"keys":"/make","context":"","expected":"/make","tags":["literal","ambiguous"]}
+{"keys":"make","context":"/","expected":"make","tags":["literal","clue-context"]}
+{"keys":"$sake","context":"","expected":"$sake","tags":["literal","ambiguous"]}
+{"keys":"tanaka@example.com","context":"","expected":"tanaka@example.com","tags":["literal"]}
+{"keys":"src/tanaka/main.rswohiraku.","context":"","expected":"src/tanaka/main.rsを開く。","tags":["literal","mixed"]}
+{"keys":"https://example.com/sake","context":"","expected":"https://example.com/sake","tags":["literal","ambiguous"]}
+{"keys":"nomikai@shibuya","context":"","expected":"飲み会@渋谷","tags":["mixed"]}
+{"keys":"windows/mac/linuxdeugoku.","context":"","expected":"windows/mac/linuxで動く。","tags":["mixed"]}

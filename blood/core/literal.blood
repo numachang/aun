@@ -1,0 +1,184 @@
+namespace aun
+
+// Paths, URLs, mail addresses and $names stay exactly as typed.
+@derive(Copy, Eq)
+priv struct Span { start: u64, end: u64 }
+
+priv fn file_extensions() -> Vec<str> {
+    ["bat","c","cfg","conf","cpp","cs","css","csv","dll","docx","env","exe","gif",
+        "git","go","h","html","ini","java","jpg","js","json","jsonl","jsx","kt","lock","log","md",
+        "pdf","php","png","pptx","ps1","py","rb","rs","sh","sql","svg","swift","tar","toml","ts",
+        "tsv","tsx","txt","xlsx","xml","yaml","yml","zip"]
+}
+
+priv fn domains() -> Vec<str> { ["com","jp","net","org","dev","io","info","edu"] }
+
+priv fn token_edge(c: u8) -> bool { c == ' ' || has(",;()[]{}<>\"'`",c) }
+priv fn separator(c: u8) -> bool { c == '/' || c == '\\' }
+priv fn starts_path_name(c: u8) -> bool { letter(c) || has(".~_",c) }
+
+// A name that cannot end a romanized Japanese word.
+priv fn ends_in_consonant(name: [u8]) -> bool {
+    name.len() > 0 && letter(name[name.len()-1]) && !has("aiueonAIUEON",name[name.len()-1])
+}
+
+// The beginning of a particle typed right after a path, without a space.
+priv fn starts_with_particle(rest: [u8]) -> bool {
+    for particle in ["wo","ni","no","de","ha","ga","to","mo","ka","he"] {
+        if std.bytes.starts_with(rest,particle) { return true }
+    }
+    false
+}
+
+// The end of the last known extension or domain in a name, or 0.
+priv fn known_end(name: [u8], known: Vec<str>) -> u64 {
+    let dot = name.len()
+    while dot > 0 {
+        dot = dot-1
+        if name[dot] != '.' { continue }
+        let longest: u64 = 0
+        for item in known {
+            if item.len() <= longest || !std.bytes.starts_with(name[dot+1..],item) { continue }
+            let rest = name[dot+1+item.len()..]
+            if rest.len() == 0 || !name_char(rest[0]) || (item.len() > 1 && starts_with_particle(rest)) {
+                longest = item.len()
+            }
+        }
+        if longest > 0 { return dot+1+longest }
+    }
+    0
+}
+
+priv fn last_separator(token: [u8]) -> u64 {
+    let at = token.len()
+    while at > 0 && !separator(token[at-1]) { at = at-1 }
+    at
+}
+
+// Keep everything, except Japanese typed after an extension or a domain.
+priv fn whole_token(token: [u8]) -> u64 {
+    let last = last_separator(token)
+    let end = last+std.num.max(known_end(token[last..],file_extensions()),known_end(token[last..],domains()))
+    if end > last && starts_with_particle(token[end..]) { end } else { token.len() }
+}
+
+priv fn rooted(path: [u8]) -> bool {
+    let n = path.len()
+    if n < 2 { return false }
+    if path[0] == '$' && starts_path_name(path[1]) { return last_separator(path) > 0 }
+    if path[0] == '/' { return starts_path_name(path[1]) }
+    if path[0] == '~' || path[0] == '.' {
+        if separator(path[1]) { return true }
+        return path[0] == '.' && path[1] == '.' && n > 2 && separator(path[2])
+    }
+    n > 2 && letter(path[0]) && path[1] == ':' && separator(path[2])
+}
+
+// Only a complete domain makes an address, since "kaigi@shibuya" is Japanese.
+priv fn address_end(token: [u8]) -> u64 {
+    let at = std.bytes.find_byte(token,0,token.len(),'@')
+    if at == 0 || at == token.len() { return 0 }
+    for i in 0..at { if !name_char(token[i]) && !has(".+",token[i]) { return 0 } }
+    let host = at+1
+    while host < token.len() && token[host] != ':' && token[host] != '/' { host = host+1 }
+    let end = known_end(token[at+1..host],domains())
+    if end == 0 { return 0 }
+    if at+1+end == host && host < token.len() { whole_token(token) } else { at+1+end }
+}
+
+priv fn literal(d: [u8], dict: Dict, token: [u8], follows_word: bool) -> Span {
+    let none = Span {start:0,end:0}
+    let n = token.len()
+    if n == 0 { return none }
+    for at in 0..n {
+        if !std.bytes.starts_with(token[at..],"://") { continue }
+        for scheme in ["https","http","file","ftp"] {
+            if at >= scheme.len() && std.bytes.starts_with(token[at-scheme.len()..at],scheme) {
+                return Span {start:at-scheme.len(),end:whole_token(token)}
+            }
+        }
+        return Span {start:0,end:whole_token(token)}
+    }
+    let start: u64 = if token[0] == '@' { 1 } else { 0 }
+    let path = token[start..]
+    if !follows_word && rooted(path) { return Span {start,end:start+whole_token(path)} }
+    if !follows_word && token[0] == '$' {
+        if n == 1 || !(letter(token[1]) || token[1] == '_') { return none }
+        let end: u64 = 1
+        while end < n && name_char(token[end]) && token[end] != '-' { end = end+1 }
+        return Span {start:0,end}
+    }
+    let address = address_end(token)
+    if address > 0 { return Span {start:0,end:address} }
+    let last = last_separator(path)
+    if last == 0 { return none }
+    let first: u64 = 0
+    while !separator(path[first]) { first = first+1 }
+    let end = last+known_end(path[last..],file_extensions())
+    if end == last {
+        // A list such as "asa/hiru/yoru" is not a path.
+        let foreign = false
+        for i in 1..last { if separator(path[i]) && ends_in_consonant(path[..i]) { foreign = true } }
+        if last == first+1 || !foreign { return none }
+        if spelling_level(d,dict,std.text.from_utf8_lossy(path[last..])) { end = path.len() }
+    }
+    // Japanese may run into the first name, as in "korehasrc/".
+    let kept = !ends_in_consonant(path[..first]) || spelling_level(d,dict,std.text.from_utf8_lossy(path[..first]))
+    Span {start:if kept { start } else { start+first },end:start+end}
+}
+
+// A marker that went to the app, such as "/", continues into the keys.
+priv fn literals(d: [u8], dict: Dict, context: str, keys: str) -> Vec<Span> {
+    let from = context.len()
+    while from > 0 {
+        let c = context.byte(from-1)
+        if c < 33 || c > 126 || token_edge(c) { break }
+        from = from-1
+    }
+    if from < context.len() && !has("/\\@$$",context.byte(context.len()-1)) { from = context.len() }
+    let typed = context.len()-from
+    let follows_word = typed > 0 && from > 0 &&
+        std.text.is_alphabetic(std.text.Char(std.text.scalar_at(context,context.floor_char_boundary(from-1))))
+    let text = context[from..].clone()
+    text.push(keys)
+    let bytes: [u8] = text
+    let found = Vec.new<Span>()
+    let start: u64 = 0
+    while start < bytes.len() {
+        let end = start
+        while end < bytes.len() && !token_edge(bytes[end]) { end = end+1 }
+        let last = end
+        while last > start && has(".?!",bytes[last-1]) { last = last-1 }
+        let span = literal(d,dict,bytes[start..last],start == 0 && follows_word)
+        let a = std.num.max(start+span.start,typed)-typed
+        let b = std.num.max(start+span.end,typed)-typed
+        if span.end > 0 && a < b { found.push(Span {start:a,end:b}) }
+        start = end+1
+    }
+    found
+}
+
+priv fn ends_in_literal(d: [u8], context: str, keys: str) -> bool {
+    let found = literals(d,header(d),context,keys)
+    !found.is_empty() && found[found.len()-1].end == keys.len()
+}
+
+test "paths, URLs and addresses are kept as typed" {
+    let empty = Vec.filled<u8>(212,0)
+    let dict = header(empty)
+    let cases = [("","/make","/make"),("","~/app.config","~/app.config"),("","$$sake.","$$sake"),
+        ("","C:\\src\\tanaka\\main.rs","C:\\src\\tanaka\\main.rs"),
+        ("","tanaka@example.comniokuru","tanaka@example.com"),
+        ("","git@github.com:tanaka/sake.git","git@github.com:tanaka/sake.git"),
+        ("","shousaihahttps://example.com/?q=sake","https://example.com/?q=sake"),
+        ("","korehasrc/tanaka/main.rswohiraku.","/tanaka/main.rs"),
+        ("","@src/tanaka/app.ts","/tanaka/app.ts"),("/","make","make"),("宛先 $$","sake desu","sake"),
+        ("","@tanaka",""),("","nomikai@shibuya",""),("","asa/hiru/yoru",""),("","hai/iie.chanto",""),
+        ("","2027/1/2",""),("","$$100",""),("","//memo",""),("はい/","iie",""),("/make","wotsukau",""),
+        ("","main.py",""),("","/","")]
+    for c in cases {
+        let found = literals(empty,dict,c.0,c.1)
+        assert found.len() == (if c.2.is_empty() { 0 } else { 1 })
+        for span in found { assert c.1[span.start..span.end] == c.2 }
+    }
+}

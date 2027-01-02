@@ -202,12 +202,13 @@ test "an answer survives further typing and yields to a manual edit" {
 }
 
 test "backspace leaves the current choice in place before deleting kana" {
+    let empty = Vec.filled<u8>(212,0)
     let word = Segment { keys: "kyou", reading: "きょう", surface: "今日", kind: "japanese" }
     let s = Session { keys: "kyou", choosing: true, phrases: grouped([word], []) }
-    let typing = press("", "", mut s, "Backspace", "", [], [])
+    let typing = press(empty, "", mut s, "Backspace", "", [], [])
     assert typing.keys == "kyou" && typing.phrases[0].text == "今日" && !typing.phrases[0].focused
-    let shorter = press("", "", mut s, "Backspace", "", [], [])
+    let shorter = press(empty, "", mut s, "Backspace", "", [], [])
     assert shorter.keys == "kyo" && shorter.phrases[0].text == "きょ" && !shorter.typing
-    let enter = press("", "", mut s, "Enter", "", [], [])
+    let enter = press(empty, "", mut s, "Enter", "", [], [])
     assert enter.commit == "きょ" && enter.keys.is_empty() && !enter.pass_key
 }
