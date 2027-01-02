@@ -27,6 +27,7 @@ version = "0.1.0"
 dependencies = [
  "aun-windows",
  "embed-resource",
+ "serde_json",
  "windows",
  "windows-core",
 ]

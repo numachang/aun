@@ -3,3 +3,7 @@ members = ["rust/core", "rust/windows", "windows/entry", "windows/tray"]
 # WindowsのDLLは、Macではビルドできない。
 default-members = ["rust/core"]
 resolver = "3"
+
+[workspace.package]
+# リリースのたびに上げる。入っている版は、この番号で新しいリリースに気づく。
+version = "0.1.0"

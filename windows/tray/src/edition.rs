@@ -6,6 +6,8 @@ use std::{fs, io, ptr};
 use windows::Win32::System::Registry::*;
 use windows_core::{HSTRING, Result};
 
+use crate::release::Version;
+
 /// `windows/setup/edition.psd1`と`blood.psd1`の、`Product`と`Name`。
 const EDITIONS: [(&str, &str); 2] = [("aun", "aun Rust"), ("aun-blood", "aun Blood")];
 
@@ -17,6 +19,8 @@ pub enum Model {
 
 #[derive(Clone, Debug)]
 pub struct Edition {
+    /// インストール先のフォルダーと、インストーラーの名前に使う。
+    pub product: &'static str,
     pub name: &'static str,
     pub version: String,
     key: String,
@@ -30,6 +34,7 @@ impl Edition {
         let found = EDITIONS.iter().filter_map(|&(product, name)| {
             let current = fs::read_to_string(programs.join(product).join("current.txt")).ok()?;
             Some(Self {
+                product,
                 name,
                 version: current.trim_start_matches('\u{feff}').trim().to_owned(),
                 key: format!("Software\\{product}"),
@@ -37,6 +42,28 @@ impl Edition {
             })
         });
         found.collect()
+    }
+
+    /// 入っている版の、リリースとしての番号。
+    pub fn release(&self) -> Option<Version> {
+        Version::parse(self.version.split('-').next()?)
+    }
+
+    pub fn checks_updates(&self) -> bool {
+        self.read("Update").as_deref() != Some("nothing")
+    }
+
+    pub fn check_updates(&self, on: bool) -> Result<()> {
+        self.write("Update", if on { "check" } else { "nothing" })
+    }
+
+    /// 更新しないと決めた版か。
+    pub fn has_declined(&self, version: Version) -> bool {
+        self.read("DeclinedUpdate") == Some(version.to_string())
+    }
+
+    pub fn decline(&self, version: Version) -> Result<()> {
+        self.write("DeclinedUpdate", &version.to_string())
     }
 
     pub fn model(&self) -> Model {
@@ -183,7 +210,11 @@ pub(crate) mod tests {
         let installed = Installed::new("kept", &["aun", "aun-blood"]);
         let [rust, blood] = installed.editions().try_into().unwrap();
         assert_eq!(rust.model(), Model::Standard);
-        assert!(!rust.records_retyping());
+        assert!(!rust.records_retyping() && rust.checks_updates());
+        rust.check_updates(false).unwrap();
+        assert!(!rust.checks_updates() && blood.checks_updates());
+        rust.check_updates(true).unwrap();
+        assert!(rust.checks_updates());
         rust.set_model(Model::Light).unwrap();
         blood.record_retyping(true).unwrap();
         assert_eq!(
@@ -195,6 +226,17 @@ pub(crate) mod tests {
         blood.record_retyping(false).unwrap();
         assert_eq!(rust.model(), Model::Standard);
         assert!(!blood.records_retyping());
+    }
+
+    #[test]
+    fn a_declined_version_does_not_hide_the_next_one() {
+        let installed = Installed::new("declined", &["aun", "aun-blood"]);
+        let [rust, blood] = installed.editions().try_into().unwrap();
+        let [next, later] = ["0.2.0", "0.2.1"].map(|text| Version::parse(text).unwrap());
+        assert!(rust.release().unwrap() < next && !rust.has_declined(next));
+        rust.decline(next).unwrap();
+        assert!(rust.has_declined(next) && !rust.has_declined(later));
+        assert!(!blood.has_declined(next));
     }
 
     #[test]
