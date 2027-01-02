@@ -2,7 +2,7 @@
 
 このページは推論の高速化前に子プロセス版を測った記録です。[64ビットDLL版と推論の再測定](native.md)に新旧の比較があります。
 
-2027年1月2日、Ryzen 7 9700XのWindows x64で[公開文例](public.jsonl)を使いました。[再現手順](../docs/development.md#blood版を試す)と[比較プログラム](../examples/compare_blood.rs)を参照してください。
+2027年1月2日、Ryzen 7 9700XのWindows x64で[公開文例](public.jsonl)を使いました。[再現手順](../docs/development.md#blood版を試す)と[比較プログラム](../rust/core/examples/compare_blood.rs)を参照してください。
 
 連続して打つときの中央値は、測定ごとのばらつきの範囲内です。Blood版は候補一覧を開く時間が約34%短くなりました。標準モデルのsmallでは、候補生成から選択までに約2.22倍の時間がかかりました。
 

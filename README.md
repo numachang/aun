@@ -48,6 +48,16 @@ flowchart TD
     b <-->|採点・学習記録| bm["Blood版の常駐モデル"]
 ```
 
+リポジトリは、版ごとの部分と、両方の版で使う部分に分けています。
+
+| フォルダー | 中身 |
+| --- | --- |
+| `rust/` | Rust版。変換コアは`core/`、Windowsの入力サービスと常駐モデルは`windows/`。Blood版の32ビットアプリ向けのDLLも、ここから作る |
+| `blood/` | Blood版。変換コアは`core/`、モデルの推論は`model/`、Windowsの入力サービスは`windows/` |
+| `windows/` | 両方の版で使う、Windows向けの部分。入口DLLは`entry/`、アイコンは`icons/`、インストーラーは`setup/` |
+| `eval/` | 評価用の文例と、測った結果 |
+| `scripts/` | 変更前と変更後を比べる道具 |
+
 詳しい仕様は[docs/spec.md](docs/spec.md)に、Windows版の入力部分の設計は[docs/windows.md](docs/windows.md)にあります。
 
 変換コアは自作します。辞書と単語のコストは[Mozc](https://github.com/google/mozc)のデータを、足りない人名と固有名詞は[mozcdic-ut-personal-names](https://github.com/utuhiro78/mozcdic-ut-personal-names)と[SudachiDict](https://github.com/WorksApplications/SudachiDict)のデータを、小型AIモデルは[zenz-v3.1](https://huggingface.co/Miwa-Keita/zenz-v3.1-small-gguf)を利用します。

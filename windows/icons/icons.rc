@@ -1,4 +1,4 @@
-1 ICON "../../entry/src/aun.ico"
+1 ICON "../entry/src/aun.ico"
 2 ICON "on-light.ico"
 3 ICON "on-dark.ico"
 4 ICON "off-light.ico"

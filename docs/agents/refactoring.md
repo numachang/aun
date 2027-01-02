@@ -58,5 +58,5 @@ aunで、変える候補と変えない候補を見分けるための資料で�
 
 | 候補 | 判断 | 条件 |
 | --- | --- | --- |
-| D. `Input::candidates`を、集める処理と並べる処理に分ける（`src/composer.rs`） | 保留、P2 | [#14](https://github.com/numachang/aun/issues/14)に着手する直前に行う |
-| C. 記号の全角と半角の判断を、`src/convert.rs`から切り出す | 保留、P3 | 記号の仕様を次に変えるときに行う。[#36](https://github.com/numachang/aun/issues/36)が当たる見込みなので、着手のときに確かめる |
+| D. `Input::candidates`を、集める処理と並べる処理に分ける（`rust/core/src/composer.rs`） | 保留、P2 | [#14](https://github.com/numachang/aun/issues/14)に着手する直前に行う |
+| C. 記号の全角と半角の判断を、`rust/core/src/convert.rs`から切り出す | 保留、P3 | 記号の仕様を次に変えるときに行う。[#36](https://github.com/numachang/aun/issues/36)が当たる見込みなので、着手のときに確かめる |

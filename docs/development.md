@@ -169,7 +169,7 @@ python eval/tsf.py logs rust before after
 sh scripts/keystrokes.sh <変更前のフォルダー> <変更後のフォルダー>
 ```
 
-項目ごとの差の数と、最初に変わった例の入力と操作が出ます。入力は、公開の文例と、[プログラム](../examples/keystrokes.rs)の中の決まった打鍵だけです。乱数の操作も、毎回同じです。この入力で起きない差は分かりません。足りなければ、プログラムに打鍵を足します。
+項目ごとの差の数と、最初に変わった例の入力と操作が出ます。入力は、公開の文例と、[プログラム](../rust/core/examples/keystrokes.rs)の中の決まった打鍵だけです。乱数の操作も、毎回同じです。この入力で起きない差は分かりません。足りなければ、プログラムに打鍵を足します。
 
 変換の精度や機能を変えるPRでは、差があってもCIは失敗しません。意図した差だけかを、表と例で確かめます。**出力を変えないPR**では、説明に次の1行だけの行を入れます。差があるか、比べられなければ、CIが失敗します。手元では、フォルダーの前に`--same`を付けます。PRを作った後に行を足したときは、次のpushから効きます。
 
@@ -191,7 +191,7 @@ CIの「Blood版」は、Bloodのソースをビルドしてテストし、Rust�
 
 ### 辞書とデータ
 
-辞書は配布元から取得し、リポジトリには入れません。日本語は[Mozc](https://github.com/google/mozc/tree/master/src/data/dictionary_oss)、英語は[SCOWL](https://github.com/en-wl/wordlist)のデータです。SCOWLにない技術用語や製品名は、[`src/technical-words.txt`](../src/technical-words.txt)に1行に1つ、正しい大文字と小文字で足し、`aun prepare`で辞書を作り直します。ふつうの英単語でもある名前には、`Slack?`のように`?`を付けます。付けると、打ったとおりの綴りを先に出します。
+辞書は配布元から取得し、リポジトリには入れません。日本語は[Mozc](https://github.com/google/mozc/tree/master/src/data/dictionary_oss)、英語は[SCOWL](https://github.com/en-wl/wordlist)のデータです。SCOWLにない技術用語や製品名は、[`rust/core/src/technical-words.txt`](../rust/core/src/technical-words.txt)に1行に1つ、正しい大文字と小文字で足し、`aun prepare`で辞書を作り直します。ふつうの英単語でもある名前には、`Slack?`のように`?`を付けます。付けると、打ったとおりの綴りを先に出します。
 
 Mozcにない人名と固有名詞は、次の2つ（どちらもApache-2.0）から足します。読みが短い語は、ふつうの言葉の邪魔になりやすいので足しません。
 
@@ -213,7 +213,7 @@ Mozcにない人名と固有名詞は、次の2つ（どちらもApache-2.0）�
 
 ## WindowsのDLL
 
-[Windows版の入力部分](windows.md)は、`windows/`にあります。Windowsだけでビルドできます。
+[Windows版の入力部分](windows.md)は、本体が`rust/windows/`、入口が`windows/entry/`にあります。Windowsだけでビルドできます。
 
 1. 本体のDLL（`aun_windows.dll`）と、Windowsに登録する入口のDLL（`aun_entry.dll`）を、`target/release/`に作る
 
@@ -329,10 +329,10 @@ cargo test --workspace --target i686-pc-windows-msvc
 - 入れると、設定の「インストールされているアプリ」に載り、そこから消せる。
 - データや部品を足したら、[`licenses.txt`](../windows/setup/licenses.txt)と[`licenses.ps1`](../windows/setup/licenses.ps1)にも足す。Rustのライブラリは自動で集まる。
 
-アイコンの絵を変えるときは、[draw.py](../windows/src/icons/draw.py)を直して、作り直します。[uv](https://docs.astral.sh/uv/)と、Windows 11に入っているNoto Sans JPを使います。
+アイコンの絵を変えるときは、[draw.py](../windows/icons/draw.py)を直して、作り直します。[uv](https://docs.astral.sh/uv/)と、Windows 11に入っているNoto Sans JPを使います。
 
 ```sh
-uv run windows/src/icons/draw.py
+uv run windows/icons/draw.py
 ```
 
 > [!WARNING]

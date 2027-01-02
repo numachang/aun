@@ -56,7 +56,7 @@ if ($Native) {
         Get-ChildItem "$PSScriptRoot\core\*.blood" -Exclude main.blood,package.blood | Copy-Item -Destination $source
         Copy-Item "$PSScriptRoot\windows\*.blood" -Destination $source
         # Bloodのリンク指定は.libを探す。LLVMとMSVCは拡張子にかかわらずリソースを識別する。
-        Push-Location "$PSScriptRoot\..\windows\src\icons"
+        Push-Location "$PSScriptRoot\..\windows\icons"
         try {
             & llvm-rc /fo "$source\aunicons.lib" icons.rc
             if ($LASTEXITCODE) { throw '言語バーのアイコンをコンパイルできません。' }
