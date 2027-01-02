@@ -142,19 +142,17 @@ priv fn edit_key(mut e:Editor, key:str, context:str, is_private:bool) -> Display
         cancel(mut e.pending)
     }
     if key != "Consult" && !answer.is_empty() {
-        let _ = press(d,mut e.session,"Answer","",prefs,answer)
+        let _ = press(d,[],mut e.session,"Answer","",prefs,answer)
     }
     let action = if key == "Consult" { "Answer" } else { key }
-    let out = press(d,mut e.session,action,if is_private { "\0" } else { context },prefs,answer)
-    if !out.meaning_words.is_empty() {
-        if !e.sense_path.is_empty() {
-            let file = std.os.mmap_ro(e.sense_path) catch { std.os.Errno { .. } => std.ReadMap.empty() }
-            let empty_map = std.mem.replace(mut e.senses,move file)
-            unmap(move empty_map)
-            e.sense_path = ""
-        }
-        out.meaning = meanings(e.senses.view_of(),out.meaning_words)
+    // Typing alone never opens a list, so it does not need the file.
+    if key.len() > 1 && !e.session.keys.is_empty() && !e.sense_path.is_empty() {
+        let file = std.os.mmap_ro(e.sense_path) catch { std.os.Errno { .. } => std.ReadMap.empty() }
+        let empty_map = std.mem.replace(mut e.senses,move file)
+        unmap(move empty_map)
+        e.sense_path = ""
     }
+    let out = press(d,e.senses.view_of(),mut e.session,action,if is_private { "\0" } else { context },prefs,answer)
     if is_private { e.session.remembered = ""; out.lessons.clear() }
     else if !out.lessons.is_empty() && !e.learned.is_empty() {
         for lesson in out.lessons {

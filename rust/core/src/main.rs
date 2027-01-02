@@ -455,10 +455,11 @@ fn prepare(data: &Path) -> Result<(), Error> {
     let target = data.join(DICTIONARY_FILE);
     replace(&target, &bytes)?;
     println!("{}を書いた（{}バイト）", target.display(), bytes.len());
-    prepare_meanings(data, &words)
+    prepare_meanings(data, &words, &all_words)
 }
 
-fn prepare_meanings(data: &Path, words: &str) -> Result<(), Error> {
+/// `all_words`は、`words`にほかの辞書の語を足したもの。
+fn prepare_meanings(data: &Path, words: &str, all_words: &str) -> Result<(), Error> {
     let usage = read(&data.join("usage/usage_dict.txt"))?;
     let source = data.join("wiktionary/ja.jsonl");
     let articles =
@@ -466,7 +467,13 @@ fn prepare_meanings(data: &Path, words: &str) -> Result<(), Error> {
     let readings = meaning_sources::readings(words);
     let wiktionary = meaning_sources::from_wiktionary(articles, &readings)?;
     // 使い分けのために書かれた説明を優先する。
-    let entries = meaning_sources::from_usage(&usage).chain(wiktionary);
+    let meanings = meaning_sources::from_usage(&usage).chain(wiktionary);
+    let known = meaning_sources::pairs(all_words);
+    let source = data.join("jmdict/jmdict-eng-3.6.2.json");
+    let jmdict = BufReader::new(fs::File::open(&source).map_err(|error| missing(&source, &error))?);
+    let translations = meaning_sources::from_jmdict(jmdict, &known)?;
+    let emoji = meaning_sources::from_emoji(&read(&data.join("mozc/emoji_data.tsv"))?, &known);
+    let entries = meanings.chain(translations).chain(emoji);
     let license = read(&data.join("usage/LICENSE"))?;
     let credits: Vec<&str> = (meaning_sources::CREDITS.iter().copied())
         .chain(license.lines())

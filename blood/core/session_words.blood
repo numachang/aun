@@ -20,7 +20,7 @@ priv struct Session {
     spelling: bool = false
 }
 
-priv struct Candidate { text: str, words: Vec<Segment> }
+priv struct Candidate { text: str, words: Vec<Segment>, note: str = "" }
 
 @derive(std.Json)
 pub struct PhraseView { text: str, focused: bool }
@@ -30,6 +30,7 @@ pub struct Display {
     keys: str = ""
     phrases: Vec<PhraseView> = []
     candidates: Vec<str> = []
+    notes: Vec<str> = []
     completions: Vec<str> = []
     selected: u64 = 0
     focus_keys: str = ""
@@ -37,7 +38,6 @@ pub struct Display {
     pass_key: bool = false
     lessons: Vec<Lesson> = []
     fixed: Vec<Fixed> = []
-    meaning_words: Vec<Segment> = []
     meaning: Vec<str> = []
     wait_space: bool = false
     typing: bool = false

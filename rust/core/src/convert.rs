@@ -318,6 +318,16 @@ impl Converter {
             .unwrap_or_default()
     }
 
+    pub(crate) fn translations(&self, surface: &str, reading: &str) -> Vec<&str> {
+        let meanings = self.meanings.as_ref();
+        meanings.map_or_else(Vec::new, |known| known.translations(surface, reading))
+    }
+
+    pub(crate) fn emoji(&self, reading: &str) -> Vec<&str> {
+        let meanings = self.meanings.as_ref();
+        meanings.map_or_else(Vec::new, |known| known.emoji(reading))
+    }
+
     /// `context`は、カーソルの直前にある確定済みの文章。
     pub fn convert(&self, context: &str, keys: &str) -> Result<Conversion, UnsupportedKey> {
         self.convert_fixed(context, keys, &[])

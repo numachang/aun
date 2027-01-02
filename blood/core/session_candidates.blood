@@ -52,9 +52,53 @@ priv fn session_rewrite(d: [u8], mut s: Session, prefs: Vec<Preference>, form: s
     s.selected = 0
 }
 
-priv fn offer(mut list: Vec<Candidate>, mut seen: Set<str>, move words: Vec<Segment>) {
+priv fn offer(mut list: Vec<Candidate>, mut seen: Set<str>, move words: Vec<Segment>, note: str) {
     let text = session_surface(words)
-    if !text.is_empty() && seen.insert(text.clone()) { list.push(Candidate {text, words}) }
+    if !text.is_empty() && seen.insert(text.clone()) { list.push(Candidate {text, words, note: note.clone()}) }
+}
+
+// How many keys at the end of a phrase are particles.
+priv fn particle_keys(words: Vec<Segment>) -> u64 {
+    let keys: u64 = 0
+    let at = words.len()
+    while at > 0 && hiragana(words[at-1].surface) {
+        at = at-1
+        keys = keys+words[at].keys.len()
+    }
+    if at == 0 { 0 } else { keys }
+}
+
+// Replace a word with its translations. A phrase such as "確信を" keeps its particles.
+priv fn offer_translations(senses: [u8], mut list: Vec<Candidate>, mut seen: Set<str>, words: Vec<Segment>, particles: u64) -> bool {
+    let content = words.len()
+    let keys: u64 = 0
+    while content > 0 && keys < particles && hiragana(words[content-1].surface) {
+        content = content-1
+        keys = keys+words[content].keys.len()
+    }
+    if keys != particles { content = 0 }
+    for end in [words.len(), content] {
+        let word = Segment {kind: "japanese", keys: "", reading: "", surface: ""}
+        let japanese = true
+        for i in 0..end {
+            if words[i].kind != "japanese" { japanese = false }
+            word.keys.push(words[i].keys)
+            word.reading.push(words[i].reading)
+            word.surface.push(words[i].surface)
+        }
+        if !japanese || end == 0 { continue }
+        let found = translations(senses,word.surface,word.reading)
+        if found.is_empty() { continue }
+        let note = word.surface.clone()
+        note.push("の英訳")
+        for text in found {
+            let replaced: Vec<Segment> = [session_english(word.keys,text)]
+            for i in end..words.len() { replaced.push(words[i].clone()) }
+            offer(mut list, mut seen, move replaced, note)
+        }
+        return true
+    }
+    false
 }
 
 priv fn phrase_reading(phrase: Fixed) -> str {
@@ -86,16 +130,16 @@ priv fn symbol_front(choices: Vec<Candidate>, reading: str, prefs: Vec<Preferenc
     choices.len()
 }
 
-priv fn session_candidates(d: [u8], s: Session, prefs: Vec<Preference>) -> Vec<Candidate> {
+priv fn session_candidates(d: [u8], senses: [u8], s: Session, prefs: Vec<Preference>) -> Vec<Candidate> {
     let phrase = s.phrases[s.focus]
     let fixed = s.phrases.clone()
     fixed[s.focus].words.clear()
     let options = conversions(d, s.keys, s.context, fixed, prefs, true)
     let seen = Set.new<str>()
     let ordinary = Vec.new<Candidate>()
-    offer(mut ordinary, mut seen, phrase.words.clone())
+    offer(mut ordinary, mut seen, phrase.words.clone(), "")
     for option in options {
-        offer(mut ordinary, mut seen, session_within(option.segments, phrase.start, phrase.end))
+        offer(mut ordinary, mut seen, session_within(option.segments, phrase.start, phrase.end), "")
     }
 
     let keys = s.keys[phrase.start..phrase.end].clone()
@@ -105,12 +149,12 @@ priv fn session_candidates(d: [u8], s: Session, prefs: Vec<Preference>) -> Vec<C
     if !reading.is_empty() {
         for text in symbols(d, reading) {
             if text == ordinary[0].text { shows_symbol = true }
-            offer(mut extra, mut seen, [Segment {kind: "japanese", keys: keys.clone(), reading: reading.clone(), surface: text.clone()}])
+            offer(mut extra, mut seen, [Segment {kind: "japanese", keys: keys.clone(), reading: reading.clone(), surface: text.clone()}], "")
         }
     }
     for number in numerals(keys) {
         if number == ordinary[0].text { shows_symbol = true }
-        offer(mut extra, mut seen, [Segment {kind: "symbol", keys: keys.clone(), reading: keys.clone(), surface: number.clone()}])
+        offer(mut extra, mut seen, [Segment {kind: "symbol", keys: keys.clone(), reading: keys.clone(), surface: number.clone()}], "")
     }
 
     // Reserve the first page for three conversions plus symbols. Show a user's favorite second.
@@ -132,12 +176,27 @@ priv fn session_candidates(d: [u8], s: Session, prefs: Vec<Preference>) -> Vec<C
     for k in next_extra..extra.len() {
         if k != front { out.push(extra[k].clone()) }
     }
+    let last = Vec.new<Candidate>()
     if !reading.is_empty() {
         let word = Segment {keys: keys.clone(), reading: reading.clone(), kind: "japanese", surface: reading.clone()}
-        offer(mut out, mut seen, [word.clone()])
-        offer(mut out, mut seen, [session_in_kana(word, "Katakana")])
+        offer(mut last, mut seen, [word.clone()], "")
+        offer(mut last, mut seen, [session_in_kana(word, "Katakana")], "")
+        offer(mut last, mut seen, [session_english(keys, keys)], "半角")
+        offer(mut last, mut seen, [session_in_kana(word, "HalfKatakana")], "半角")
+    } else { offer(mut last, mut seen, [session_english(keys, keys)], "半角") }
+    offer(mut last, mut seen, [session_english(keys, session_form(keys, "WideLetters"))], "全角")
+    let particles = particle_keys(phrase.words)
+    let translated: u64 = 0
+    for item in out {
+        if translated == 3 { break }
+        if offer_translations(senses, mut last, mut seen, item.words, particles) { translated = translated+1 }
     }
-    offer(mut out, mut seen, [session_english(keys, keys)])
+    if !reading.is_empty() {
+        for text in translations(senses, reading, "") {
+            offer(mut last, mut seen, [Segment {kind: "japanese", keys: keys.clone(), reading: reading.clone(), surface: text.clone()}], "")
+        }
+    }
+    for item in move last { out.push(move item) }
     out
 }
 

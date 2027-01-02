@@ -4,10 +4,13 @@ use crate::topic::is_hiragana;
 
 /// 活用する語は、語幹で引く。読みの後ろに付けて、語幹だと示す。
 const STEM_MARK: char = '~';
+/// 英訳と絵文字の行では、読みの前に付ける。
+const TRANSLATION_MARK: char = '=';
 
-/// 候補の横に出す、語の意味。
+/// 候補の横に出す語の意味と、候補に加える英訳と絵文字。
 ///
 /// 中身は`表記<Tab>読み<Tab>意味<Tab>意味…`の行を、表記のバイト順に並べたテキスト。
+/// 英訳は`表記<Tab>=読み<Tab>英訳…`、絵文字は`読み<Tab>=<Tab>絵文字…`の行に入れる。
 /// `#`で始まる行は出典。壊れていてもパニックせず、見つからないだけになる。
 pub struct Meanings {
     bytes: Box<dyn AsRef<[u8]> + Send + Sync>,
@@ -20,6 +23,21 @@ pub struct Entry {
     /// `surface`と`reading`は終止形で、最後の1文字が活用で変わる。
     pub is_inflected: bool,
     pub senses: Vec<String>,
+}
+
+impl Entry {
+    pub fn translations(surface: &str, reading: &str, english: Vec<String>) -> Self {
+        Self {
+            surface: surface.to_owned(),
+            reading: format!("{TRANSLATION_MARK}{reading}"),
+            is_inflected: false,
+            senses: english,
+        }
+    }
+
+    pub fn emoji(reading: &str, emoji: Vec<String>) -> Self {
+        Self::translations(reading, "", emoji)
+    }
 }
 
 impl Meanings {
@@ -67,6 +85,15 @@ impl Meanings {
             stem = shorter;
         }
         found.unwrap_or_default()
+    }
+
+    pub(crate) fn translations(&self, surface: &str, reading: &str) -> Vec<&str> {
+        let is_translation = |known: &str| known.strip_prefix(TRANSLATION_MARK) == Some(reading);
+        self.find(surface, is_translation).unwrap_or_default()
+    }
+
+    pub(crate) fn emoji(&self, reading: &str) -> Vec<&str> {
+        self.translations(reading, "")
     }
 
     fn find(&self, surface: &str, reads: impl Fn(&str) -> bool) -> Option<Vec<&str>> {
@@ -170,6 +197,28 @@ mod tests {
         ] {
             assert!(meanings.of(surface, reading).is_empty(), "{surface}");
         }
+    }
+
+    #[test]
+    fn translations_and_emoji_are_not_meanings() {
+        let english = |text: &str| vec![text.to_owned()];
+        let text = Meanings::build(
+            &[],
+            [
+                entry("橋", "はし", &["川に架ける。"]),
+                Entry::translations("橋", "はし", english("bridge")),
+                Entry::translations("はし", "はし", english("edge")),
+                Entry::emoji("はし", english("🌉")),
+            ],
+        );
+        let meanings = Meanings::open(text);
+        assert_eq!(meanings.of("橋", "はし"), ["川に架ける。"]);
+        assert_eq!(meanings.translations("橋", "はし"), ["bridge"]);
+        assert_eq!(meanings.translations("はし", "はし"), ["edge"]);
+        assert_eq!(meanings.emoji("はし"), ["🌉"]);
+        assert!(meanings.of("はし", "はし").is_empty());
+        assert!(meanings.translations("橋", "きょう").is_empty());
+        assert!(meanings.emoji("橋").is_empty());
     }
 
     #[test]

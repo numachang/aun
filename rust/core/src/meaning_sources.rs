@@ -1,7 +1,7 @@
-//! 語の意味を、配布されているデータから取り出す。
+//! 語の意味と、候補に加える英訳と絵文字を、配布されているデータから取り出す。
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::io::BufRead;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::io::{BufRead, Read};
 
 use aun::MeaningEntry;
 use serde::Deserialize;
@@ -9,15 +9,37 @@ use serde::Deserialize;
 use crate::is_hiragana;
 
 pub const CREDITS: &[&str] = &[
-    "語の意味。aun prepareが、次の2つから語を選び、長い意味を短くして作った。",
+    "語の意味、英訳、絵文字。aun prepareが、次の4つから語を選び、長い意味を短くして作った。",
     "1. ウィクショナリー日本語版（https://ja.wiktionary.org/）の執筆者による記事を、kaikki.orgが取り出したデータ。",
     "   ここから作った意味は、CC BY-SA 4.0（https://creativecommons.org/licenses/by-sa/4.0/）で使える。",
-    "2. Japanese usage dictionary（https://github.com/hiroyuki-komatsu/japanese-usage-dictionary）。使う条件は次のとおり。",
+    "2. Electronic Dictionary Research and Development Group（https://www.edrdg.org/）のJMdictを、",
+    "   jmdict-simplified（https://github.com/scriptin/jmdict-simplified）がJSONに変えたデータ。",
+    "   ここから作った英訳も、CC BY-SA 4.0で使える。",
+    "3. Mozc（https://github.com/google/mozc）のemoji_data.tsv。BSD 3-Clauseで使える。",
+    "4. Japanese usage dictionary（https://github.com/hiroyuki-komatsu/japanese-usage-dictionary）。使う条件は次のとおり。",
 ];
 
 const MAX_SENSES: usize = 3;
 const MAX_SENSE_CHARS: usize = 60;
 const SKIPPED_TAGS: &[&str] = &["no-gloss", "form-of", "dated", "obsolete", "archaic"];
+
+const MAX_TRANSLATION_CHARS: usize = 24;
+const MAX_TRANSLATION_WORDS: usize = 3;
+/// 英訳を候補に出しても役に立たない、付属語などの品詞。
+const UNTRANSLATED_PARTS: &[&str] = &[
+    "prt", "aux", "aux-v", "aux-adj", "cop", "pref", "suf", "conj", "unc", "exp",
+];
+const UNTRANSLATED_USES: &[&str] = &[
+    "arch", "obs", "dated", "rare", "vulg", "derog", "X", "on-mim",
+];
+/// 今は使わない表記や読みに付く印。
+const OLD_FORMS: &[&str] = &["rK", "sK", "iK", "oK", "sk", "ok", "ik"];
+
+const MAX_EMOJI: usize = 18;
+/// Windows 10でも表示できる版まで。
+const LATEST_EMOJI_VERSION: f32 = 12.0;
+/// 「❤️」のように、日本語の名前が決まっていない絵文字の、名前の列の値。
+const UNNAMED_EMOJI: &str = "絵文字";
 
 type Readings<'a> = BTreeMap<&'a str, BTreeSet<&'a str>>;
 
@@ -51,6 +73,15 @@ pub fn readings(words: &str) -> Readings<'_> {
         }
     }
     readings
+}
+
+/// 読みと表記の組。
+pub fn pairs(words: &str) -> HashSet<(&str, &str)> {
+    let pair_of = |line| {
+        let mut columns = str::split(line, '\t');
+        Some((columns.next()?, columns.nth(3)?))
+    };
+    words.lines().filter_map(pair_of).collect()
 }
 
 #[derive(Deserialize)]
@@ -253,6 +284,168 @@ fn is_kana(c: char) -> bool {
     is_hiragana(c) || matches!(c, 'ァ'..='ヺ')
 }
 
+#[derive(Deserialize)]
+struct Jmdict {
+    words: Vec<JmdictWord>,
+}
+
+#[derive(Deserialize)]
+struct JmdictWord {
+    kanji: Vec<JmdictForm>,
+    kana: Vec<JmdictForm>,
+    sense: Vec<JmdictSense>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct JmdictForm {
+    common: bool,
+    text: String,
+    tags: Vec<String>,
+    /// 読みだけにある。
+    #[serde(default)]
+    applies_to_kanji: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct JmdictSense {
+    part_of_speech: Vec<String>,
+    applies_to_kanji: Vec<String>,
+    applies_to_kana: Vec<String>,
+    misc: Vec<String>,
+    gloss: Vec<JmdictGloss>,
+}
+
+#[derive(Deserialize)]
+struct JmdictGloss {
+    text: String,
+}
+
+/// `known`は、変換できる語の読みと表記。
+pub fn from_jmdict(
+    dictionary: impl Read,
+    known: &HashSet<(&str, &str)>,
+) -> serde_json::Result<Vec<MeaningEntry>> {
+    let mut words = serde_json::from_reader::<_, Jmdict>(dictionary)?.words;
+    // 同じ表記と読みの語は、よく使うほうの英訳を先にする。
+    words.sort_by_key(|word| !word.kanji.iter().chain(&word.kana).any(|form| form.common));
+    let mut found: BTreeMap<(&str, String), Vec<String>> = BTreeMap::new();
+    for word in &words {
+        let is_usually_kana = (word.sense.iter()).any(|sense| has_any(&sense.misc, &["uk"]));
+        for kana in &word.kana {
+            let reading = to_hiragana(&kana.text);
+            let spelled = (word.kanji.iter())
+                .filter(|form| applies(&kana.applies_to_kanji, form))
+                .map(|form| (form, Some(form)));
+            let in_kana = (word.kanji.is_empty() || is_usually_kana).then_some((kana, None));
+            for (form, kanji) in spelled.chain(in_kana) {
+                if has_any(&form.tags, OLD_FORMS)
+                    || is_ambiguous(form)
+                    || !known.contains(&(&*reading, &*form.text))
+                {
+                    continue;
+                }
+                let english = (word.sense.iter())
+                    .filter(|sense| {
+                        applies(&sense.applies_to_kana, kana)
+                            && kanji.is_none_or(|kanji| applies(&sense.applies_to_kanji, kanji))
+                            && !has_any(&sense.part_of_speech, UNTRANSLATED_PARTS)
+                            && !has_any(&sense.misc, UNTRANSLATED_USES)
+                    })
+                    .flat_map(|sense| &sense.gloss)
+                    .filter_map(|gloss| translation(&gloss.text));
+                let all = found.entry((&form.text, reading.clone())).or_default();
+                for text in english {
+                    if all.len() < MAX_SENSES && !all.contains(&text) {
+                        all.push(text);
+                    }
+                }
+            }
+        }
+    }
+    Ok((found.into_iter())
+        .map(|((surface, reading), english)| MeaningEntry::translations(surface, &reading, english))
+        .collect())
+}
+
+fn has_any(tags: &[String], wanted: &[&str]) -> bool {
+    tags.iter().any(|tag| wanted.contains(&&**tag))
+}
+
+fn applies(forms: &[String], form: &JmdictForm) -> bool {
+    forms
+        .iter()
+        .any(|known| known == "*" || *known == form.text)
+}
+
+/// 「です」とデス（death）のように、ほかの語や活用と重なりやすい、かなの短い語か。
+fn is_ambiguous(form: &JmdictForm) -> bool {
+    let is_short = form.text.chars().count() < 3;
+    is_short
+        && (form.text.chars().all(is_hiragana)
+            || !form.common && form.text.chars().all(|c| is_kana(c) || c == 'ー'))
+}
+
+/// 説明のかっこと、動詞の`to`を除く。文章のような長い説明は使わない。
+fn translation(gloss: &str) -> Option<String> {
+    let mut text = String::new();
+    let mut rest = gloss;
+    while let Some((before, after)) = rest.split_once('(') {
+        text += before;
+        rest = after.split_once(')').map_or("", |(_, after)| after);
+    }
+    text += rest;
+    let mut words: Vec<&str> = text.split_whitespace().collect();
+    if words.len() > 1 && words[0] == "to" {
+        words.remove(0);
+    }
+    let text = words.join(" ");
+    let is_plain = |c: char| c.is_ascii_alphanumeric() || " '-./&".contains(c);
+    (words.len() <= MAX_TRANSLATION_WORDS
+        && text.len() <= MAX_TRANSLATION_CHARS
+        && text.starts_with(|c: char| c.is_ascii_alphabetic())
+        && text.chars().all(is_plain))
+    .then_some(text)
+}
+
+/// Mozcの`emoji_data.tsv`。列は、符号位置、絵文字、空白で区切った読み、英語の名前、日本語の名前、説明、版。
+pub fn from_emoji(text: &str, known: &HashSet<(&str, &str)>) -> Vec<MeaningEntry> {
+    let mut found: BTreeMap<&str, Vec<(_, &str)>> = BTreeMap::new();
+    for line in text.lines().filter(|line| !line.starts_with('#')) {
+        let columns: Vec<&str> = line.split('\t').collect();
+        let [_, emoji, readings, _, name, _, version] = columns[..] else {
+            continue;
+        };
+        let version = version.strip_prefix('E').and_then(|v| v.parse().ok());
+        let is_shown = version.is_some_and(|version: f32| version <= LATEST_EMOJI_VERSION);
+        // Windowsは、国旗を2つの英字で表示する。
+        let is_flag = emoji.contains(|c| matches!(c, '🇦'..='🇿'));
+        if emoji.is_empty() || !is_shown || is_flag {
+            continue;
+        }
+        let readings: Vec<&str> = readings.split_whitespace().collect();
+        for reading in &readings {
+            if !reading.chars().all(|c| is_hiragana(c) || c == 'ー') {
+                continue;
+            }
+            // その読みの名前を持つものと、ほかの読みが少ないものを先にする。
+            let is_named = known.contains(&(reading, name))
+                || to_hiragana(name) == *reading
+                || name == UNNAMED_EMOJI;
+            let order = (!is_named, emoji.contains('\u{200d}'), readings.len());
+            found.entry(reading).or_default().push((order, emoji));
+        }
+    }
+    (found.into_iter())
+        .map(|(reading, mut all)| {
+            all.sort_by_key(|&(order, _)| order);
+            let emoji = all.into_iter().take(MAX_EMOJI);
+            MeaningEntry::emoji(reading, emoji.map(|(_, emoji)| emoji.to_owned()).collect())
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -318,6 +511,107 @@ mod tests {
                 row("確信", "かくしん", false, "固く信じる。"),
                 row("臨む", "のぞむ", true, "面する。"),
             ]
+        );
+    }
+
+    fn built(entries: Vec<MeaningEntry>) -> String {
+        aun::Meanings::build(&[], entries)
+    }
+
+    #[test]
+    fn a_translation_is_a_short_name_of_a_word_in_use() {
+        let sense = |parts: &str, misc: &str, glosses: &str| {
+            let glosses: Vec<_> = (glosses.split(','))
+                .map(|text| format!(r#"{{"text":"{text}"}}"#))
+                .collect();
+            format!(
+                r#"{{"partOfSpeech":["{parts}"],"appliesToKanji":["*"],"appliesToKana":["*"],"misc":["{misc}"],"gloss":[{}]}}"#,
+                glosses.join(",")
+            )
+        };
+        let form = |text: &str, common: bool, tag: &str| {
+            format!(
+                r#"{{"common":{common},"text":"{text}","tags":["{tag}"],"appliesToKanji":["*"]}}"#
+            )
+        };
+        let word = |kanji: &[String], kana: &[String], senses: &[String]| {
+            format!(
+                r#"{{"kanji":[{}],"kana":[{}],"sense":[{}]}}"#,
+                kanji.join(","),
+                kana.join(","),
+                senses.join(",")
+            )
+        };
+        let words = [
+            word(
+                &[form("端", false, "")],
+                &[form("はし", false, "")],
+                &[sense("n", "", "tip")],
+            ),
+            word(
+                &[form("端", true, ""), form("耑", false, "oK")],
+                &[form("はし", true, "")],
+                &[
+                    sense("n", "", "end (e.g. of street),edge"),
+                    sense("n", "arch", "beginning"),
+                ],
+            ),
+            word(
+                &[form("食べる", true, "")],
+                &[form("たべる", true, "")],
+                &[sense("v1", "", "to eat,to live on (e.g. a salary)")],
+            ),
+            word(
+                &[],
+                &[form("サーバ", true, "")],
+                &[sense(
+                    "n",
+                    "",
+                    "server,サーバ,(long) text of four words here",
+                )],
+            ),
+            word(
+                &[form("林檎", true, "")],
+                &[form("りんご", true, "")],
+                &[sense("n", "uk", "apple")],
+            ),
+            word(&[], &[form("です", true, "")], &[sense("cop", "", "be")]),
+            word(&[], &[form("デス", false, "")], &[sense("n", "", "death")]),
+            word(&[], &[form("バス", true, "")], &[sense("n", "", "bus")]),
+            word(&[], &[form("ゾゾ", true, "")], &[sense("n", "", "unknown")]),
+        ];
+        let known = HashSet::from([
+            ("はし", "端"),
+            ("はし", "耑"),
+            ("たべる", "食べる"),
+            ("さーば", "サーバ"),
+            ("りんご", "林檎"),
+            ("りんご", "りんご"),
+            ("です", "です"),
+            ("です", "デス"),
+            ("ばす", "バス"),
+        ]);
+        let source = format!(r#"{{"words":[{}]}}"#, words.join(","));
+        let found = from_jmdict(source.as_bytes(), &known).unwrap();
+        assert_eq!(
+            built(found),
+            "りんご\t=りんご\tapple\nサーバ\t=さーば\tserver\nバス\t=ばす\tbus\n\
+             林檎\t=りんご\tapple\n端\t=はし\tend\tedge\ttip\n食べる\t=たべる\teat\tlive on\n"
+        );
+    }
+
+    #[test]
+    fn emoji_named_by_the_reading_come_first() {
+        let text = "# 説明\n\
+                    1\t🐾\tあしあと いぬ\t\t足跡\t\tE0.6\n\
+                    2\t🐩\tいぬ\t\tプードル\t\tE0.6\n\
+                    3\t🐶\tいぬ かお ペット\t\t犬\t\tE0.6\n\
+                    4\t🫏\tいぬ\t\tロバ\t\tE15.0\n\
+                    5\t🇯🇵\tにほん\t\t日本\t\tE0.6\n";
+        let found = from_emoji(text, &HashSet::from([("いぬ", "犬")]));
+        assert_eq!(
+            built(found),
+            "あしあと\t=\t🐾\nいぬ\t=\t🐶\t🐩\t🐾\nかお\t=\t🐶\n"
         );
     }
 

@@ -524,6 +524,7 @@ impl Service {
                 Some(candidates) => Some(Content::List(List {
                     keys: candidates.keys.to_owned(),
                     texts: candidates.texts.into_iter().map(str::to_owned).collect(),
+                    notes: candidates.notes.into_iter().map(str::to_owned).collect(),
                     selected: candidates.selected,
                     meaning: candidates.meaning.to_vec(),
                 })),

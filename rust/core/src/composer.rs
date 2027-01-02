@@ -20,6 +20,7 @@ const CONVERSIONS_BEFORE_SYMBOLS: usize = 3;
 const COMMON_SYMBOLS: &[&str] = &[
     "→", "←", "↑", "↓", "⇒", "⇔", "○", "×", "△", "□", "☆", "※", "〒", "♪", "♡", "＋",
 ];
+const MAX_TRANSLATED_WORDS: usize = 3;
 const REMEMBERED_CHARS: usize = 200;
 const MAX_COMPLETIONS: usize = 5;
 
@@ -86,6 +87,8 @@ pub struct CandidatesView<'a> {
     /// 選んでいる文節の打鍵。
     pub keys: &'a str,
     pub texts: Vec<&'a str>,
+    /// 「半角」や「確信の英訳」のような、それぞれの候補の種類。見分けがつくものは空。
+    pub notes: Vec<&'a str>,
     pub selected: usize,
     /// 選んでいる候補の意味。分からなければ空。
     pub meaning: &'a [String],
@@ -194,6 +197,7 @@ struct List {
 struct Candidate {
     words: Vec<Segment>,
     text: String,
+    note: String,
     meaning: Vec<String>,
 }
 
@@ -298,6 +302,7 @@ impl Composer {
                 .map(|(choice, list)| CandidatesView {
                     keys: &input.keys[input.phrases[choice.focus].keys.clone()],
                     texts: list.candidates.iter().map(|c| c.text.as_str()).collect(),
+                    notes: list.candidates.iter().map(|c| c.note.as_str()).collect(),
                     selected: list.selected,
                     meaning: &list.candidates[list.selected].meaning,
                 }),
@@ -572,6 +577,7 @@ impl Choice {
         let candidates = words.into_iter().map(|word| Candidate {
             text: word.surface.clone(),
             words: vec![word],
+            note: String::new(),
             meaning: Vec::new(),
         });
         Self {
@@ -790,7 +796,11 @@ impl Input {
             if let [word] = &words[chosen.clone()]
                 && let Some(lesson) = Lesson::spelling(word)
             {
-                lessons.push(lesson);
+                // 英訳を選んでも覚えない。次に打つときは、日本語のほうが多い。
+                let spellings = converter.spellings(&word.keys, true);
+                if spellings.contains(&word.surface) {
+                    lessons.push(lesson);
+                }
                 continue;
             }
             let Some(lesson) = Lesson::learn(&words, &chosen) else {
@@ -1015,6 +1025,7 @@ impl Input {
                     meaning: meaning.map(str::to_owned).collect(),
                     words,
                     text,
+                    note: String::new(),
                 }
             })
         };
@@ -1048,12 +1059,81 @@ impl Input {
         let later = symbols.split_off(symbols.len().min(CANDIDATES_PER_PAGE - at));
         candidates.splice(at..at, symbols);
         candidates.extend(later);
-        let in_katakana = hiragana.as_ref().map(|word| in_kana(word, Form::Katakana));
-        let as_typed = [hiragana, in_katakana, Some(typed)];
-        let as_typed = as_typed.into_iter().flatten().map(|word| vec![word]);
-        candidates.extend(as_typed.filter_map(unseen));
+        let in_form = |form| hiragana.as_ref().map(|word| in_kana(word, form));
+        let wide = english(&typed.keys, Form::WideLetters.write(&typed.keys));
+        let rewritten = [
+            (in_form(Form::Hiragana), ""),
+            (in_form(Form::Katakana), ""),
+            (Some(typed), "半角"),
+            (in_form(Form::HalfKatakana), "半角"),
+            (Some(wide), "全角"),
+        ];
+        let rewritten =
+            (rewritten.into_iter()).filter_map(|(word, note)| Some((vec![word?], note.to_owned())));
+        let particles = particle_keys(&phrase.words);
+        let translated = (candidates.iter())
+            .filter_map(|candidate| translate(converter, &candidate.words, particles))
+            .take(MAX_TRANSLATED_WORDS)
+            .flatten();
+        let emoji = hiragana.iter().flat_map(|word| {
+            let emoji = converter.emoji(&word.reading).into_iter();
+            emoji.map(|emoji| {
+                let surface = emoji.to_owned();
+                let word = Segment {
+                    surface,
+                    ..word.clone()
+                };
+                (vec![word], String::new())
+            })
+        });
+        let last: Vec<_> = (rewritten.chain(translated).chain(emoji))
+            .filter_map(|(words, note)| {
+                let candidate = unseen(words)?;
+                Some(Candidate { note, ..candidate })
+            })
+            .collect();
+        candidates.extend(last);
         candidates
     }
+}
+
+fn is_particle(word: &Segment) -> bool {
+    word.surface.chars().all(is_hiragana)
+}
+
+/// 文節の終わりに付いた、助詞などの打鍵の数。
+fn particle_keys(words: &[Segment]) -> usize {
+    let content = words.iter().rposition(|word| !is_particle(word));
+    content.map_or(0, |at| ends(&words[at + 1..]).last().unwrap_or_default())
+}
+
+/// 語を英訳に替えたものと、どの語の英訳かの説明。「確信を」のような文節では、終わりの`particles`打鍵を残す。
+fn translate(
+    converter: &Converter,
+    words: &[Segment],
+    particles: usize,
+) -> Option<Vec<(Vec<Segment>, String)>> {
+    let keys = ends(words).last()?;
+    let before_particles = ends(words).position(|end| end + particles == keys);
+    let word_ends = [Some(words.len()), before_particles.map(|at| at + 1)];
+    word_ends.into_iter().flatten().find_map(|end| {
+        let (word, particles) = words.split_at(end);
+        let is_translatable = word.iter().all(|part| part.kind == Kind::Japanese);
+        if !is_translatable || !particles.iter().all(is_particle) {
+            return None;
+        }
+        let text = |part: fn(&Segment) -> &str| word.iter().map(part).collect::<String>();
+        let surface = text(|part| &part.surface);
+        let keys = text(|part| &part.keys);
+        let translations = converter.translations(&surface, &text(|part| &part.reading));
+        let replaced = translations.into_iter().map(|translation| {
+            let word = english(&keys, translation.to_owned());
+            let words = std::iter::once(word).chain(particles.iter().cloned());
+            (words.collect(), format!("{surface}の英訳"))
+        });
+        let replaced: Vec<_> = replaced.collect();
+        (!replaced.is_empty()).then_some(replaced)
+    })
 }
 
 /// 最後のかなか英字を1つ消した語。漢字は読みに、「Visual Studio」のように空白を足した名前と、「⑫」のような数字は打鍵に戻し、カタカナとほかの英字はそのまま残す。打鍵との対応が分からなければ`None`。
@@ -1555,6 +1635,91 @@ mod tests {
         );
     }
 
+    #[test]
+    fn translations_and_emoji_follow_the_other_candidates() {
+        use crate::{MeaningEntry, Meanings};
+        let all = |texts: &[&str]| texts.iter().map(|&text| text.to_owned()).collect();
+        let entries = || {
+            [
+                MeaningEntry::translations("公園", "こうえん", all(&["park", "public garden"])),
+                MeaningEntry::translations("講演", "こうえん", all(&["lecture"])),
+                MeaningEntry::emoji("こうえん", all(&["🏞️"])),
+            ]
+        };
+        let start = |keys| {
+            let meanings = Meanings::open(Meanings::build(&[], entries()));
+            let converter = converter_with(WORDS, "", NO_VECTORS).with_meanings(meanings);
+            Session::with(converter).enter(keys).then(&[Key::Space])
+        };
+        let last = |session: &Session, count| {
+            let view = session.composer.view().candidates.unwrap();
+            let rows = view.texts.iter().zip(&view.notes);
+            let rows: Vec<_> = rows.map(|(text, note)| format!("{text} {note}")).collect();
+            rows[rows.len() - count..].to_vec()
+        };
+
+        let session = start("kouen");
+        assert_eq!(
+            last(&session, 7),
+            [
+                "コウエン ",
+                "ｺｳｴﾝ 半角",
+                "ｋｏｕｅｎ 全角",
+                "park 公園の英訳",
+                "public garden 公園の英訳",
+                "lecture 講演の英訳",
+                "🏞️ ",
+            ]
+        );
+        for (ups, chosen) in [(1, "🏞️"), (2, "lecture"), (3, "public garden")] {
+            let mut session = start("kouen").then(&vec![Key::Up; ups]);
+            assert_eq!(session.press(Key::Enter), committed(chosen, false));
+        }
+
+        let session = start("kouende");
+        assert_eq!(last(&session, 1), ["lectureで 講演の英訳"]);
+        let mut session = session.then(&[Key::Up]);
+        assert_eq!(session.press(Key::Enter), committed("lectureで", false));
+    }
+
+    #[test]
+    fn only_the_particles_that_are_shown_stay_after_a_translation() {
+        let words =
+            "よやく 1 1 0 予約, よ 1 1 100 夜, やく 1 1 100 やく, を 1 1 0 を, を 1 1 100 尾";
+        let translation = |surface, reading, english: &str| {
+            crate::MeaningEntry::translations(surface, reading, vec![english.to_owned()])
+        };
+        let entries = [
+            translation("予約", "よやく", "booking"),
+            translation("夜", "よ", "night"),
+        ];
+        let meanings = crate::Meanings::open(crate::Meanings::build(&[], entries));
+        let words = words.replace(", ", "\n");
+        let converter = converter_with(&words, "", NO_VECTORS).with_meanings(meanings);
+        let session = Session::with(converter).enter("yoyakuwo");
+        let (texts, _) = session.then(&[Key::Space]).list().unwrap();
+        for text in ["予約を", "予約尾", "夜やくを", "bookingを"] {
+            assert!(texts.iter().any(|known| known == text), "{text} {texts:?}");
+        }
+        for text in ["booking尾", "nightやくを"] {
+            assert!(!texts.iter().any(|known| known == text), "{text} {texts:?}");
+        }
+    }
+
+    #[test]
+    fn choosing_a_translation_or_an_emoji_teaches_nothing() {
+        for (keys, chosen) in [("kouen", "park"), ("kouende", "parkで"), ("kouen", "🏞️")] {
+            let park = crate::MeaningEntry::translations("公園", "こうえん", vec!["park".into()]);
+            let emoji = crate::MeaningEntry::emoji("こうえん", vec!["🏞️".into()]);
+            let meanings = crate::Meanings::build(&[], [park, emoji]);
+            let converter = converter_with(WORDS, "", NO_VECTORS)
+                .with_meanings(crate::Meanings::open(meanings));
+            let session = Session::with(converter).enter(keys).then(&[Key::Space]);
+            let response = session.choose(&format!("[{chosen}]")).press(Key::Enter);
+            assert_eq!(response, committed(chosen, false));
+        }
+    }
+
     fn answer(session: &mut Session, wanted: &str) -> bool {
         let question = session.composer.question().unwrap();
         let candidates = question.candidates(&session.converter);
@@ -1729,7 +1894,7 @@ mod tests {
         assert_eq!(texts[3..9], arrows[..6]);
         let rest = texts.iter().position(|text| *text == arrows[6]).unwrap();
         assert_eq!(texts[rest..rest + 14], arrows[6..]);
-        assert_eq!(texts[rest + 14..], ["コウエン"]);
+        assert_eq!(texts[rest + 14..], ["コウエン", "ｺｳｴﾝ", "ｋｏｕｅｎ"]);
     }
 
     #[test]
@@ -1791,7 +1956,7 @@ mod tests {
     #[test]
     fn candidates_of_keys_without_a_reading_have_no_kana() {
         let (texts, _) = session("PR").then(&[Key::ShiftSpace]).list().unwrap();
-        assert_eq!(texts, ["PR"]);
+        assert_eq!(texts, ["PR", "ＰＲ"]);
     }
 
     #[test]

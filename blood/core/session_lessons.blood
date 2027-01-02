@@ -125,7 +125,9 @@ priv fn session_lessons(d: [u8], prefs: Vec<Preference>, words: Vec<Segment>,
             continue
         }
         if first+1 == last && word.kind == "english" && respelled(word.reading, word.surface) {
-            if learnable(word) { lessons.push(Lesson {learn: .Some(LessonChange {word, sites: []})}) }
+            // A translation is not remembered, since the Japanese is more likely next time.
+            let chosen = learnable(word) && spellings(d, prefs, word.reading, true).contains(word.surface)
+            if chosen { lessons.push(Lesson {learn: .Some(LessonChange {word, sites: []})}) }
             continue
         }
         let uniform = for i in first+1..last {
