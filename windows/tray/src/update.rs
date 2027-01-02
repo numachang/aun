@@ -1,5 +1,6 @@
 //! 新しい版を探し、使っている人に確かめてから入れ替える。
 
+use std::cell::Cell;
 use std::io::{self, Read};
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
@@ -232,6 +233,8 @@ struct Download {
     work: JoinHandle<io::Result<Verified>>,
     progress: Arc<Progress>,
     size: u64,
+    /// 終わったので、窓を閉じた。使っている人が閉じたときは、終わっていても入れない。
+    is_done: Cell<bool>,
 }
 
 /// 進み具合を見せる。やめたときは、`None`。
@@ -239,6 +242,7 @@ fn download(update: &Update) -> io::Result<Option<Verified>> {
     let progress = Arc::new(Progress::default());
     let download = Download {
         size: update.installer.size,
+        is_done: Cell::new(false),
         progress: progress.clone(),
         work: thread::spawn({
             let installer = update.installer.clone();
@@ -262,7 +266,7 @@ fn download(update: &Update) -> io::Result<Option<Verified>> {
         ..Default::default()
     };
     let shown = unsafe { TaskDialogIndirect(&dialog, None, None, None) };
-    if download.work.is_finished() {
+    if download.is_done.get() {
         let result = download.work.join();
         return result.expect("ダウンロードがパニックした").map(Some);
     }
@@ -298,6 +302,7 @@ extern "system" fn show_progress(
         let content = TDE_CONTENT.0 as usize;
         send(TDM_SET_ELEMENT_TEXT, content, text.as_ptr() as isize);
         if download.work.is_finished() {
+            download.is_done.set(true);
             send(TDM_CLICK_BUTTON, IDCANCEL.0 as usize, 0);
         }
     }
