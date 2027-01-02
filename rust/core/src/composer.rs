@@ -849,9 +849,7 @@ impl Input {
     fn erase(&mut self, converter: &Converter) -> bool {
         let mut words: Vec<_> = self.words().cloned().collect();
         // 打ったまま残したパスなどは、短くなると残す条件から外れることがあるので、変換し直す。
-        let is_corrected = (self.fixed.last()).is_some_and(|f| f.keys.end == self.keys.len());
-        let is_literal =
-            !is_corrected && converter.ends_in_literal(&self.before.context, &self.keys);
+        let is_literal = converter.ends_in_literal(&self.before.context, &self.keys, &self.fixed);
         let last = words.pop().filter(|_| !is_literal);
         let Some(shorter) = last.and_then(|last| without_last(&last)) else {
             let keys = self.keys[..self.keys.len() - 1].to_owned();
@@ -1513,6 +1511,20 @@ mod tests {
         assert_eq!(session.shown(), "make.com");
         let session = session.then(&[Key::Backspace]);
         assert_eq!(session.shown(), "負け|。|co");
+    }
+
+    #[test]
+    fn backspace_after_splitting_a_kept_name_erases_one_kana() {
+        let mut session = Session::of("ま 1 1 0 ま\nけ 1 1 0 け");
+        session.context = Some("/".to_owned());
+        let session = session.enter("make").then(&[
+            Key::Left,
+            Key::ShiftLeft,
+            Key::ShiftLeft,
+            Key::Backspace,
+        ]);
+        assert_eq!(session.shown(), "ま|け");
+        assert_eq!(session.then(&[Key::Backspace]).shown(), "ま");
     }
 
     #[test]

@@ -372,9 +372,12 @@ impl Converter {
     }
 
     /// 最後の語が、打ったまま残すパスなどか。
-    pub(crate) fn ends_in_literal(&self, context: &str, keys: &str) -> bool {
-        let literals = self.dictionary.tables().literals(context, keys);
-        literals.last().is_some_and(|last| last.end == keys.len())
+    pub(crate) fn ends_in_literal(&self, context: &str, keys: &str, fixed: &[Fixed]) -> bool {
+        let limits = Limits::new(fixed, self.dictionary.tables().literals(context, keys));
+        limits
+            .literals
+            .last()
+            .is_some_and(|last| last.end == keys.len())
     }
 
     pub(crate) fn is_english_word(&self, word: &str) -> bool {
